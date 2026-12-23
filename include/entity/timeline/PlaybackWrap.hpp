@@ -49,4 +49,16 @@ inline WrapResult wrapLocalFrame(PlaybackMode mode,
     return {sourceLength - 1, false};  // unreachable for a valid enum
 }
 
+// Where `at` is in the whole loop: on the way back of a PingPong, frame f comes
+// after all of the way there. wrapLocalFrame(loopPosition(x)) == x.
+inline FrameNumber loopPosition(const WrapResult& at, FrameNumber sourceLength) {
+    return at.reverse ? 2 * sourceLength - 1 - at.frame : at.frame;
+}
+
+// The source frame a clip shows first.
+inline FrameNumber firstMediaFrame(const Clip& clip, double timelineFps) {
+    return clip.mediaStartFrame + wrapLocalFrame(clip.playbackMode, effectivePlaybackLength(clip),
+                                                 sourceFramesAt(clip, 0, timelineFps)).frame;
+}
+
 } // namespace entity

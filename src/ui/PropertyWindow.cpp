@@ -904,6 +904,27 @@ void PropertyWindow::renderClipInfo() {
         }
     }
 
+    // Start offset (leadFrames): how far into its playback or loop the clip
+    // starts. The right half of a split has one.
+    int lead = static_cast<int>(clip->leadFrames);
+    const bool leadChanged = entity::ui::DragInt("Start Offset", &lead, 1.0f, 0,
+                                                 std::numeric_limits<int>::max(),
+                                                 "%d frames", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemActivated()) m_preEditLeadFrames = clip->leadFrames;
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Timeline frames into its playback at which the clip starts.\n"
+                          "Splitting a clip sets it, so that both halves loop alike.");
+    }
+    if (leadChanged) clip->leadFrames = static_cast<FrameNumber>(lead);
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {
+        if (auto idx = findClipIndices(m_timeline, selectedClip)) {
+            auto cmd = std::make_unique<SetClipLeadFramesCommand>(
+                idx->first, idx->second, clip->leadFrames);
+            cmd->setPreviousLeadFrames(m_preEditLeadFrames);
+            m_dispatcher->enqueue(std::move(cmd));
+        }
+    }
+
     // Duration — clip's timeline footprint in timeline frames. Editable here
     // and via right-edge trim drag on the timeline.
     int duration = static_cast<int>(clip->duration);

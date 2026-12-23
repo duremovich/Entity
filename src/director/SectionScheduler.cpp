@@ -1,4 +1,5 @@
 #include "entity/director/SectionScheduler.hpp"
+#include "entity/timeline/PlaybackWrap.hpp"
 #include "entity/director/PlaybackTimeAuthority.hpp"
 #include "entity/profile/Tracy.hpp"
 
@@ -279,7 +280,7 @@ void SectionScheduler::seedContinuationAt(FrameNumber breakTimelineFrame) {
         // Source-frame phase at the break = (timeline delta since clip
         // start) * (clipFps / timelineFps).
         const double deltaTimelineFrames =
-            static_cast<double>(breakTimelineFrame - clip.startFrame);
+            static_cast<double>(breakTimelineFrame - clip.startFrame + clip.leadFrames);
         const double frameRateRatio = clip.framerate / timelineFrameRate;
         // Round-2 fixup, Phase 4 — multi-break: when a clip spans break-A
         // (which set an anchor) and reaches break-B, seed the new
@@ -434,23 +435,8 @@ void SectionScheduler::snapshotTailHoldFrames(FrameNumber breakTimelineFrame) {
         const double phaseClamped = std::max(phase.sourcePhaseFrames, 0.0);
         const FrameNumber phaseFrame = static_cast<FrameNumber>(std::floor(phaseClamped));
 
-        FrameNumber held = clip.mediaStartFrame + sourceLength - 1;
-        switch (clip.playbackMode) {
-            case PlaybackMode::Freeze:
-                held = clip.mediaStartFrame + std::min(phaseFrame, sourceLength - 1);
-                break;
-            case PlaybackMode::Loop:
-                held = clip.mediaStartFrame + (phaseFrame % sourceLength);
-                break;
-            case PlaybackMode::PingPong: {
-                const FrameNumber cycle = phaseFrame / sourceLength;
-                const FrameNumber pos   = phaseFrame % sourceLength;
-                held = (cycle % 2 == 0)
-                    ? clip.mediaStartFrame + pos
-                    : clip.mediaStartFrame + (sourceLength - 1 - pos);
-                break;
-            }
-        }
+        const FrameNumber held = clip.mediaStartFrame +
+            wrapLocalFrame(clip.playbackMode, sourceLength, phaseFrame).frame;
         phase.tailHoldMediaFrame = held;
     }
 }
@@ -487,49 +473,29 @@ void SectionScheduler::snapshotPostBreakAnchors(FrameNumber breakTimelineFrame) 
 
         if (isAtBreakAlignedStart(clip.startFrame, breakTimelineFrame)) {
             // Queued clip — first visible post-GO tick is clipStart+1,
-            // mapping to mediaStartFrame. Stamp the anchor with that
+            // mapping to the clip's first frame. Stamp the anchor with that
             // pairing; the existing anchor branch in mapToMediaFrame
             // (and the decoder's anchor steer) handles every subsequent
             // tick naturally. Must run BEFORE the !inContinuation guard
             // because seedContinuationAt leaves queued phase with
             // inContinuation=false.
-            phase.postBreakMediaAnchor = clip.mediaStartFrame;
+            phase.postBreakMediaAnchor = clip.mediaStartFrame +
+                sourceFramesAt(clip, 0, m_timeline->getFrameRate());
             phase.anchorTimelineFrame = clip.startFrame + 1;
             continue;
         }
 
         if (!phase.inContinuation) continue;
 
-        // Compute the source-media frame the clip is currently mapping
-        // to — same Freeze/Loop/PingPong wrap math the 3-arg
-        // mapToMediaFrame uses on `sourcePhaseFrames`. We can't call
-        // PlaybackTimeAuthority from here (Director-side ownership cut),
-        // so mirror the math inline.
         const FrameNumber sourceLength = effectivePlaybackLength(clip);
         if (sourceLength <= 0) continue;
 
         const double phaseClamped = std::max(phase.sourcePhaseFrames, 0.0);
         const FrameNumber phaseFrame = static_cast<FrameNumber>(std::floor(phaseClamped));
 
-        FrameNumber currentSrc = clip.mediaStartFrame + sourceLength - 1;
-        switch (clip.playbackMode) {
-            case PlaybackMode::Freeze:
-                currentSrc = clip.mediaStartFrame + std::min(phaseFrame, sourceLength - 1);
-                break;
-            case PlaybackMode::Loop:
-                currentSrc = clip.mediaStartFrame + (phaseFrame % sourceLength);
-                break;
-            case PlaybackMode::PingPong: {
-                const FrameNumber cycle = phaseFrame / sourceLength;
-                const FrameNumber pos   = phaseFrame % sourceLength;
-                currentSrc = (cycle % 2 == 0)
-                    ? clip.mediaStartFrame + pos
-                    : clip.mediaStartFrame + (sourceLength - 1 - pos);
-                break;
-            }
-        }
-
-        phase.postBreakMediaAnchor = currentSrc;
+        // Which way a PingPong clip was going counts too.
+        phase.postBreakMediaAnchor = clip.mediaStartFrame + loopPosition(
+            wrapLocalFrame(clip.playbackMode, sourceLength, phaseFrame), sourceLength);
         // Anchor's reference frame is the post-GO timeline position (one
         // frame past the break). The 3-arg mapToMediaFrame computes
         // `(timelineFrame - anchorTimelineFrame) * ratio` as the delta

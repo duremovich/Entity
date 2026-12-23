@@ -1,0 +1,33 @@
+{
+    "version": 1,
+    "description": "Splitting a clip doesn't change what is on screen (#138). A looping 24 fps clip on the 30 fps timeline is captured whole, split, and captured again at the same frames; the first captures are the goldens. The right half used to loop from the split point.",
+    "commands": [
+        {"type": "AddScreen", "name": "SplitScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/gradient_seq/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SetClipFramerate", "trackIndex": 0, "clipIndex": 0, "framerate": 24.0},
+        {"type": "SetClipPlaybackMode", "trackIndex": 0, "clipIndex": 0, "mode": "Loop"},
+        {"type": "SetClipDuration", "trackIndex": 0, "clipIndex": 0, "duration": 100},
+        {"type": "SeekToFrame", "frame": 41},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/split_clip_frames/whole_41.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "SeekToFrame", "frame": 90},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/split_clip_frames/whole_90.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "SeekToFrame", "frame": 33},
+        {"type": "SplitClip"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 2},
+        {"type": "SeekToFrame", "frame": 41},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/split_clip_frames/split_41.hash", "composeSlot": 0, "goldenFilepath": "test_output/split_clip_frames/whole_41.hash"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "SeekToFrame", "frame": 90},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/split_clip_frames/split_90.hash", "composeSlot": 0, "goldenFilepath": "test_output/split_clip_frames/whole_90.hash"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Exit"}
+    ]
+}

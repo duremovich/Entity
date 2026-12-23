@@ -179,7 +179,8 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
             // mid-clip cue at the clip's first frame would open the decoder
             // but cache the wrong frames, so the fire still paid the full
             // seek + first-decode under the gate.
-            FrameNumber initialMediaFrame = clip.mediaStartFrame;
+            const double timelineFrameRate = m_timeline->getFrameRate();
+            FrameNumber initialMediaFrame = firstMediaFrame(clip, timelineFrameRate);
             FrameNumber anchorFrame = -1;
             if (currentTimelineFrame >= clip.startFrame &&
                 currentTimelineFrame < clip.startFrame + clip.duration) {
@@ -189,11 +190,10 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                 anchorFrame = armedCueFrame;
             }
             if (anchorFrame >= 0) {
-                double timelineFrameRate = m_timeline->getFrameRate();
-                double frameRateRatio = clip.framerate / timelineFrameRate;
-                FrameNumber localFrame = anchorFrame - clip.startFrame;
-                FrameNumber sourceLocalFrame = static_cast<FrameNumber>(std::floor(localFrame * frameRateRatio));
-                initialMediaFrame = clip.mediaStartFrame + sourceLocalFrame;
+                initialMediaFrame = clip.mediaStartFrame +
+                    wrapLocalFrame(clip.playbackMode, effectivePlaybackLength(clip),
+                                   sourceFramesAt(clip, anchorFrame - clip.startFrame,
+                                                  timelineFrameRate)).frame;
             }
             createWorker(entity, registry, initialMediaFrame);
             workerPtr = findWorker(entity);
@@ -292,7 +292,7 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                 : (currentTimelineFrame - clip.startFrame);
 
             double frameRateRatio = clip.framerate / timelineFps;
-            FrameNumber sourceLocalFrame = static_cast<FrameNumber>(std::floor(localFrame * frameRateRatio));
+            FrameNumber sourceLocalFrame = sourceFramesAt(clip, localFrame, timelineFps);
 
             // Phase 1 fix — when the SectionScheduler has put this clip in
             // Normal continuation, the timeline frame is frozen at the
@@ -354,10 +354,11 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         } else if (currentTimelineFrame < clip.startFrame) {
             // Timeline before clip start - prep for re-entry to avoid stale-frame flash
             FrameNumber lastRequested = worker->lastRequestedFrame.load();
+            const FrameNumber first = firstMediaFrame(clip, timelineFps);
             if (lastRequested != DecodeWorker::INVALID_FRAME &&
-                lastRequested != clip.mediaStartFrame &&
+                lastRequested != first &&
                 !worker->seekPending.load()) {
-                seekClip(entity, clip.mediaStartFrame);
+                seekClip(entity, first);
                 worker->lastRequestedFrame.store(DecodeWorker::INVALID_FRAME);
             }
         }
@@ -631,10 +632,11 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
             // stale-frame flash (mirror of update()'s pre-start re-arm;
             // atomics only).
             const FrameNumber lastRequested = worker->lastRequestedFrame.load();
+            const FrameNumber first = firstMediaFrame(clip, timelineFps);
             if (lastRequested != DecodeWorker::INVALID_FRAME &&
-                lastRequested != clip.mediaStartFrame &&
+                lastRequested != first &&
                 !worker->seekPending.load()) {
-                requestSeek(*worker, clip.mediaStartFrame);
+                requestSeek(*worker, first);
                 worker->lastRequestedFrame.store(DecodeWorker::INVALID_FRAME);
             }
         }

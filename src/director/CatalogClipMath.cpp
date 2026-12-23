@@ -13,6 +13,7 @@ Clip clipFromCatalog(const bus::ClipCatalogEntry& e) {
     c.duration         = e.duration;
     c.mediaStartFrame  = e.mediaStartFrame;
     c.mediaOutFrame    = e.mediaOutFrame;
+    c.leadFrames       = e.leadFrames;
     c.totalMediaFrames = e.totalMediaFrames;
     c.framerate        = e.framerate;
     c.playbackMode     = static_cast<PlaybackMode>(e.playbackMode);
@@ -95,8 +96,6 @@ CatalogMediaFrameResult mapToMediaFrameFromCatalogEx(
         }
 
         // natural timeline-derived path (2-arg equivalent, inlined)
-        const double frameRateRatio = (timelineFrameRate > 0.0)
-            ? clip.framerate / timelineFrameRate : 1.0;
         // Fix 5 (2026-05-23) — held last decoded frame is the media frame
         // the clip displayed at its last authored timeline frame
         // (realEnd - 1), wrapped per playbackMode — NOT the trimmed
@@ -113,8 +112,8 @@ CatalogMediaFrameResult mapToMediaFrameFromCatalogEx(
             result.inTailHold = true;
         }
         const FrameNumber localFrame = timelineFrame - clip.startFrame;
-        const FrameNumber sourceLocalFrame = static_cast<FrameNumber>(
-            std::floor(localFrame * frameRateRatio));
+        const FrameNumber sourceLocalFrame =
+            sourceFramesAt(clip, localFrame, timelineFrameRate);
         const WrapResult w =
             wrapLocalFrame(clip.playbackMode, sourceLength, sourceLocalFrame);
         result.mediaFrame      = clip.mediaStartFrame + w.frame;
@@ -194,15 +193,19 @@ void applySectionGoToCatalog(std::vector<bus::ClipCatalogEntry>& catalog,
 
         if (clip.startFrame == breakFrame) {
             // Queued at the break: first visible frame is the clip's first.
-            e.phase_postBreakMediaAnchor = clip.mediaStartFrame;
+            e.phase_postBreakMediaAnchor =
+                clip.mediaStartFrame + sourceFramesAt(clip, 0, timelineFrameRate);
             e.phase_anchorTimelineFrame  = clip.startFrame + 1;
         } else if (e.phase_inContinuation && effectivePlaybackLength(clip) > 0) {
-            const FrameNumber onScreen =
-                mapToMediaFrameFromCatalog(e, breakFrame, timelineFrameRate, nowNs);
+            const CatalogMediaFrameResult onScreen =
+                mapToMediaFrameFromCatalogEx(e, breakFrame, timelineFrameRate, nowNs);
             if (endsHere) {
-                e.phase_tailHoldMediaFrame = onScreen;
+                e.phase_tailHoldMediaFrame = onScreen.mediaFrame;
             } else {
-                e.phase_postBreakMediaAnchor = onScreen;
+                e.phase_postBreakMediaAnchor = clip.mediaStartFrame +
+                    loopPosition({onScreen.mediaFrame - clip.mediaStartFrame,
+                                  onScreen.pingPongReverse},
+                                 effectivePlaybackLength(clip));
                 e.phase_anchorTimelineFrame  = breakFrame + 1;
             }
         }

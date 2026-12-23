@@ -364,8 +364,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         FrameNumber localTLFrame = inTailHeld
             ? (clip.duration - 1)
             : (currentTLFrame - clip.startFrame);
-        FrameNumber sourceLocalFrame = static_cast<FrameNumber>(
-            std::floor(localTLFrame * frameRateRatio));
+        FrameNumber sourceLocalFrame = sourceFramesAt(clip, localTLFrame, tlFPS);
 
         // Phase-steering (mirrors DecodeSystem phase path).
         const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
@@ -430,10 +429,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
 void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
                                    const WrapResult& at, int64_t nowNs, int rate,
                                    double tlFPS, bool running) {
-    // Where in the loop the picture is, as AudioSpanReader counts: on the way
-    // back of a PingPong clip, frame f comes after the whole way there.
-    const FrameNumber loopFrame =
-        at.reverse ? 2 * effectivePlaybackLength(clip) - 1 - at.frame : at.frame;
+    const FrameNumber loopFrame = loopPosition(at, effectivePlaybackLength(clip));
     const double fps = clip.framerate > 0.0 ? clip.framerate : 30.0;
     const int64_t expectedSample =
         std::max<int64_t>(static_cast<int64_t>(std::round(loopFrame / fps * rate)), 0);

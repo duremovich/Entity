@@ -888,6 +888,7 @@ ojson encode(const ClipCatalogEntry& e) {
     j["duration"]             = e.duration;
     j["mediaStartFrame"]      = e.mediaStartFrame;
     j["mediaOutFrame"]        = e.mediaOutFrame;
+    j["leadFrames"]           = e.leadFrames;
     j["totalMediaFrames"]     = e.totalMediaFrames;
     j["framerate"]            = e.framerate;
     j["playbackMode"]         = e.playbackMode;
@@ -941,6 +942,7 @@ ClipCatalogEntry decodeClipCatalogEntry(const json& j) {
     e.duration        = j.at("duration").get<FrameNumber>();
     e.mediaStartFrame = j.at("mediaStartFrame").get<FrameNumber>();
     e.mediaOutFrame   = j.at("mediaOutFrame").get<FrameNumber>();
+    e.leadFrames      = j.value("leadFrames", FrameNumber{0});
     // Optional for backward compat with pre-#74 payloads — default 0
     // ("unknown") matches the struct default; effectivePlaybackLength then
     // falls back to its pre-#74 behavior for such payloads.

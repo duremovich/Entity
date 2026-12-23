@@ -350,6 +350,7 @@ private:
     double       m_prevFramerate{30.0};
     FrameNumber  m_prevTotalMediaFrames{0};
     FrameNumber  m_prevMediaStartFrame{0};
+    FrameNumber  m_prevLeadFrames{0};
     FrameNumber  m_prevMediaOutFrame{-1};
     bool         m_prevHasAlpha{false};
 };
@@ -2989,6 +2990,35 @@ private:
     int m_clipIndex;
     FrameNumber m_mediaStartFrame;
     std::optional<FrameNumber> m_previousMediaStartFrame;
+};
+
+/**
+ * Set a clip's leadFrames: how many timeline frames into its playback (or loop)
+ * the clip starts. Splitting a clip sets it on the right half (#138).
+ *
+ * JSON shape:
+ *   { "type": "SetClipLeadFrames", "trackIndex": 0, "clipIndex": 0, "leadFrames": 12 }
+ */
+class SetClipLeadFramesCommand : public UndoableCommand {
+public:
+    SetClipLeadFramesCommand(int trackIndex, int clipIndex, FrameNumber leadFrames)
+        : m_trackIndex(trackIndex), m_clipIndex(clipIndex), m_leadFrames(leadFrames) {}
+
+    void setPreviousLeadFrames(FrameNumber prev) { m_previousLeadFrames = prev; }
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "SetClipLeadFrames"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override;
+
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    int m_trackIndex;
+    int m_clipIndex;
+    FrameNumber m_leadFrames;
+    std::optional<FrameNumber> m_previousLeadFrames;
 };
 
 /**

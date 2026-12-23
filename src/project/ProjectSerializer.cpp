@@ -703,6 +703,7 @@ static json buildProjectJson(const Timeline& timeline, const ProjectManager* pro
                 clipJson["duration"] = clip->duration;
                 clipJson["mediaStartFrame"] = clip->mediaStartFrame;
                 clipJson["mediaOutFrame"] = clip->mediaOutFrame;
+                clipJson["leadFrames"] = clip->leadFrames;
                 clipJson["totalMediaFrames"] = clip->totalMediaFrames;
                 clipJson["playbackMode"] = static_cast<int>(clip->playbackMode);
                 clipJson["sectionBehavior"] =
@@ -2476,6 +2477,7 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                         clip.mediaType = jsonToMediaType(clipJson.value("mediaType", "unknown"));
                         clip.startFrame = clipJson.value("startFrame", 0);
                         clip.mediaStartFrame = clipJson.value("mediaStartFrame", 0);
+                        clip.leadFrames = std::max<FrameNumber>(clipJson.value("leadFrames", 0), 0);
                         clip.playbackMode = static_cast<PlaybackMode>(clipJson.value("playbackMode", 0));  // Default to Freeze
                         {
                             const auto sb = clipJson.value("sectionBehavior", std::string{"Normal"});

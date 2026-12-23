@@ -67,6 +67,11 @@ struct Clip {
     FrameNumber duration{0};            // Duration in frames (on timeline)
     FrameNumber mediaStartFrame{0};     // Offset into source media (in-point, source frames, inclusive)
     FrameNumber mediaOutFrame{-1};      // Out-point: last source frame played, inclusive (NLE / video-editing convention). Sentinel -1 means "end of source" (resolved on decoder open / project load).
+    // Timeline frames cut off the front, by a split or trim: the clip plays as if
+    // it had started this much earlier. Separate from the in-point because that
+    // is also where a loop starts, and in timeline frames because those are exact
+    // when the frame rates differ (#138).
+    FrameNumber leadFrames{0};
     FrameNumber totalMediaFrames{0};    // Total frames in source media
     double framerate{30.0};             // Frames per second
     PlaybackMode playbackMode{PlaybackMode::Freeze};  // Behavior when clip extends beyond source
@@ -107,6 +112,7 @@ struct Clip {
         , duration(other.duration)
         , mediaStartFrame(other.mediaStartFrame)
         , mediaOutFrame(other.mediaOutFrame)
+        , leadFrames(other.leadFrames)
         , totalMediaFrames(other.totalMediaFrames)
         , framerate(other.framerate)
         , playbackMode(other.playbackMode)
@@ -147,6 +153,7 @@ struct Clip {
             duration = other.duration;
             mediaStartFrame = other.mediaStartFrame;
             mediaOutFrame = other.mediaOutFrame;
+            leadFrames = other.leadFrames;
             totalMediaFrames = other.totalMediaFrames;
             framerate = other.framerate;
             playbackMode = other.playbackMode;
@@ -184,6 +191,7 @@ struct Clip {
         c.duration         = duration;
         c.mediaStartFrame  = mediaStartFrame;
         c.mediaOutFrame    = mediaOutFrame;
+        c.leadFrames       = leadFrames;
         c.totalMediaFrames = totalMediaFrames;
         c.framerate        = framerate;
         c.playbackMode     = playbackMode;
@@ -211,6 +219,31 @@ inline FrameNumber effectivePlaybackLength(const Clip& clip) {
         return clip.totalMediaFrames - clip.mediaStartFrame;
     }
     return 1;
+}
+
+// Source frames played since the in-point, `localFrame` timeline frames into the
+// clip. Not looped or clamped yet: see wrapLocalFrame.
+inline FrameNumber sourceFramesAt(const Clip& clip, FrameNumber localFrame, double timelineFps) {
+    const double ratio = timelineFps > 0.0 ? clip.framerate / timelineFps : 1.0;
+    return static_cast<FrameNumber>(
+        std::floor(static_cast<double>(clip.leadFrames + localFrame) * ratio));
+}
+
+// Cut `frames` timeline frames off the front; what is left plays as it did. The
+// caller moves the clip and shortens it.
+inline void trimClipFront(Clip& clip, FrameNumber frames, double timelineFps) {
+    clip.leadFrames += frames;
+    // Where that is the same thing, move the in-point, as an editor expects: no
+    // loop to disturb, and exactly on a source frame.
+    const double ratio  = timelineFps > 0.0 ? clip.framerate / timelineFps : 1.0;
+    const double source = static_cast<double>(clip.leadFrames) * ratio;
+    const bool lengthKnown = clip.mediaOutFrame >= clip.mediaStartFrame ||
+                             clip.totalMediaFrames > clip.mediaStartFrame;
+    if (clip.playbackMode == PlaybackMode::Freeze && source == std::floor(source) &&
+        (!lengthKnown || source < static_cast<double>(effectivePlaybackLength(clip)))) {
+        clip.mediaStartFrame += static_cast<FrameNumber>(source);
+        clip.leadFrames = 0;
+    }
 }
 
 // Normal-mode break-aligned active-window extension (ADR-0012 amendment
@@ -257,14 +290,14 @@ inline FrameNumber computeExtendedDuration(const Clip& clip,
     const double frameRateRatio = clip.framerate / timelineFrameRate;
     if (frameRateRatio <= 0.0) return clip.duration;
     const FrameNumber sourceTimelineFrames = static_cast<FrameNumber>(
-        std::ceil(static_cast<double>(sourceFrames) / frameRateRatio));
+        std::ceil(static_cast<double>(sourceFrames) / frameRateRatio)) - clip.leadFrames;
 
     if (endingBreakFadeSeconds > 0.0) {
         const FrameNumber fadeFrames = static_cast<FrameNumber>(
             std::ceil(endingBreakFadeSeconds * timelineFrameRate));
-        const FrameNumber extendedToFadeEnd = clip.duration + fadeFrames;
-        return std::min(std::max(clip.duration, extendedToFadeEnd),
-                        sourceTimelineFrames);
+        // At least `duration`: a looping clip can be longer than its source.
+        return std::max(clip.duration,
+                        std::min(clip.duration + fadeFrames, sourceTimelineFrames));
     }
     return std::max(clip.duration, sourceTimelineFrames);
 }

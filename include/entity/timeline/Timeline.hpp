@@ -297,6 +297,7 @@ public:
         FrameNumber oldStartFrame{0};
         FrameNumber oldDuration{0};
         FrameNumber oldMediaStartFrame{-1};
+        FrameNumber oldLeadFrames{0};
     };
     // Whole-component snapshot of an entity's keyframe tracks taken before a
     // ripple mutated them (insert keyframe-shift, delete keyframe-window

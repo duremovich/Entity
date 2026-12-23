@@ -340,6 +340,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("SetLayerDuration", SetLayerDurationCommand::fromJson);
     registerFactory("SetClipMediaStartFrame", SetClipMediaStartFrameCommand::fromJson);
     registerFactory("SetClipMediaOutFrame", SetClipMediaOutFrameCommand::fromJson);
+    registerFactory("SetClipLeadFrames", SetClipLeadFramesCommand::fromJson);
     registerFactory("RippleInsertTime", RippleInsertTimeCommand::fromJson);
     registerFactory("RippleDeleteTime", RippleDeleteTimeCommand::fromJson);
 

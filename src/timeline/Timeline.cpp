@@ -481,32 +481,6 @@ bool Timeline::applyTiming(const LayerTiming& t) {
     return true;
 }
 
-namespace {
-
-// Source frame the right half of a split starts on, `rel` source frames into
-// the clip. Past the end of the source it depends on what the clip does there.
-FrameNumber splitMediaStart(const Clip& clip, FrameNumber rel) {
-    const bool lengthKnown =
-        clip.mediaOutFrame >= clip.mediaStartFrame || clip.totalMediaFrames > 0;
-    const FrameNumber length = effectivePlaybackLength(clip);
-    if (lengthKnown && rel >= length) {
-        switch (clip.playbackMode) {
-            case PlaybackMode::Freeze:
-                rel = length - 1;
-                break;
-            case PlaybackMode::Loop:
-                rel %= length;
-                break;
-            case PlaybackMode::PingPong:
-                rel = ((rel / length) % 2 == 0) ? rel % length : length - 1 - rel % length;
-                break;
-        }
-    }
-    return clip.mediaStartFrame + rel;
-}
-
-} // namespace
-
 entt::entity Timeline::splitClip(entt::entity layer, FrameNumber splitFrame) {
     const auto placement = placementOf(layer);
     if (!placement) {
@@ -532,10 +506,7 @@ entt::entity Timeline::splitClip(entt::entity layer, FrameNumber splitFrame) {
     if (!right.valid()) return entt::null;
     right.setPlacement(splitFrame, end - splitFrame);
     if (Clip* clip = right.get<Clip>()) {
-        // offset is in timeline frames, the in-point in source frames.
-        const auto rel = static_cast<FrameNumber>(
-            std::floor(static_cast<double>(offset) * clip->framerate / m_frameRate));
-        clip->mediaStartFrame = splitMediaStart(*clip, rel);
+        trimClipFront(*clip, offset, m_frameRate);
     }
 
     // Divide the keyframes: the left halves go back on the live layer.
@@ -889,16 +860,17 @@ Timeline::RippleDeleteResult Timeline::rippleDeleteTime(FrameNumber rangeStart, 
             writeRipplePlacement(m_registry, e, startF, rangeStart - startF);
         } else if (straddlesEnd) {
             // Range cuts off this entity's head — survivor starts at rangeStart
-            // (post-shift) and keeps the [rangeEnd, endF) tail. For Clip layers
-            // the media in-point slips so the same content shows.
-            FrameNumber oldMediaStart = -1;
+            // (post-shift) and keeps the [rangeEnd, endF) tail, with the same
+            // content.
+            FrameNumber oldMediaStart = -1, oldLead = 0;
             if (p.isClip) {
                 if (auto* clip = m_registry.try_get<Clip>(e)) {
                     oldMediaStart = clip->mediaStartFrame;
-                    clip->mediaStartFrame += (rangeEnd - startF);
+                    oldLead       = clip->leadFrames;
+                    trimClipFront(*clip, rangeEnd - startF, m_frameRate);
                 }
             }
-            result.resized.push_back({e, startF, p.duration, oldMediaStart});
+            result.resized.push_back({e, startF, p.duration, oldMediaStart, oldLead});
             writeRipplePlacement(m_registry, e, rangeStart, endF - rangeEnd);
         } else if (spansRange) {
             // Range carved out of the middle — shorten by removeDur, and on the
@@ -1039,6 +1011,7 @@ void Timeline::undoRippleDeleteTime(RippleDeleteResult& record) {
         if (rr.oldMediaStartFrame >= 0) {
             if (auto* clip = m_registry.try_get<Clip>(rr.entity)) {
                 clip->mediaStartFrame = rr.oldMediaStartFrame;
+                clip->leadFrames      = rr.oldLeadFrames;
             }
         }
     }

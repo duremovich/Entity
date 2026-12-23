@@ -483,8 +483,7 @@ bool PlaybackTimeAuthority::isClipActiveAtFrame(const Clip& clip, FrameNumber fr
 }
 
 FrameNumber PlaybackTimeAuthority::mapToMediaFrame(const Clip& clip, FrameNumber timelineFrame) const {
-    double timelineFrameRate = m_timeline ? m_timeline->getFrameRate() : 30.0;
-    double frameRateRatio = clip.framerate / timelineFrameRate;
+    const double timelineFrameRate = m_timeline ? m_timeline->getFrameRate() : 30.0;
 
     FrameNumber sourceLength = effectivePlaybackLength(clip);
 
@@ -508,7 +507,7 @@ FrameNumber PlaybackTimeAuthority::mapToMediaFrame(const Clip& clip, FrameNumber
     if (timelineFrame >= realEnd) timelineFrame = realEnd - 1;
 
     FrameNumber localFrame = timelineFrame - clip.startFrame;
-    FrameNumber sourceLocalFrame = static_cast<FrameNumber>(std::floor(localFrame * frameRateRatio));
+    FrameNumber sourceLocalFrame = sourceFramesAt(clip, localFrame, timelineFrameRate);
 
     // Shared wrap primitive (ADR-0029 D3); parity output unused here — the
     // presenter path never needed decode direction.
@@ -905,6 +904,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         ce.duration        = clip.duration;
         ce.mediaStartFrame = clip.mediaStartFrame;
         ce.mediaOutFrame   = clip.mediaOutFrame;
+        ce.leadFrames      = clip.leadFrames;
         // #74 — carried for effectivePlaybackLength's fallback when
         // mediaOutFrame is the unresolved -1 sentinel (missing media).
         ce.totalMediaFrames = clip.totalMediaFrames;

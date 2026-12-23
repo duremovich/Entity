@@ -218,3 +218,25 @@ TEST(CatalogClipMath, ClipFromCatalogCopiesSchedulingFields) {
     EXPECT_EQ(c.sectionBehavior, SectionBehavior::Normal);
     EXPECT_EQ(effectivePlaybackLength(c), 40);
 }
+
+// #138: a split's right half starts part-way into the loop of the whole clip.
+TEST(CatalogClipMath, LeadFramesShiftTheStartNotTheLoop) {
+    auto e = makeEntry(PlaybackMode::Loop, 200, 100, 10, 59);
+    e.leadFrames = 45;
+    EXPECT_EQ(mapToMediaFrameFromCatalogEx(e, 200, kTlFps, kNowNs).mediaFrame, 55);
+    EXPECT_EQ(mapToMediaFrameFromCatalogEx(e, 204, kTlFps, kNowNs).mediaFrame, 59);
+    EXPECT_EQ(mapToMediaFrameFromCatalogEx(e, 205, kTlFps, kNowNs).mediaFrame, 10);
+}
+
+// On the way back at the break, it goes on backwards after the GO.
+TEST(CatalogClipMath, PingPongKeepsItsDirectionThroughAGo) {
+    std::vector<bus::ClipCatalogEntry> catalog{makeEntry(PlaybackMode::PingPong)};
+    catalog[0].hasPhase                    = true;
+    catalog[0].phase_inContinuation        = true;
+    catalog[0].phase_sourcePhaseFrames     = 60.0;  // frame 39, going back
+    applySectionGoToCatalog(catalog, 60, kTlFps, kNowNs);
+    const auto next = mapToMediaFrameFromCatalogEx(catalog[0], 61, kTlFps, kNowNs);
+    EXPECT_EQ(next.mediaFrame, 39);
+    EXPECT_TRUE(next.pingPongReverse);
+    EXPECT_EQ(mapToMediaFrameFromCatalogEx(catalog[0], 66, kTlFps, kNowNs).mediaFrame, 34);
+}

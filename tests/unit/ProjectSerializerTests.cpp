@@ -2626,3 +2626,30 @@ TEST(ProjectSerializer, FingerprintSeesEditsButNotPlayback) {
     audio.hasAudioStream = false;  // as after loading, before the file is opened
     EXPECT_EQ(fingerprint(), quieter);
 }
+
+TEST(ProjectSerializer, ClipLeadFramesRoundTrip) {
+    TempFile tf("lead_frames_roundtrip");
+    {
+        entt::registry registry;
+        entity::Timeline timeline(registry);
+        const auto track = timeline.createTrack("Track 1");
+        const auto e     = registry.create();
+        auto& clip       = registry.emplace<entity::Clip>(e);
+        clip.filepath         = "missing.mov";
+        clip.duration         = 40;
+        clip.totalMediaFrames = 100;
+        clip.mediaOutFrame    = 59;
+        clip.leadFrames       = 13;
+        registry.emplace<entity::Layer>(e).duration = 40;
+        registry.get<entity::TimelineTrack>(track).layers.push_back(e);
+        ASSERT_TRUE(entity::ProjectSerializer::save(timeline, tf.path))
+            << entity::ProjectSerializer::getLastError();
+    }
+    entt::registry registry;
+    entity::Timeline timeline(registry);
+    ASSERT_TRUE(entity::ProjectSerializer::load(timeline, tf.path))
+        << entity::ProjectSerializer::getLastError();
+    auto clips = registry.view<entity::Clip>();
+    ASSERT_EQ(clips.size(), 1u);
+    EXPECT_EQ(clips.get<entity::Clip>(clips.front()).leadFrames, 13);
+}

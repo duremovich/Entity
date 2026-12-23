@@ -486,12 +486,13 @@ TEST_F(PlaybackTimeAuthorityTest, SectionGo_ShowCatalogMatchesScheduler) {
     timeline.setFrameRate(30.0);
     timeline.addSectionBreak(30, 0u, 0.0);
     auto addClip = [&](FrameNumber start, FrameNumber duration, FrameNumber total,
-                       PlaybackMode mode, SectionBehavior behavior) {
+                       PlaybackMode mode, SectionBehavior behavior, FrameNumber lead = 0) {
         const auto e = registry.create();
         auto& c = registry.emplace<Clip>(e);
         fillClip(c, start, duration, total, 24.0);
         c.playbackMode    = mode;
         c.sectionBehavior = behavior;
+        c.leadFrames      = lead;
         registry.emplace<VideoTexture>(e).descriptorSlot = 3;
     };
     addClip(0, 200, 20, PlaybackMode::Loop, SectionBehavior::Normal);
@@ -501,6 +502,10 @@ TEST_F(PlaybackTimeAuthorityTest, SectionGo_ShowCatalogMatchesScheduler) {
     addClip(0, 30, 500, PlaybackMode::Freeze, SectionBehavior::Normal);  // plays on past it
     addClip(30, 50, 100, PlaybackMode::Freeze, SectionBehavior::Normal); // queued
     addClip(0, 200, 500, PlaybackMode::Freeze, SectionBehavior::Locked);
+    // Right halves of split clips (#138).
+    addClip(10, 200, 20, PlaybackMode::PingPong, SectionBehavior::Normal, 37);
+    addClip(30, 50, 20, PlaybackMode::PingPong, SectionBehavior::Normal, 33);
+    addClip(30, 50, 100, PlaybackMode::Freeze, SectionBehavior::Normal, 7);
 
     SectionScheduler sched(registry, &timeline);
     sched.setTimeAuthority(&auth);
@@ -512,7 +517,7 @@ TEST_F(PlaybackTimeAuthorityTest, SectionGo_ShowCatalogMatchesScheduler) {
 
     bus::SceneSnapshot show;
     auth.buildSceneSnapshot(show);
-    ASSERT_EQ(show.clipCatalog.size(), 7u);
+    ASSERT_EQ(show.clipCatalog.size(), 10u);
     const auto goNs = static_cast<std::int64_t>(auth.rateNow() * 1e9) + 700'000'000;
     applySectionGoToCatalog(show.clipCatalog, 30, 30.0, goNs);
     sched.handleGoAt(30, goNs);

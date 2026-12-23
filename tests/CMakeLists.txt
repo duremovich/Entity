@@ -7,6 +7,7 @@ add_executable(EntityMediaTests
     unit/FrameFenceRingTests.cpp
     unit/GpuRetireTests.cpp
     unit/ComposeTargetPoolTests.cpp
+    unit/SplitClipFramesTests.cpp
     unit/FramePacerTests.cpp
     unit/AudioRepositionTests.cpp
     unit/EditorReadGateTests.cpp
@@ -428,6 +429,9 @@ entity_add_integration_test(audio_loop_no_reseek audio_loop_no_reseek.json)
 
 # #130: replacing the media replaces the audio.
 entity_add_integration_test(audio_follows_media_swap audio_follows_media_swap.json)
+
+# #138: a split clip shows the same frames as the whole one.
+entity_add_integration_test(split_clip_frames split_clip_frames.json)
 
 # A show-thread hitch must not cut the audio. Requires tests/fixtures/audio/tone_1khz.mov.
 entity_add_integration_test(show_hitch_audio show_hitch_audio.json)

@@ -335,6 +335,7 @@ private:
     // overkill.
     FrameNumber m_preEditMediaStartFrame{0};
     FrameNumber m_preEditMediaOutFrame{0};
+    FrameNumber m_preEditLeadFrames{0};
     FrameNumber m_preEditDuration{0};
 
     // Pre-edit captures for Layer-only Timing DragInts (OA / Generative /

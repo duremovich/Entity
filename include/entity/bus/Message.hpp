@@ -608,6 +608,7 @@ struct ClipCatalogEntry {
     FrameNumber   duration{0};
     FrameNumber   mediaStartFrame{0};
     FrameNumber   mediaOutFrame{0};
+    FrameNumber   leadFrames{0};
     // Total frames in the source media (Clip::totalMediaFrames). Needed by
     // effectivePlaybackLength's fallback when mediaOutFrame is still the
     // unresolved -1 sentinel (media missing / decoder not yet opened) —

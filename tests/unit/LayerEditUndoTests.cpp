@@ -1,3 +1,4 @@
+#include "entity/timeline/PlaybackWrap.hpp"
 #include <gtest/gtest.h>
 
 #include "entity/command/CommandDispatcher.hpp"
@@ -74,7 +75,7 @@ TEST_F(LayerEditTest, SplitPastTheEndOfTheSource) {
         registry.get<Clip>(left).playbackMode     = c.mode;
         const auto right = timeline.splitClip(left, 13);
         ASSERT_FALSE(right == entt::null);
-        EXPECT_EQ(registry.get<Clip>(right).mediaStartFrame, c.want);
+        EXPECT_EQ(firstMediaFrame(registry.get<Clip>(right), timeline.getFrameRate()), c.want);
         timeline.deleteClip(left);
         timeline.deleteClip(right);
     }

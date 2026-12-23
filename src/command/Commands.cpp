@@ -4714,6 +4714,47 @@ CommandPtr SetClipMediaStartFrameCommand::fromJson(const nlohmann::json& j) {
 }
 
 // ============================================================================
+// SetClipLeadFramesCommand
+// ============================================================================
+
+bool SetClipLeadFramesCommand::execute(Engine& engine) {
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipLeadFrames");
+    if (!clip) return false;
+    if (m_leadFrames < 0) {
+        std::cerr << "[SetClipLeadFrames] Must be >= 0: " << m_leadFrames << std::endl;
+        return false;
+    }
+    if (!m_previousLeadFrames) m_previousLeadFrames = clip->leadFrames;
+    clip->leadFrames = m_leadFrames;
+    return true;
+}
+
+bool SetClipLeadFramesCommand::undo(Engine& engine) {
+    if (!m_previousLeadFrames) return false;
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipLeadFrames");
+    if (!clip) return false;
+    clip->leadFrames = *m_previousLeadFrames;
+    return true;
+}
+
+nlohmann::json SetClipLeadFramesCommand::toJson() const {
+    return {{"type", "SetClipLeadFrames"},
+            {"trackIndex", m_trackIndex},
+            {"clipIndex", m_clipIndex},
+            {"leadFrames", m_leadFrames}};
+}
+
+std::string SetClipLeadFramesCommand::getDescription() const {
+    return "Set start offset -> " + std::to_string(m_leadFrames) + " on track " +
+           std::to_string(m_trackIndex) + ", clip " + std::to_string(m_clipIndex);
+}
+
+CommandPtr SetClipLeadFramesCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetClipLeadFramesCommand>(
+        j.value("trackIndex", 0), j.value("clipIndex", 0), j.value("leadFrames", FrameNumber{0}));
+}
+
+// ============================================================================
 // SetClipMediaOutFrameCommand
 // ============================================================================
 
@@ -8008,6 +8049,7 @@ bool SetClipMediaCommand::execute(Engine& engine) {
         m_prevTotalMediaFrames = clip->totalMediaFrames;
         m_prevMediaStartFrame  = clip->mediaStartFrame;
         m_prevMediaOutFrame    = clip->mediaOutFrame;
+        m_prevLeadFrames       = clip->leadFrames;
         m_prevHasAlpha         = clip->hasAlpha;
         m_captured             = true;
     }
@@ -8035,6 +8077,7 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     clip->totalMediaFrames = newDecoder->getDuration();
     clip->hasAlpha         = newDecoder->hasAlpha();
     clip->mediaStartFrame  = 0;
+    clip->leadFrames       = 0;
     clip->mediaOutFrame    = clip->totalMediaFrames > 0
         ? clip->totalMediaFrames - 1 : -1;
     clip->decoding         = false;
@@ -8110,6 +8153,7 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     clip->totalMediaFrames = m_prevTotalMediaFrames;
     clip->mediaStartFrame  = m_prevMediaStartFrame;
     clip->mediaOutFrame    = m_prevMediaOutFrame;
+    clip->leadFrames       = m_prevLeadFrames;
     clip->hasAlpha         = m_prevHasAlpha;
     clip->decoding         = false;
 
