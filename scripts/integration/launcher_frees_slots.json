@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "description": "Closing a project schedules its video texture and mesh slots to be freed by the show thread, which renders nothing while the launcher is up. The frees must happen there anyway, or the next project can find the mesh pool full (#92). ReopenProjectViaLauncher fails if any free is still pending after its timeout. The upload count at the end (stage quad, plane, reopened plane) shows the reopened project got its mesh; its video is not checked, because the relative fixture path does not resolve from the saved project.",
+    "commands": [
+        {"type": "ImportVideo", "filepath": "tests/fixtures/audio/tone_1khz.mov", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AssertVideoTextureSlotsAllocated", "count": 1},
+        {"type": "SaveProject", "filepath": "test_output/launcher_frees_slots/test.entity"},
+        {"type": "ReopenProjectViaLauncher", "filepath": "test_output/launcher_frees_slots/test.entity", "timeoutSeconds": 5},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AssertMeshUploadCount", "expected": 3},
+        {"type": "Exit"}
+    ]
+}

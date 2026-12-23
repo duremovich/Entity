@@ -3082,6 +3082,27 @@ private:
 };
 
 /**
+ * Block the show thread for `ms` milliseconds, as a slow GPU or a busy machine
+ * would. The editor keeps running, and so does the script.
+ *
+ * JSON: {"type":"StallShow","ms":400}
+ */
+class StallShowCommand : public Command {
+public:
+    explicit StallShowCommand(uint32_t ms) : m_ms(ms) {}
+
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "StallShow"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    uint32_t m_ms;
+};
+
+/**
  * Assert that the show thread has completed at least `minCount` ticks since
  * the engine started. Used by integration tests to verify the show thread
  * keeps advancing even when the editor thread is stalled (Stage 3c gate).
@@ -3128,8 +3149,9 @@ public:
 
 class AssertShowFrameCountAdvancedByCommand : public Command {
 public:
-    explicit AssertShowFrameCountAdvancedByCommand(uint64_t minAdvance)
-        : m_minAdvance(minAdvance) {}
+    explicit AssertShowFrameCountAdvancedByCommand(uint64_t minAdvance,
+                                                   uint64_t maxAdvance = UINT64_MAX)
+        : m_minAdvance(minAdvance), m_maxAdvance(maxAdvance) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "AssertShowFrameCountAdvancedBy"; }
@@ -3140,6 +3162,7 @@ public:
 
 private:
     uint64_t m_minAdvance;
+    uint64_t m_maxAdvance;  // optional: proves a StallShow took effect
 };
 
 /**
@@ -3221,6 +3244,30 @@ private:
     int32_t m_displayIndex;
     int32_t m_width;
     int32_t m_height;
+};
+
+/**
+ * Test hook: close the project, wait in launcher mode, reopen `filepath`. Fails
+ * if the closed project's texture and mesh slots aren't freed while the launcher
+ * is up. One command, because scripts don't run in launcher mode.
+ *
+ * JSON: {"type":"ReopenProjectViaLauncher","filepath":"a.entity","timeoutSeconds":5}
+ */
+class ReopenProjectViaLauncherCommand : public Command {
+public:
+    ReopenProjectViaLauncherCommand(std::string filepath, double timeoutSeconds)
+        : m_filepath(std::move(filepath)), m_timeoutSeconds(timeoutSeconds) {}
+
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "ReopenProjectViaLauncher"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::string m_filepath;
+    double m_timeoutSeconds;
 };
 
 /**

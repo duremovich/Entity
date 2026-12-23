@@ -38,6 +38,18 @@ struct TempJson {
 
 }  // namespace
 
+#ifdef _WIN32
+// Test runs must not write to the developer's own list (#136).
+TEST(RecentProjects, StorageFollowsAppDataVariable) {
+    const wchar_t* current = _wgetenv(L"APPDATA");
+    const std::wstring saved = current ? current : L"";
+    _wputenv_s(L"APPDATA", L"C:\\scratch-profile");
+    const fs::path path = entity::RecentProjects::storagePath();
+    _wputenv_s(L"APPDATA", saved.c_str());
+    EXPECT_EQ(path, fs::path(L"C:\\scratch-profile") / "Entity" / "recent_projects.json");
+}
+#endif
+
 TEST(RecentProjects, TouchPutsNewestFirst) {
     entity::RecentProjects rp;
     rp.touch("C:/Entity/A/A.entity");

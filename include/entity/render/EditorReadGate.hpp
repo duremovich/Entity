@@ -11,6 +11,8 @@ namespace entity {
 // mutation until no editor command list — recorded or submitted — can still
 // reference the old state.
 //
+// Renderer code uses this through RetireGate / SlotRetireQueue (GpuRetire.hpp).
+//
 // Protocol:
 //   Editor thread:  tracker.beginFrame()
 //                   ... record; readers call gate.isReadable() before

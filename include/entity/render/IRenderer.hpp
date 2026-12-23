@@ -135,6 +135,11 @@ public:
     // (DeviceLost -> autosave -> relaunch) take over.
     virtual bool beginShowFrame() = 0;
     virtual void endShowFrame() = 0;
+    // Show thread, in place of begin/endShowFrame on a tick that renders
+    // nothing (launcher mode), so scheduled slot frees still happen.
+    virtual void idleShowTick() {}
+    // Any thread. True while a scheduled slot free has not been carried out.
+    virtual bool slotFreesPending() const { return false; }
     virtual bool beginEditorFrame() = 0;
     virtual void endEditorFrame() = 0;
 

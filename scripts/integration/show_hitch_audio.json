@@ -1,0 +1,65 @@
+{
+    "version": 1,
+    "description": "A hitch on the show thread must not re-seek the audio. The editor keeps ticking against a frozen playhead, then sees it catch up in one step. That is not a scrub: the sound card played on through the hitch, and a re-seek empties the ring buffer (an audible dropout). The frame count proves the stall happened (0.8 s would be 48 ticks without it). Requires tests/fixtures/audio/tone_1khz.mov.",
+    "commands": [
+        {
+            "type": "AddScreen",
+            "name": "StallShowScreen",
+            "width": 64,
+            "height": 64
+        },
+        {
+            "type": "ImportVideo",
+            "filepath": "tests/fixtures/audio/tone_1khz.mov",
+            "trackIndex": 0,
+            "position": 0
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.5
+        },
+        {
+            "type": "Play"
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.5
+        },
+        {
+            "type": "AssertAudioWorkerSeekCountAtMost",
+            "trackIndex": 0,
+            "clipIndex": 0,
+            "maxCount": 1
+        },
+        {
+            "type": "MarkShowFrameCount"
+        },
+        {
+            "type": "StallShow",
+            "ms": 400
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.8
+        },
+        {
+            "type": "AssertShowFrameCountAdvancedBy",
+            "minAdvance": 1,
+            "maxAdvance": 38
+        },
+        {
+            "type": "AssertPlayheadAtFrame",
+            "frame": 39,
+            "tolerance": 12
+        },
+        {
+            "type": "AssertAudioWorkerSeekCountAtMost",
+            "trackIndex": 0,
+            "clipIndex": 0,
+            "maxCount": 1
+        },
+        {
+            "type": "Exit"
+        }
+    ]
+}

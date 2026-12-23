@@ -1,4 +1,5 @@
 #include "entity/core/Engine.hpp"
+#include "entity/core/FramePacer.hpp"
 #include "entity/core/EnginePluginContext.hpp"
 #include "entity/core/PathUtf8.hpp"
 #include "entity/uitest/UiTestHarness.hpp"
@@ -1256,6 +1257,19 @@ void Engine::onLauncherOpenProject(const std::filesystem::path& path) {
     }
 }
 
+bool Engine::reopenProjectViaLauncherForTesting(const std::filesystem::path& path,
+                                                double timeoutSeconds) {
+    using Clock = std::chrono::steady_clock;
+    closeProject();
+    const auto deadline = Clock::now() + std::chrono::duration<double>(timeoutSeconds);
+    while (m_renderer && m_renderer->slotFreesPending() && Clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const bool freed = !m_renderer || !m_renderer->slotFreesPending();
+    onLauncherOpenProject(path);
+    return freed && !m_showLauncher;
+}
+
 void Engine::run() {
     if (!m_initialized) {
         std::cerr << "Cannot run: Engine not initialized!" << std::endl;
@@ -1584,7 +1598,7 @@ void Engine::showThreadMain() {
     // idling in editor-preview-only mode.
     using Clock = std::chrono::steady_clock;
     constexpr auto kShowPeriod = std::chrono::nanoseconds(16'666'667); // ~60 Hz
-    auto nextTick = Clock::now() + kShowPeriod;
+    FramePacer pacer(Clock::now(), kShowPeriod);
 
     // NEW-08 — show-thread section-break detector state. Show-thread-private
     // (like CompositorSystem::m_pendingAllocations) — never a registry
@@ -1602,6 +1616,9 @@ void Engine::showThreadMain() {
     while (!m_showStopRequested.load(std::memory_order_acquire)) {
         ZoneScopedN("Show iter");
         const auto showIterStart = Clock::now();
+        if (const uint32_t ms = m_stallShowMs.exchange(0)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        }
         // Stop spinning on a dead device. The editor thread owns the autosave +
         // relaunch wiring; let it proceed without interference from the show thread
         // issuing more D3D12 calls on a lost device.
@@ -1793,10 +1810,11 @@ void Engine::showThreadMain() {
             // launcher branch never reaches it (issue #76). No-op when no
             // windows exist.
             if (m_outputManager) m_outputManager->destroyAllOutputWindowsOnShow();
+            // The closed project's textures and meshes still have to be freed.
+            if (m_renderer) m_renderer->idleShowTick();
             m_showFrameCount.fetch_add(1, std::memory_order_release);
             FrameMarkNamed("Show");
-            std::this_thread::sleep_until(nextTick);
-            nextTick += kShowPeriod;
+            std::this_thread::sleep_until(pacer.next(Clock::now()));
             continue;
         }
 
@@ -2013,11 +2031,7 @@ void Engine::showThreadMain() {
         // (i.e. no physical output's Present(1,0) consumed the time), sleep
         // until the next boundary so we don't spin. If the frame took longer
         // than one period we skip the sleep and let the next tick run immediately.
-        const auto now = Clock::now();
-        if (now < nextTick) {
-            std::this_thread::sleep_until(nextTick);
-        }
-        nextTick += kShowPeriod;
+        std::this_thread::sleep_until(pacer.next(Clock::now()));
     }
 }
 
@@ -2531,12 +2545,17 @@ void Engine::update() {
         auto modelView = m_registry.view<Model>();
         for (auto [e, m] : modelView.each()) {
             if (!m.gpuResourcesValid && !m.gpuUploadFailed && m.mesh.isValid()) {
+                // Sampled first: a free finishing during a failed upload must
+                // still count as "try again".
+                const bool slotsFreeing = d3d->slotFreesPending();
                 uint32_t slot = d3d->uploadMeshImmediate(m.mesh.vertices, m.mesh.indices);
                 if (slot != UINT32_MAX) {
                     m.vertexBufferSlot = slot;
                     m.indexBufferSlot  = slot;
                     m.gpuResourcesValid = true;
                     break;  // one successful upload per tick — pace the GPU
+                } else if (slotsFreeing) {
+                    break;  // the last project's slots are on their way: retry
                 } else {
                     std::cerr << "[Engine] MeshUploader slot pool exhausted for model '"
                               << m.name << "' — mesh will not render" << std::endl;

@@ -44,6 +44,7 @@ struct AudioDecodeWorker {
         std::numeric_limits<int64_t>::min();
     std::atomic<int64_t>  lastExpectedSample{kNoExpectedSample};
     std::atomic<int64_t>  lastExpectedSampleNs{0};
+    std::atomic<int64_t>  lastMovedNs{0};  // see AudioSteerPoint::movedNs
     std::atomic<uint32_t> seekCount{0};
 
     // Cross-thread control.

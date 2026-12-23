@@ -5962,6 +5962,23 @@ bool StallEditorCommand::execute(Engine& engine) {
     return true;
 }
 
+bool StallShowCommand::execute(Engine& engine) {
+    engine.stallShowThreadForTesting(m_ms);
+    return true;
+}
+
+nlohmann::json StallShowCommand::toJson() const {
+    return {{"type", "StallShow"}, {"ms", m_ms}};
+}
+
+std::string StallShowCommand::getDescription() const {
+    return "Stall the show thread for " + std::to_string(m_ms) + " ms";
+}
+
+CommandPtr StallShowCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<StallShowCommand>(j.value("ms", 0u));
+}
+
 nlohmann::json StallEditorCommand::toJson() const {
     return {{"type", "StallEditor"}, {"ms", m_ms}, {"during", m_during}};
 }
@@ -6037,6 +6054,11 @@ bool AssertShowFrameCountAdvancedByCommand::execute(Engine& engine) {
     const uint64_t marked = dispatcher->markedShowFrameCount();
     const uint64_t now = engine.getShowFrameCount();
     const uint64_t advanced = now >= marked ? now - marked : 0;
+    if (advanced > m_maxAdvance) {
+        std::cerr << "[AssertShowFrameCountAdvancedBy] FAIL: advanced "
+                  << advanced << " > " << m_maxAdvance << std::endl;
+        return false;
+    }
     if (advanced >= m_minAdvance) {
         std::cout << "[AssertShowFrameCountAdvancedBy] PASS: advanced "
                   << advanced << " >= " << m_minAdvance
@@ -6050,7 +6072,9 @@ bool AssertShowFrameCountAdvancedByCommand::execute(Engine& engine) {
 }
 
 nlohmann::json AssertShowFrameCountAdvancedByCommand::toJson() const {
-    return {{"type", "AssertShowFrameCountAdvancedBy"}, {"minAdvance", m_minAdvance}};
+    nlohmann::json j = {{"type", "AssertShowFrameCountAdvancedBy"}, {"minAdvance", m_minAdvance}};
+    if (m_maxAdvance != UINT64_MAX) j["maxAdvance"] = m_maxAdvance;
+    return j;
 }
 
 std::string AssertShowFrameCountAdvancedByCommand::getDescription() const {
@@ -6059,7 +6083,8 @@ std::string AssertShowFrameCountAdvancedByCommand::getDescription() const {
 
 CommandPtr AssertShowFrameCountAdvancedByCommand::fromJson(const nlohmann::json& j) {
     uint64_t minAdvance = j.value("minAdvance", uint64_t{1});
-    return std::make_unique<AssertShowFrameCountAdvancedByCommand>(minAdvance);
+    return std::make_unique<AssertShowFrameCountAdvancedByCommand>(
+        minAdvance, j.value("maxAdvance", uint64_t{UINT64_MAX}));
 }
 
 bool AddSyntheticModelCommand::execute(Engine& engine) {
@@ -6190,6 +6215,31 @@ CommandPtr AddProjectorOutputCommand::fromJson(const nlohmann::json& j) {
         j.value("displayIndex", int32_t{0}),
         std::max(16, j.value("width", int32_t{320})),
         std::max(16, j.value("height", int32_t{180})));
+}
+
+bool ReopenProjectViaLauncherCommand::execute(Engine& engine) {
+    if (engine.reopenProjectViaLauncherForTesting(entity::utf8ToPath(m_filepath),
+                                                  m_timeoutSeconds)) {
+        return true;
+    }
+    std::cerr << "[ReopenProjectViaLauncher] FAIL: slots not freed within "
+              << m_timeoutSeconds << " s, or the project did not load" << std::endl;
+    return false;
+}
+
+nlohmann::json ReopenProjectViaLauncherCommand::toJson() const {
+    return {{"type", "ReopenProjectViaLauncher"},
+            {"filepath", m_filepath},
+            {"timeoutSeconds", m_timeoutSeconds}};
+}
+
+std::string ReopenProjectViaLauncherCommand::getDescription() const {
+    return "Reopen via launcher: " + m_filepath;
+}
+
+CommandPtr ReopenProjectViaLauncherCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<ReopenProjectViaLauncherCommand>(
+        j.value("filepath", std::string{}), j.value("timeoutSeconds", 5.0));
 }
 
 bool ReloadModelMeshCommand::execute(Engine& engine) {

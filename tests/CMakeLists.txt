@@ -5,6 +5,9 @@ find_package(GTest CONFIG REQUIRED)
 add_executable(EntityMediaTests
     unit/FrameCacheTests.cpp
     unit/FrameFenceRingTests.cpp
+    unit/GpuRetireTests.cpp
+    unit/FramePacerTests.cpp
+    unit/AudioRepositionTests.cpp
     unit/EditorReadGateTests.cpp
     unit/TextureUploaderGenerationTests.cpp
     unit/KeyframeRoundtripTests.cpp
@@ -403,9 +406,12 @@ set_tests_properties(integration_show_thread_advances PROPERTIES
 entity_add_integration_test(decode_stall_fallback decode_stall_fallback.json)
 
 # #121: remote transport works while the editor is stalled.
-# transport_during_stall requires tests/fixtures/audio/tone_1khz.mov.
+# Both require tests/fixtures/audio/tone_1khz.mov.
 entity_add_integration_test(transport_during_stall  transport_during_stall.json)
 entity_add_integration_test(section_go_during_stall section_go_during_stall.json)
+
+# A show-thread hitch must not cut the audio. Requires tests/fixtures/audio/tone_1khz.mov.
+entity_add_integration_test(show_hitch_audio show_hitch_audio.json)
 
 # NEW-09 (issue #74): LoadProject during active playback — the pre-#74
 # CRITICAL crash class (show-thread fallback iterating registry views while
@@ -468,6 +474,24 @@ entity_add_integration_test(video_texture_slot_reuse_stale_snapshot video_textur
 # Phase 1 mesh-upload pacing: cold-start gate + one-per-tick steady-state cap.
 # No pixel comparison needed; asserts upload counts directly.
 entity_add_integration_test(mesh_upload_paces mesh_upload_paces.json)
+
+# A headless run whose script can't be loaded has to exit, with an error, instead
+# of running forever.
+add_test(
+    NAME integration_unloadable_script_exits
+    COMMAND $<TARGET_FILE:EntityMediaEditor>
+            --headless --script ${CMAKE_SOURCE_DIR}/scripts/integration/no_such_script.json
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(integration_unloadable_script_exits PROPERTIES
+    LABELS "integration"
+    TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "Application exited with script failures"
+)
+
+# A closed project's texture and mesh slots must be freed while the launcher is
+# up; the show thread renders nothing then (#92).
+entity_add_integration_test(launcher_frees_slots launcher_frees_slots.json)
 
 # Phase 3.3 — Object Animation Layer end-to-end: CreateObjectAnimationLayer +
 # AddKeyframe + Play/WaitSeconds + AssertObjectAnimationOutput.

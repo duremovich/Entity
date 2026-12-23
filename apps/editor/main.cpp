@@ -253,11 +253,12 @@ static int editorMain(int argc, char** argv) {
     engine.setPluginContext(&pluginCtx);
 
     // Run script if specified
+    bool scriptFailed = false;
     if (!scriptPath.empty()) {
         std::cout << "Loading script: " << scriptPath << std::endl;
         if (!engine.runScript(scriptPath)) {
             std::cerr << "Failed to load script: " << scriptPath << std::endl;
-            // Continue running anyway - don't exit on script failure
+            scriptFailed = true;
         }
     } else if (!recoveryAutosavePath.empty()) {
         // Device-lost recovery launch. Load the autosave with retry-on-sharing-
@@ -317,12 +318,11 @@ static int editorMain(int argc, char** argv) {
         engine.showLauncher();
     }
 
-    // Run main loop
-    engine.run();
+    // Run main loop. With no script and no window, nothing could ever end it.
+    if (!(headless && scriptFailed)) engine.run();
 
     // In script-driven runs (integration tests), propagate command failures
     // to the process exit code so CI can detect them.
-    bool scriptFailed = false;
     if (!scriptPath.empty()) {
         auto* dispatcher = engine.getCommandDispatcher();
         if (dispatcher && dispatcher->hasErrors()) {

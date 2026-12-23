@@ -1,4 +1,5 @@
 #include "entity/systems/AudioSystem.hpp"
+#include "entity/audio/AudioReposition.hpp"
 #include "entity/audio/AudioEngine.hpp"
 #include "entity/audio/AudioMixer.hpp"
 #include "entity/bus/Message.hpp"
@@ -389,7 +390,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         const int64_t expectedSample = static_cast<int64_t>(
             std::round(mediaLocalFrame / fps * rate));
 
-        steerAudioWorker(*worker, expectedSample, steeringNowNs, rate, tlFPS);
+        steerAudioWorker(*worker, expectedSample, steeringNowNs, rate, tlFPS, playing);
     }
 
 
@@ -422,49 +423,16 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
 }
 
 void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, int64_t expectedSample,
-                                   int64_t nowNs, int rate, double tlFPS) {
-    // Seek detection: discontinuity on the controller side. We compare
-    // expectedSample to w.lastExpectedSample (the value the steering path
-    // computed on its previous tick), not to the decode cursor — immune to
-    // the decode/playback ring-fill offset. A genuine scrub/seek jumps by
-    // far more than playback advances between two steering ticks.
-    //
-    // Gap-aware discontinuity test (issue #74): pre-#74 the threshold was a
-    // fixed 3 editor ticks' worth of samples, which assumed steering ticks
-    // are back-to-back. The show-thread stall fallback only engages after
-    // the heartbeat is >50 ms stale — at a 60 fps timeline 3 ticks IS 50 ms,
-    // so the fallback's first tick always mis-read normal playback advance
-    // as a scrub and re-seeked (ring.clear() → audible dropout on every
-    // stall entry).
-    //
-    // The gap between two steering ticks admits exactly two legitimate
-    // histories: the playhead advanced through the clip the whole time
-    // (stall handoff — expected ≈ last + gap×rate) or it didn't advance at
-    // all (paused / just re-entered after idling — expected ≈ last). Accept
-    // the new position if EITHER hypothesis explains it within the 3-tick
-    // jitter slack; anything else is a genuine reposition and must seek.
-    // A naive `slack + elapsedSamples` allowance would also absorb real
-    // scrubs into a clip whose worker sat unsteered for the gap (warm but
-    // out-of-window), leaving audio at the old offset permanently.
+                                   int64_t nowNs, int rate, double tlFPS, bool playing) {
+    // Compared with the previous steer, not with the decode cursor, so the
+    // ring's fill level doesn't matter.
+    const int64_t last  = w.lastExpectedSample.load(std::memory_order_relaxed);
+    const bool    first = (last == AudioDecodeWorker::kNoExpectedSample);
     if (!w.seekPending.load()) {
-        const int64_t last = w.lastExpectedSample.load(std::memory_order_relaxed);
-        const bool firstActiveTick = (last == AudioDecodeWorker::kNoExpectedSample);
-        bool seekNeeded = firstActiveTick;
-        if (!firstActiveTick) {
-            const int64_t threeTicksSamples = static_cast<int64_t>(
-                std::ceil(static_cast<double>(rate) / tlFPS * 3.0));
-            const int64_t lastNs = w.lastExpectedSampleNs.load(std::memory_order_relaxed);
-            const int64_t elapsedSamples = (lastNs > 0 && nowNs > lastNs)
-                ? static_cast<int64_t>(std::ceil(
-                      static_cast<double>(nowNs - lastNs) * 1e-9 * rate))
-                : 0;
-            const int64_t deltaStatic     = std::abs(expectedSample - last);
-            const int64_t deltaContinuous =
-                std::abs(expectedSample - (last + elapsedSamples));
-            seekNeeded =
-                (std::min(deltaStatic, deltaContinuous) > threeTicksSamples);
-        }
-        if (seekNeeded) {
+        const AudioSteerPoint from{last,
+                                   w.lastExpectedSampleNs.load(std::memory_order_relaxed),
+                                   w.lastMovedNs.load(std::memory_order_relaxed)};
+        if (first || isAudioReposition(from, expectedSample, nowNs, rate, tlFPS)) {
             const int64_t clampedSample = std::clamp<int64_t>(
                 expectedSample, 0,
                 w.outPointSample - w.inPointSample - 1);
@@ -472,6 +440,9 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, int64_t expectedSample,
             w.seekPending.store(true);
             w.seekCount.fetch_add(1, std::memory_order_relaxed);
         }
+    }
+    if (first || !playing || expectedSample != last) {
+        w.lastMovedNs.store(nowNs, std::memory_order_relaxed);
     }
     w.lastExpectedSample.store(expectedSample, std::memory_order_relaxed);
     w.lastExpectedSampleNs.store(nowNs, std::memory_order_relaxed);
@@ -556,7 +527,7 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         const int64_t expectedSample = static_cast<int64_t>(
             std::round(mediaLocalFrame / fps * rate));
 
-        steerAudioWorker(*worker, expectedSample, nowNs, rate, tlFPS);
+        steerAudioWorker(*worker, expectedSample, nowNs, rate, tlFPS, playing);
     }
 }
 

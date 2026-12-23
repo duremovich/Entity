@@ -386,8 +386,6 @@ void D3D12Renderer::shutdown() {
     }
 
     if (m_meshUploader) {
-        // Drain any pending deferred frees — GPU is idle after waitForGpu() above.
-        m_meshUploader->onFrameBegin(UINT64_MAX);
         m_meshUploader->shutdown();
         m_meshUploader.reset();
     }
@@ -494,6 +492,9 @@ void D3D12Renderer::shutdown() {
     m_showFence.Reset();
     m_drainFence.Reset();
     m_uploadFence.Reset();
+    m_retireFences = {};
+    m_videoSlots.reset();
+    m_meshSlots.reset();
     // Destroy Tracy GPU context before releasing the device + queue.
     // GPU must be idle (waitForGpu called above) before destroy.
     TracyD3D12Destroy(m_tracyD3D12Ctx);
@@ -567,6 +568,27 @@ Result D3D12Renderer::resize(uint32_t width, uint32_t height) {
 // Stage 3 moves showXxxFrame onto a separate thread.
 // ---------------------------------------------------------------------------
 
+void D3D12Renderer::freeRetiredSlots() {
+    if (m_textureUploader) {
+        m_videoSlots.beginTick(m_editorFrameTracker, m_retireFences, [this](uint32_t slot) {
+            m_textureUploader->freeSlot(slot);
+            std::cout << "Freed video texture slot " << slot << " (deferred)\n";
+        });
+    }
+    if (m_meshUploader) {
+        m_meshSlots.beginTick(m_editorFrameTracker, m_retireFences,
+                              [this](uint32_t slot) { m_meshUploader->freeSlot(slot); });
+    }
+}
+
+void D3D12Renderer::idleShowTick() {
+    // On a lost device frees stay pending until shutdown, as in beginShowFrame.
+    if (m_deviceLost) return;
+    freeRetiredSlots();
+    m_videoSlots.endTick();
+    m_meshSlots.endTick();
+}
+
 bool D3D12Renderer::beginShowFrame() {
     ZoneScopedN("beginShowFrame");
 
@@ -610,105 +632,9 @@ bool D3D12Renderer::beginShowFrame() {
         }
     }
 
-    // Drain deferred video texture slot frees (#89). The editor thread
-    // (on_destroy<VideoTexture> observer, TextSystem) enqueues slots into
-    // m_deferredVideoTextureFrees; we retire them show-side and free each slot
-    // only once nothing can still reference it:
-    //   gate closed (editor ImGui readers skip from their next isReadable())
-    //   + retiring flag (this and later show frames refuse new draws/uploads,
-    //     so the retire witnesses below stay authoritative)
-    //   + mayMutate (every editor frame begun before the close has submitted)
-    //   + retire-fence witnesses passed. A witness is a Signal enqueued on the
-    //     queue AFTER all work that could reference the slot: copy queue at
-    //     retire (uploads), direct queue at mayMutate (show draws AND the
-    //     editor lists mayMutate proved submitted — both run on the one direct
-    //     queue). Dedicated fences with show-thread counters: the per-slot
-    //     fence wait above covers only frame N-FRAME_COUNT.
-    // Deliberately NON-blocking: no waitForGpu on this path. Clip teardown at
-    // section breaks is show-critical; a GPU drain here hitches the output
-    // (and blew the suite's playhead-pacing assertions under loaded WARP).
-    // A slot that isn't ready stays queued — m_videoSlotGateDriven tells
-    // endShowFrame's backstop the closed gate is intentional.
-    {
-        bool anyNewlyRetired = false;
-        {
-            std::lock_guard<std::mutex> lk(m_deferredVideoTextureFreesMutex);
-            for (uint32_t slot : m_deferredVideoTextureFrees) {
-                if (slot >= m_videoSlotGates.size()) continue;
-                if (m_videoSlotRetiring[slot]) continue;  // double-schedule guard
-                m_videoSlotGates[slot].close(m_editorFrameTracker);
-                m_videoSlotRetiring[slot] = true;
-                m_pendingSlotFreesShow.push_back(PendingSlotFree{slot});
-                anyNewlyRetired = true;
-            }
-            m_deferredVideoTextureFrees.clear();
-        }
-        if (!m_pendingSlotFreesShow.empty() && m_textureUploader && m_gpu) {
-            // One copy-queue witness per tick covers every slot retired this
-            // tick (entries still carrying the copyTarget{0} sentinel).
-            if (anyNewlyRetired && m_retireCopyFence && m_gpu->copyQueue()) {
-                const uint64_t v = ++m_retireCopyValue;
-                m_gpu->copyQueue()->Signal(m_retireCopyFence.Get(), v);
-                for (PendingSlotFree& p : m_pendingSlotFreesShow) {
-                    if (p.copyTarget == 0) p.copyTarget = v;
-                }
-            }
-            const uint64_t directDone = m_retireDirectFence
-                ? m_retireDirectFence->GetCompletedValue() : UINT64_MAX;
-            const uint64_t copyDone   = m_retireCopyFence
-                ? m_retireCopyFence->GetCompletedValue()   : UINT64_MAX;
-            uint64_t directSignaledThisTick = 0;  // batch one Signal per tick
-            auto it = m_pendingSlotFreesShow.begin();
-            while (it != m_pendingSlotFreesShow.end()) {
-                PendingSlotFree& p = *it;
-                m_videoSlotGateDriven[p.slot] = true;
-                if (!p.directCaptured &&
-                    m_videoSlotGates[p.slot].mayMutate(m_editorFrameTracker) &&
-                    m_retireDirectFence && m_gpu->commandQueue()) {
-                    if (directSignaledThisTick == 0) {
-                        directSignaledThisTick = ++m_retireDirectValue;
-                        m_gpu->commandQueue()->Signal(m_retireDirectFence.Get(),
-                                                      directSignaledThisTick);
-                    }
-                    p.directTarget = directSignaledThisTick;
-                    p.directCaptured = true;
-                }
-                const bool ready = p.directCaptured &&
-                                   directDone >= p.directTarget &&
-                                   copyDone   >= p.copyTarget;
-                // Bypass only on CONFIRMED removal. m_deviceLost alone can
-                // latch spuriously (fence-budget exhaustion with
-                // GetDeviceRemovedReason() == S_OK — see shutdown()) while the
-                // live GPU still executes work referencing the slot; on a
-                // spurious latch the fences keep advancing, so the normal
-                // ready path reclaims the slot anyway.
-                const bool confirmedRemoval = m_deviceLost &&
-                    m_deviceLostReason.load(std::memory_order_acquire) != S_OK;
-                if (ready || confirmedRemoval) {
-                    // Free BEFORE reopening the gate: the gate's seq_cst
-                    // open() then publishes the freed slot state, so an editor
-                    // reader that passes isReadable() can never observe the
-                    // texture mid-destruction. The retiring flag stays set
-                    // until endShowFrame's backstop guard — a RenderFrame
-                    // built earlier this tick from a stale snapshot must not
-                    // upload into the slot if the editor re-allocates it
-                    // within the same tick.
-                    // #90: this same-tick defense is unchanged; the cross-tick
-                    // stale-cached-snapshot case is covered by the per-slot
-                    // generation guard (freeSlot bumps generation here).
-                    m_textureUploader->freeSlot(p.slot);
-                    m_videoSlotGates[p.slot].open();
-                    m_videoSlotGateDriven[p.slot] = false;
-                    m_slotsFreedThisTick.push_back(p.slot);
-                    std::cout << "Freed video texture slot " << p.slot
-                              << " (deferred)\n";
-                    it = m_pendingSlotFreesShow.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        }
-    }
+    // Free the texture and mesh slots nothing can reference any more. Before
+    // recording, so this frame can't pick up a slot that is about to go.
+    freeRetiredSlots();
 
     // CRIT-04: reset the per-frame mapping-surface CB ring cursor. Fence sync
     // above has ensured the GPU is done with this frame's show region.
@@ -771,41 +697,16 @@ void D3D12Renderer::endShowFrame() {
             m_retiredEffectPsos.end());
     }
 
-    // #89 liveness backstop, in a scope guard so the early returns below
-    // (device lost, Close failures) can't skip it: a closed video-slot gate
-    // must be re-asserted every tick by the free drain (slot still queued) or
-    // a resize branch, or it was abandoned — e.g. the presenter stopped
-    // retrying a deferred recreate because the clip paused. Nothing else ever
-    // reopens these gates, and a stranded closed gate blanks the slot in
-    // ContentRouting/FeedMap permanently. (open() is a no-op on an already-
-    // open gate.) The guard also clears the retiring flags of slots the drain
-    // freed this tick — deferred past the frame's recording so a RenderFrame
-    // built from a stale snapshot before the drain can't upload into a slot
-    // freed and re-allocated within the same tick.
-    // #90: same-tick defense unchanged; the cross-tick stale-snapshot case
-    // (snapshot cached across ticks) is covered by the per-slot generation guard.
-    struct GateBackstopGuard {
+    // In a scope guard so the early returns below (device lost, Close failures)
+    // can't skip it: a slot gate nobody drives any more must reopen, or the
+    // editor would never show that slot again.
+    struct SlotTickGuard {
         D3D12Renderer& r;
-        ~GateBackstopGuard() {
-            for (uint32_t s = 0; s < r.m_videoSlotGates.size(); ++s) {
-                // Never reopen a retiring slot's gate: on a tick where
-                // beginShowFrame early-returned (drain skipped), pending
-                // frees weren't re-asserted as driven, but their gates must
-                // stay closed until the free executes — nothing re-closes
-                // them (staging skips retiring slots), and a future
-                // device-lost recovery would otherwise resume the drain
-                // against an open gate.
-                if (!r.m_videoSlotGateDriven[s] && !r.m_videoSlotRetiring[s]) {
-                    r.m_videoSlotGates[s].open();
-                }
-                r.m_videoSlotGateDriven[s] = false;
-            }
-            for (uint32_t s : r.m_slotsFreedThisTick) {
-                r.m_videoSlotRetiring[s] = false;
-            }
-            r.m_slotsFreedThisTick.clear();
+        ~SlotTickGuard() {
+            r.m_videoSlots.endTick();
+            r.m_meshSlots.endTick();
         }
-    } gateBackstopGuard{*this};
+    } slotTickGuard{*this};
 
     if (m_deviceLost) return;
 
@@ -879,22 +780,11 @@ void D3D12Renderer::endShowFrame() {
             // Advance to next sub-resource for the next show tick.
             ++ct.writeIndex;
         }
-        // #75 liveness backstop: a closed gate must be re-asserted by a
-        // resizeComposeTarget call every tick, or it was abandoned — the
-        // requested dims reverted mid-deferral, the screen was deleted, or
-        // the snapshot carried invalid dims that short-circuit before the
-        // gate logic. Nothing else ever reopens a gate, so without this a
-        // stranded gate blanks the editor preview for the slot permanently.
-        // (open() is a no-op on an already-open gate.)
-        if (!ct.resizeAttemptedThisTick) {
-            ct.editorGate.open();
-        }
-        ct.resizeAttemptedThisTick = false;
+        // Reopens the gate if no resize was attempted this tick (#75).
+        ct.editorGate.endTick();
     }
 
     tl_activeCmdList = nullptr;
-    // (#89 gate backstop runs in gateBackstopGuard's destructor, declared at
-    // the top of this function so the early returns above can't skip it.)
 }
 
 bool D3D12Renderer::beginEditorFrame() {
@@ -917,11 +807,6 @@ bool D3D12Renderer::beginEditorFrame() {
     // reaching it.
     m_editorRing.advance();
     if (!waitForEditorSlot(m_editorRing.slot())) return false;
-
-    // Reap deferred mesh slot frees whose fence value the GPU has passed.
-    if (m_meshUploader) {
-        m_meshUploader->onFrameBegin(m_editorFence->GetCompletedValue());
-    }
 
     // Reset editor-side allocator + command list
     m_editorAllocators[m_editorRing.slot()]->Reset();
@@ -1671,20 +1556,18 @@ Result D3D12Renderer::createFence() {
     m_editorCopySlot = 0;
     for (uint64_t& v : m_editorCopyFenceValues) v = 0;
 
-    // #89: retire witness fences (see D3D12Renderer.hpp) — signaled only by
-    // the show thread's free drain with strictly monotonic counters.
-    hr = m_gpu->device()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_retireDirectFence));
-    if (FAILED(hr)) {
-        std::cerr << "Failed to create retire direct fence!" << std::endl;
-        return Result::Failure;
+    // Completion proof for deferred slot frees (GpuRetire.hpp).
+    m_retireFences = {};
+    m_retireFences.directQueue = m_gpu->commandQueue();
+    m_retireFences.copyQueue   = m_gpu->copyQueue();
+    for (auto fence : { &RetireFences::directFence, &RetireFences::copyFence }) {
+        hr = m_gpu->device()->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+                                          IID_PPV_ARGS(&(m_retireFences.*fence)));
+        if (FAILED(hr)) {
+            std::cerr << "Failed to create retire fence!" << std::endl;
+            return Result::Failure;
+        }
     }
-    hr = m_gpu->device()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_retireCopyFence));
-    if (FAILED(hr)) {
-        std::cerr << "Failed to create retire copy fence!" << std::endl;
-        return Result::Failure;
-    }
-    m_retireDirectValue = 0;
-    m_retireCopyValue = 0;
 
     // Per-thread fence events: editor thread uses m_fenceEvent;
     // show thread uses m_showFenceEvent. Never share — concurrent
@@ -2650,9 +2533,15 @@ void D3D12Renderer::scheduleVideoTextureSlotFree(uint32_t slot) {
     // drain once the gate protocol allows (#89) — there is deliberately no
     // synchronous free: it can't be made safe against the show thread's
     // mid-record frame or the calling frame's own recorded ImGui commands.
-    if (slot == UINT32_MAX) return;
-    std::lock_guard<std::mutex> lk(m_deferredVideoTextureFreesMutex);
-    m_deferredVideoTextureFrees.push_back(slot);
+    m_videoSlots.schedule(slot);
+}
+
+bool D3D12Renderer::beginVideoSlotRecreate(uint32_t slot) {
+    // Editor ImGui lists may still hold the old SRV, and queued GPU work may
+    // still read the old texture. Blocks on a GPU drain, which is acceptable
+    // only because a mid-clip dimension change is rare.
+    return m_videoSlots[slot].tryBeginRecreate(m_editorFrameTracker) &&
+           gpuIdleForDestroy();
 }
 
 uint32_t D3D12Renderer::getVideoTextureSlotsAllocated() const {
@@ -2685,9 +2574,8 @@ bool D3D12Renderer::uploadVideoFrameToSlot(uint32_t slot,
         return false;
     }
 
-    // #89: retiring slots refuse new uploads — the free drain's fence targets
-    // only cover work submitted before the retire.
-    if (slot < m_videoSlotRetiring.size() && m_videoSlotRetiring[slot]) {
+    // The retire's fence targets only cover work submitted before it.
+    if (m_videoSlots.isRetiring(slot)) {
         return false;
     }
 
@@ -2701,32 +2589,20 @@ bool D3D12Renderer::uploadVideoFrameToSlot(uint32_t slot,
         return false;  // stale generation — the slot was freed + reassigned
     }
 
-    // The uploader can't wait on our fence — if a resize or format change is
-    // coming, the old resources are destroyed and re-created, which races both
-    // in-flight GPU work AND editor ImGui lists holding the old SRV (#89, same
-    // hazard as resizeComposeTarget). Run the #75 protocol; a deferral returns
-    // false and the presenter retries next tick (endShowFrame's backstop
-    // reopens the gate if the caller stops retrying).
-    if (plan.needsResizeSync && slot < m_videoSlotGates.size()) {
-        m_videoSlotGates[slot].close(m_editorFrameTracker);
-        m_videoSlotGateDriven[slot] = true;
-        if (!m_videoSlotGates[slot].mayMutate(m_editorFrameTracker)) {
-            return false;
-        }
-        // Confirmed-removal bypass folded into gpuIdleForDestroy() (#91).
-        if (!gpuIdleForDestroy()) {
-            return false;  // couldn't prove idle — retry next tick (#89/#91)
-        }
+    // A resize or format change destroys the old texture. A deferral returns
+    // false and the presenter retries next tick.
+    if (plan.needsResizeSync && slot < DescriptorHeapLayout::MAX_VIDEO_TEXTURE_SLOTS) {
+        if (!beginVideoSlotRecreate(slot)) return false;
         if (!m_textureUploader->upload(m_copyCommandList.Get(), slot, data,
                                        width, height, format, expectedGeneration)) {
-            return false;  // gate stays closed; backstop reopens if abandoned
+            return false;  // gate stays closed; endTick() reopens it if abandoned
         }
         m_uploadsRecordedThisFrame = true;
         // Deliberately NO gate reopen here: the recreate's CopyTextureRegion
         // only executes on the copy queue at endShowFrame. Reopening now would
         // let an editor frame submit a read of the new texture ahead of the
         // cross-queue Wait — simultaneous copy-write + direct-read, UB. The
-        // gate stays closed (driven this tick) and endShowFrame's backstop
+        // gate stays closed (driven this tick) and RetireGate::endTick()
         // reopens it at the end of the NEXT frame, after the copy is fenced.
     } else {
         // Phase C.11: record into the COPY queue's command list. endShowFrame()
@@ -4257,13 +4133,9 @@ bool D3D12Renderer::resizeComposeTarget(uint32_t slot, uint32_t width, uint32_t 
     // submitted. CompositorSystem retries every tick on false, so a deferral
     // just renders at the old dims for a tick or two; the editor preview
     // skips the slot for the same window.
-    // Tell endShowFrame's liveness backstop this gate is actively driven
-    // this tick (covers the deferral below AND the mid-rebuild failure
-    // returns further down, both of which leave the gate closed on purpose).
-    target.resizeAttemptedThisTick = true;
-
-    target.editorGate.close(m_editorFrameTracker);
-    if (!target.editorGate.mayMutate(m_editorFrameTracker)) {
+    // The mid-rebuild failure returns further down leave the gate closed on
+    // purpose, for the same retry.
+    if (!target.editorGate.tryBeginRecreate(m_editorFrameTracker)) {
         return false;
     }
 
@@ -4452,10 +4324,9 @@ void* D3D12Renderer::getVideoTextureIDForSlot(uint32_t slot) const {
     // most-recently-uploaded frame under the feed-map region overlay.
     // TextureUploader owns the per-slot SRV descriptor; we just relay
     // its GPU handle. Returns nullptr until an upload has succeeded.
-    if (slot >= m_videoSlotGates.size()) return nullptr;
-    // #89: closed gate = a free or recreate is pending on the show thread.
-    // Skip the slot for the rest of this editor frame (see EditorReadGate.hpp).
-    if (!m_videoSlotGates[slot].isReadable()) return nullptr;
+    // Not readable = a free or recreate is pending on the show thread. Skip
+    // the slot for the rest of this editor frame (see GpuRetire.hpp).
+    if (!m_videoSlots.isReadable(slot)) return nullptr;
     if (!m_textureUploader) return nullptr;
     if (!m_textureUploader->hasTexture(slot)) return nullptr;
     const D3D12_GPU_DESCRIPTOR_HANDLE h = m_textureUploader->gpuHandle(slot);
@@ -5121,8 +4992,8 @@ inline DirectX::XMMATRIX glmToXm(const glm::mat4& m) {
 D3D12_GPU_DESCRIPTOR_HANDLE D3D12Renderer::resolveTextureHandle(TextureRef tex) const {
     switch (tex.kind) {
         case TextureRef::Kind::VideoSlot:
-            // #89: retiring slots refuse new draws — the free drain's fence
-            // targets only cover work submitted before the retire.
+            // A retiring slot takes no new draws: the retire's fence targets
+            // only cover work submitted before it.
             if (!m_textureUploader) break;
             // #90 F4: check the generation FIRST — it's a cheap atomic compare
             // and rejects a stale ref (freed + reassigned slot, so this
@@ -5136,7 +5007,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE D3D12Renderer::resolveTextureHandle(TextureRef tex) 
                 break;
             }
             if (m_textureUploader->hasTexture(tex.slot) &&
-                !(tex.slot < m_videoSlotRetiring.size() && m_videoSlotRetiring[tex.slot])) {
+                !m_videoSlots.isRetiring(tex.slot)) {
                 return m_textureUploader->gpuHandle(tex.slot);
             }
             break;
@@ -5236,9 +5107,8 @@ bool D3D12Renderer::copyUploadBufferToVideoTextureSlot(
         return false;
     }
 
-    // #89: retiring slots refuse new uploads — the free drain's fence targets
-    // only cover work submitted before the retire.
-    if (slot < m_videoSlotRetiring.size() && m_videoSlotRetiring[slot]) {
+    // The retire's fence targets only cover work submitted before it.
+    if (m_videoSlots.isRetiring(slot)) {
         return false;
     }
 
@@ -5262,25 +5132,17 @@ bool D3D12Renderer::copyUploadBufferToVideoTextureSlot(
     // exists as a safety net for mid-stream resolution changes. waitForGpu()
     // blocks the show thread for up to the fence timeout; acceptable only
     // because it is expected to be extremely rare (resolution change mid-clip).
-    if (plan.needsResizeSync && slot < m_videoSlotGates.size()) {
-        m_videoSlotGates[slot].close(m_editorFrameTracker);
-        m_videoSlotGateDriven[slot] = true;
-        if (!m_videoSlotGates[slot].mayMutate(m_editorFrameTracker)) {
-            return false;
-        }
-        // Confirmed-removal bypass folded into gpuIdleForDestroy() (#91).
-        if (!gpuIdleForDestroy()) {
-            return false;  // couldn't prove idle — retry next tick (#89/#91)
-        }
+    if (plan.needsResizeSync && slot < DescriptorHeapLayout::MAX_VIDEO_TEXTURE_SLOTS) {
+        if (!beginVideoSlotRecreate(slot)) return false;
         if (!m_textureUploader->recordDirectCopy(tl_activeCmdList, slot,
                                                  buf->resource.Get(), buf->footprint,
                                                  width, height, format,
                                                  expectedGeneration)) {
-            return false;  // gate stays closed; backstop reopens if abandoned
+            return false;  // gate stays closed; endTick() reopens it if abandoned
         }
         // NO gate reopen here: the copy into the brand-new texture is only
         // RECORDED — it executes at endShowFrame. An editor frame submitted
-        // before that would sample an unwritten texture. The backstop reopens
+        // before that would sample an unwritten texture. endTick() reopens
         // the gate at the end of the next frame, after the list has executed.
 
         if (m_uploadHeapPool) {
@@ -7135,6 +6997,7 @@ void D3D12Renderer::drawStageMesh(uint32_t meshSlot,
         if (!createStageMeshPSO()) return;
     }
 
+    if (!m_meshSlots.isReadable(meshSlot)) return;  // being freed
     MeshUploader::BindHandle handle{};
     if (!m_meshUploader || !m_meshUploader->getBindHandle(meshSlot, handle)) return;
 
@@ -7291,11 +7154,7 @@ uint64_t D3D12Renderer::getMeshUploadCount() const {
 }
 
 void D3D12Renderer::scheduleMeshSlotFree(uint32_t slot) {
-    if (!m_meshUploader || slot == MeshUploader::INVALID_SLOT) return;
-    // The frame being recorded may already draw this mesh, so free it once that
-    // frame has completed. Between frames this is the next frame: later than
-    // needed, never early.
-    m_meshUploader->scheduleSlotFree(slot, m_editorRing.currentValue());
+    m_meshSlots.schedule(slot);
 }
 
 } // namespace entity

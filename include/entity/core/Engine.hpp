@@ -828,6 +828,15 @@ public:
      */
     void closeProject();
 
+    // Test hook: block the show thread for `ms` at the start of its next tick.
+    void stallShowThreadForTesting(uint32_t ms) { m_stallShowMs.store(ms); }
+
+    // Test hook: close the project, stay in launcher mode until the renderer
+    // has freed everything the project used (false on timeout), then open
+    // `path` the way the launcher does. Blocks the editor thread.
+    bool reopenProjectViaLauncherForTesting(const std::filesystem::path& path,
+                                            double timeoutSeconds);
+
     /**
      * Rebind RemotePatch components to RemoteControlStore slots after a
      * project load (storeSlot is runtime-only and not persisted). Duplicate
@@ -1152,6 +1161,7 @@ private:
     // windows). Atomic so that dependency isn't riding on a torn/stale
     // plain-bool read.
     std::atomic<bool> m_showLauncher{false};
+    std::atomic<uint32_t> m_stallShowMs{0};  // stallShowThreadForTesting
 
     // Two-frame handshake for project open from the launcher: when the
     // user picks Open, frame N stores the path here and paints the

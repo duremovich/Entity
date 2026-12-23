@@ -117,6 +117,21 @@
   last `OutputSurface`/MappingSurface reader; `VideoTexture` colorSpace
   moved into PlaybackPresenter's show-local `ClipDisplayState`) and are
   struck there.
+- **Amended:** 2026-12-23, issue #92 — one implementation for all of the
+  above. `include/entity/render/GpuRetire.hpp` holds `RetireGate` (an
+  `EditorReadGate` plus the driven/retiring bookkeeping and the end-of-tick
+  reopen) and `SlotRetireQueue` (the non-blocking free with its copy- and
+  direct-queue fence targets). Compose targets use a `RetireGate`; video
+  slots and **mesh slots** each use a `SlotRetireQueue`. Mesh slots used to
+  be freed on the editor fence alone, which was only correct while the
+  editor was the sole reader. The show thread carries out frees in launcher
+  mode too (`idleShowTick`), where it renders nothing. The names `m_videoSlotGateDriven`,
+  `m_retireDirectFence` and `m_retireCopyFence` in the #89 entry are now
+  members of these types. The slot generation (#90) stays in
+  `TextureUploader`: it must be checked under the pool's lock, together with
+  the upload. Meshes don't need one, since the editor resolves a mesh slot
+  from the live registry in the frame that draws it and never caches it in a
+  snapshot. A show-side mesh reader fed by snapshots would need one.
 
 ## Context
 

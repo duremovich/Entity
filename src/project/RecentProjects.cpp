@@ -27,10 +27,11 @@ namespace {
 
 fs::path appDataRoot() {
 #ifdef _WIN32
-    // SHGetFolderPathW(CSIDL_APPDATA) returns the user's roaming AppData
-    // directory ("C:/Users/<name>/AppData/Roaming"). We prefer this over
-    // %APPDATA% env vars so a user with a customized environment block
-    // still gets the right path.
+    // %APPDATA% first, like Settings and WorkspaceStore, so that all of Entity's
+    // files follow it (the tests point it at a scratch profile).
+    if (const wchar_t* appdata = _wgetenv(L"APPDATA"); appdata && *appdata) {
+        return fs::path(appdata);
+    }
     wchar_t buf[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, buf))) {
         return fs::path(buf);

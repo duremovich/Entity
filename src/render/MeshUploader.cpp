@@ -9,14 +9,7 @@
  *  - No explicit barriers — copy queue implicit promotion handles COMMON →
  *    COPY_DEST; direct queue later promotes COMMON → VERTEX/INDEX_BUFFER.
  *
- * Deferred free:
- *  - scheduleSlotFree records {slot, editorFenceValue} in m_pendingFrees.
- *    The editor fence wraps both copy-queue upload and direct-queue draw work,
- *    so when its completed value passes the recorded value both are guaranteed
- *    done. Using the upload fence alone would be wrong: it only guarantees the
- *    CopyBufferRegion finished, not the subsequent DrawIndexedInstanced.
- *  - onFrameBegin(completedEditorFenceValue) reaps entries whose fence value
- *    has been passed by the GPU.
+ * Freeing: see D3D12Renderer::scheduleMeshSlotFree.
  */
 
 #include "entity/render/MeshUploader.hpp"
@@ -33,13 +26,9 @@ bool MeshUploader::initialize(ID3D12Device* device) {
 }
 
 void MeshUploader::shutdown() {
-    {
-        std::lock_guard<std::mutex> lk(m_pendingMutex);
-        m_pendingFrees.clear();
-    }
     std::lock_guard<std::mutex> lk(m_slotMutex);
     for (uint32_t i = 0; i < MAX_MESH_SLOTS; ++i) {
-        actuallyFreeSlot(i);
+        releaseSlotLocked(i);
     }
     m_device = nullptr;
 }
@@ -105,7 +94,7 @@ uint32_t MeshUploader::uploadMesh(ID3D12GraphicsCommandList* cmdList,
         !makeBuffer(vbBytes, D3D12_HEAP_TYPE_UPLOAD,  D3D12_RESOURCE_STATE_GENERIC_READ, s.vertexUpload) ||
         !makeBuffer(ibBytes, D3D12_HEAP_TYPE_UPLOAD,  D3D12_RESOURCE_STATE_GENERIC_READ, s.indexUpload)) {
         std::lock_guard<std::mutex> lk(m_slotMutex);
-        actuallyFreeSlot(slotIdx);
+        releaseSlotLocked(slotIdx);
         return INVALID_SLOT;
     }
 
@@ -128,7 +117,7 @@ uint32_t MeshUploader::uploadMesh(ID3D12GraphicsCommandList* cmdList,
         if (FAILED(s.vertexUpload->Map(0, &readRange, &mapped))) {
             std::cerr << "MeshUploader: vertex upload Map failed slot " << slotIdx << "\n";
             std::lock_guard<std::mutex> lk(m_slotMutex);
-            actuallyFreeSlot(slotIdx);
+            releaseSlotLocked(slotIdx);
             return INVALID_SLOT;
         }
         std::memcpy(mapped, vertices.data(), static_cast<size_t>(vbBytes));
@@ -142,7 +131,7 @@ uint32_t MeshUploader::uploadMesh(ID3D12GraphicsCommandList* cmdList,
         if (FAILED(s.indexUpload->Map(0, &readRange, &mapped))) {
             std::cerr << "MeshUploader: index upload Map failed slot " << slotIdx << "\n";
             std::lock_guard<std::mutex> lk(m_slotMutex);
-            actuallyFreeSlot(slotIdx);
+            releaseSlotLocked(slotIdx);
             return INVALID_SLOT;
         }
         std::memcpy(mapped, indices.data(), static_cast<size_t>(ibBytes));
@@ -170,26 +159,9 @@ uint32_t MeshUploader::uploadMesh(ID3D12GraphicsCommandList* cmdList,
     return slotIdx;
 }
 
-void MeshUploader::scheduleSlotFree(uint32_t slot, uint64_t currentFenceValue) {
-    if (slot >= MAX_MESH_SLOTS) return;
-    std::lock_guard<std::mutex> lk(m_pendingMutex);
-    m_pendingFrees.push_back({slot, currentFenceValue});
-}
-
-void MeshUploader::onFrameBegin(uint64_t completedFenceValue) {
-    std::lock_guard<std::mutex> lkPending(m_pendingMutex);
-    auto it = m_pendingFrees.begin();
-    while (it != m_pendingFrees.end()) {
-        if (it->fenceValue <= completedFenceValue) {
-            {
-                std::lock_guard<std::mutex> lkSlot(m_slotMutex);
-                actuallyFreeSlot(it->slot);
-            }
-            it = m_pendingFrees.erase(it);
-        } else {
-            ++it;
-        }
-    }
+void MeshUploader::freeSlot(uint32_t slot) {
+    std::lock_guard<std::mutex> lk(m_slotMutex);
+    releaseSlotLocked(slot);
 }
 
 bool MeshUploader::getBindHandle(uint32_t slot, BindHandle& out) const {
@@ -203,7 +175,7 @@ bool MeshUploader::getBindHandle(uint32_t slot, BindHandle& out) const {
     return true;
 }
 
-void MeshUploader::actuallyFreeSlot(uint32_t slot) {
+void MeshUploader::releaseSlotLocked(uint32_t slot) {
     if (slot >= MAX_MESH_SLOTS) return;
     Slot& s = m_slots[slot];
     s.vertexBuffer.Reset();

@@ -48,6 +48,8 @@ TEST(SceneState, WriteHandleExposesMutableRegistry) {
     EXPECT_FLOAT_EQ(reg.get<Position>(e).y, 8.0f);
 }
 
+// The reader and writer counts exist only in debug builds.
+#ifndef NDEBUG
 TEST(SceneState, MultipleReadHandlesStack) {
     entt::registry reg;
     SceneState s(reg);
@@ -55,14 +57,10 @@ TEST(SceneState, MultipleReadHandlesStack) {
         auto h1 = s.read();
         auto h2 = s.read();
         auto h3 = s.read();
-#ifndef NDEBUG
         EXPECT_EQ(s.activeReaders(), 3);
         EXPECT_EQ(s.activeWriters(), 0);
-#endif
     }
-#ifndef NDEBUG
     EXPECT_EQ(s.activeReaders(), 0);
-#endif
 }
 
 TEST(SceneState, SequentialReadThenWriteThenReadIsClean) {
@@ -71,8 +69,7 @@ TEST(SceneState, SequentialReadThenWriteThenReadIsClean) {
     { auto r = s.read(); (void)r; }
     { auto w = s.write(); (void)w; }
     { auto r = s.read(); (void)r; }
-#ifndef NDEBUG
     EXPECT_EQ(s.activeReaders(), 0);
     EXPECT_EQ(s.activeWriters(), 0);
-#endif
 }
+#endif

@@ -12,9 +12,10 @@
 #include "entity/media/ObjLoader.hpp"
 #include "entity/profile/Tracy.hpp"
 #include "entity/render/DescriptorHeapLayout.hpp"
-#include "entity/render/EditorReadGate.hpp"
 #include "entity/render/FrameFenceRing.hpp"
+#include "entity/render/GpuRetire.hpp"
 #include "entity/render/IRenderer.hpp"
+#include "entity/render/MeshUploader.hpp"
 #include "entity/render/RuntimeShaderCompiler.hpp"
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -110,6 +111,10 @@ public:
     // ImGui recording, and editor swap-chain Present.
     bool beginShowFrame() override;
     void endShowFrame() override;
+    void idleShowTick() override;
+    bool slotFreesPending() const override {
+        return m_videoSlots.hasPending() || m_meshSlots.hasPending();
+    }
     bool beginEditorFrame() override;
     void endEditorFrame() override;
 
@@ -260,9 +265,8 @@ public:
     // a cross-queue Wait so the direct queue doesn't read the buffers until
     // the copy completes. Returns the slot index, or UINT32_MAX on failure.
     //
-    // scheduleMeshSlotFree: defers a slot release until the editor fence
-    // advances past the value currently at endEditorFrame. Safe to call from
-    // on_destroy<Model> callbacks on the editor thread.
+    // scheduleMeshSlotFree: the show thread frees the slot once no command list
+    // can reference it (m_meshSlots). Safe to call from on_destroy<Model>.
     // -----------------------------------------------------------------------
     uint32_t uploadMeshImmediate(const std::vector<MeshVertex>& vertices,
                                   const std::vector<uint32_t>& indices);
@@ -632,54 +636,40 @@ private:
     // destructs it after D3D12Renderer is shut down.
     class UploadHeapBufferPool* m_uploadHeapPool{nullptr};
 
-    // Deferred video-texture slot frees. Editor thread (on_destroy<VideoTexture>
-    // observer, TextSystem) pushes here; show thread drains at beginShowFrame
-    // behind the per-slot gate protocol below (#89).
-    std::mutex              m_deferredVideoTextureFreesMutex;
-    std::vector<uint32_t>   m_deferredVideoTextureFrees;
+    // Slot pools whose GPU resources outlive their owner until no command list
+    // can reference them (GpuRetire.hpp). The editor schedules frees, the show
+    // thread carries them out. Video slots also use their gate for recreates
+    // (beginVideoSlotRecreate). Meshes are drawn only by the editor today, but
+    // the queue covers show-side draws too, as long as they check isRetiring().
+    SlotRetireQueue<DescriptorHeapLayout::MAX_VIDEO_TEXTURE_SLOTS> m_videoSlots;
+    SlotRetireQueue<MeshUploader::MAX_MESH_SLOTS>                  m_meshSlots;
 
-    // #89: per-video-slot editor read gates. Same hazard class and protocol as
-    // ComposeTarget::editorGate (#75): the editor thread grabs slot SRV handles
-    // mid-record (getVideoTextureIDForSlot) and submits up to a frame later, so
-    // any resource destruction (deferred free, dimension-change recreate) must
-    // defer until no recorded-or-in-flight reference remains. Gate writers: the
-    // beginShowFrame free drain, the show-side resize branches, and
-    // endShowFrame's backstop — show thread only.
-    std::array<EditorReadGate, DescriptorHeapLayout::MAX_VIDEO_TEXTURE_SLOTS> m_videoSlotGates;
-    // "This closed gate is actively driven this tick" — set by the free drain
-    // and the resize branches, consumed+cleared by endShowFrame's backstop.
-    // Show-thread only; plain bools are fine.
-    std::array<bool, DescriptorHeapLayout::MAX_VIDEO_TEXTURE_SLOTS> m_videoSlotGateDriven{};
-    // #89: slot is retiring — a free is pending, refuse NEW references (draws,
-    // uploads) so the fence targets captured at retire time stay authoritative.
-    // Set/cleared and read on the show thread only (the editor never uploads
-    // to a slot after scheduling its free: the owning component is gone).
-    std::array<bool, DescriptorHeapLayout::MAX_VIDEO_TEXTURE_SLOTS> m_videoSlotRetiring{};
-    // Show-thread staging for deferred frees. The free path is deliberately
-    // NON-blocking (a waitForGpu here hitches the projector output at section
-    // breaks / clip deletes — the hottest teardown moments): at retire time we
-    // enqueue fence signals covering everything submitted that could still
-    // reference the slot, and free once GetCompletedValue passes them.
-    struct PendingSlotFree {
-        uint32_t slot;
-        uint64_t copyTarget{0};        // m_retireCopyFence value signaled at retire
-        uint64_t directTarget{0};      // m_retireDirectFence value signaled at mayMutate
-        bool     directCaptured{false};
-    };
-    std::vector<PendingSlotFree> m_pendingSlotFreesShow;
-    // #89 retire witness fences, signaled ONLY by the show thread's free drain
-    // with private increasing counters: one Signal enqueued on a queue completes
-    // only after all work enqueued on it beforehand. (#92 may fold these into
-    // the shared retire primitive.)
-    ComPtr<ID3D12Fence> m_retireDirectFence;   // direct queue: show + editor lists
-    ComPtr<ID3D12Fence> m_retireCopyFence;     // copy queue: texture uploads
-    uint64_t m_retireDirectValue{0};           // show-thread only
-    uint64_t m_retireCopyValue{0};             // show-thread only
-    // Slots freed by this tick's drain; endShowFrame's backstop guard clears
-    // their retiring flags AFTER the frame's recording is done, so a stale
-    // RenderFrame built before the drain can't upload into a slot that was
-    // freed and re-allocated within the same tick. Show-thread only.
-    std::vector<uint32_t> m_slotsFreedThisTick;
+    // Proof of completion for the queues above. Signaled only by them, on the
+    // show thread.
+    struct RetireFences final : IRetireFences {
+        ComPtr<ID3D12Fence> copyFence, directFence;
+        ComPtr<ID3D12CommandQueue> copyQueue, directQueue;
+        uint64_t copyValue{0}, directValue{0};
+
+        uint64_t signalCopy() override {
+            copyQueue->Signal(copyFence.Get(), ++copyValue);
+            return copyValue;
+        }
+        uint64_t signalDirect() override {
+            directQueue->Signal(directFence.Get(), ++directValue);
+            return directValue;
+        }
+        uint64_t copyCompleted() override { return copyFence->GetCompletedValue(); }
+        uint64_t directCompleted() override { return directFence->GetCompletedValue(); }
+    } m_retireFences;
+
+    // Show thread, once per tick: free the slots nothing can reference.
+    void freeRetiredSlots();
+
+    // Show thread. True = the slot's texture may be destroyed and recreated
+    // now; false = retry next tick.
+    bool beginVideoSlotRecreate(uint32_t slot);
+
     // Serializes (increment m_uploadFenceValue, Signal m_uploadFence) pairs.
     // Without it the editor's immediate-upload path and the show thread's
     // endShowFrame can enqueue their Signals in the OPPOSITE order of their
@@ -689,7 +679,7 @@ private:
     std::mutex m_uploadFenceSignalMutex;
 
     // Mesh vertex/index buffer pool (Phase 4+). Wired up in Phase 7 lifecycle.
-    std::unique_ptr<class MeshUploader> m_meshUploader;
+    std::unique_ptr<MeshUploader> m_meshUploader;
     // Slot for the shared default 16:9 quad used by flat (mesh-less) screens.
     // Uploaded once in ensureStageTarget; never freed (MeshUploader::shutdown clears it).
     uint32_t m_defaultScreenMeshSlot{UINT32_MAX};
@@ -877,15 +867,7 @@ private:
         // it before touching handles/dims; the show thread closes it, waits
         // for in-flight editor frames, mutates, reopens. Show-side render
         // paths never check it — the swap is synchronous on their thread.
-        EditorReadGate editorGate;
-
-        // #75 liveness backstop bookkeeping (show thread only). Set by
-        // resizeComposeTarget whenever it reaches its gate logic; cleared by
-        // endShowFrame each tick. A gate left closed with no resize call
-        // re-asserting it that tick was abandoned (dims reverted mid-deferral,
-        // screen deleted, invalid snapshot dims) — endShowFrame reopens it so
-        // the editor preview can never be stranded blank.
-        bool resizeAttemptedThisTick{false};
+        RetireGate editorGate;
 
         // std::atomic is not moveable, so provide an explicit move
         // constructor — std::vector requires MoveInsertable even though
@@ -900,7 +882,6 @@ private:
             , lastStableIndex(o.lastStableIndex.load(std::memory_order_relaxed))
             , writeIndex(o.writeIndex)
             , editorGate(std::move(o.editorGate))
-            , resizeAttemptedThisTick(o.resizeAttemptedThisTick)
             , snapshotResource(std::move(o.snapshotResource))
             , snapshotSrvHandle(o.snapshotSrvHandle)
             , snapshotSrvSlot(o.snapshotSrvSlot)
@@ -959,8 +940,8 @@ private:
     // MAX_COMPOSE_TARGETS in initialize() so element addresses are stable.
     std::atomic<uint32_t> m_composeTargetCount{0};
 
-    // #75: editor-frame record/submit progress, consumed by the per-target
-    // editorGate (see EditorReadGate.hpp for the protocol).
+    // #75: editor-frame record/submit progress, consumed by every RetireGate
+    // (see EditorReadGate.hpp for the protocol).
     EditorFrameTracker m_editorFrameTracker;
 
     // Double-buffered offscreen render target for the editor 3D stage view.

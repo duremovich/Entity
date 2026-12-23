@@ -418,6 +418,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     // Stage 3c: show-thread health gate
     registerFactory("SleepMs", SleepMsCommand::fromJson);
     registerFactory("StallEditor", StallEditorCommand::fromJson);
+    registerFactory("StallShow", StallShowCommand::fromJson);
     registerFactory("AssertShowFrameCountAtLeast", AssertShowFrameCountAtLeastCommand::fromJson);
     registerFactory("MarkShowFrameCount", MarkShowFrameCountCommand::fromJson);
     registerFactory("AssertShowFrameCountAdvancedBy", AssertShowFrameCountAdvancedByCommand::fromJson);
@@ -428,6 +429,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     // Projector mesh path / show-thread mesh store (ADR-0014)
     registerFactory("AddProjectorOutput", AddProjectorOutputCommand::fromJson);
     registerFactory("ReloadModelMesh", ReloadModelMeshCommand::fromJson);
+    registerFactory("ReopenProjectViaLauncher", ReopenProjectViaLauncherCommand::fromJson);
     registerFactory("DeleteModel", DeleteModelCommand::fromJson);
     registerFactory("AssertShowMeshState", AssertShowMeshStateCommand::fromJson);
 

@@ -1,9 +1,9 @@
 {
     "version": 1,
-    "description": "#121: a section GO sent while the editor is stalled runs at once, and the clip carries on from the frame the audience saw. A looping clip is parked at a break (frame 8) and keeps cycling; the GO arrives 100 ms into an 800 ms stall. The playhead must be well past the break when the stall ends. notNatural then checks the registry took over the show thread's resume point: if it was lost, the clip snaps back to its timeline position when the editor wakes.",
+    "description": "#121: a section GO sent while the editor is stalled runs at once, and the clip carries on from the frame the audience saw. A looping clip is parked at a break (frame 8) and keeps cycling; the GO arrives 100 ms into an 800 ms stall. The playhead must be well past the break when the stall ends. notNatural then checks the registry took over the show thread's resume point: if it was lost, the clip snaps back to its timeline position when the editor wakes. The clip has to be long: a 16-frame loop could wrap round to exactly the natural position when a slow machine delayed the GO by 300 ms. Requires tests/fixtures/audio/tone_1khz.mov.",
     "commands": [
         {"type": "AddScreen", "name": "StallGoScreen", "width": 64, "height": 64},
-        {"type": "ImportVideo", "filepath": "test_media/gradient_seq/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/audio/tone_1khz.mov", "trackIndex": 0, "position": 0},
         {"type": "WaitFrames", "count": 10},
         {"type": "SetClipPlaybackMode", "trackIndex": 0, "clipIndex": 0, "mode": "Loop"},
         {"type": "SetClipDuration", "trackIndex": 0, "clipIndex": 0, "duration": 300},

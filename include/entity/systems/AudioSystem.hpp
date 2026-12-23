@@ -115,7 +115,7 @@ private:
     // update() and tickFromSnapshot — touches only worker atomics, safe
     // from either thread including wake overlap.
     static void steerAudioWorker(AudioDecodeWorker& w, int64_t expectedSample,
-                                 int64_t nowNs, int rate, double tlFPS);
+                                 int64_t nowNs, int rate, double tlFPS, bool playing);
 
     Timeline*              m_timeline{nullptr};
     AudioEngine*           m_audioEngine{nullptr};
