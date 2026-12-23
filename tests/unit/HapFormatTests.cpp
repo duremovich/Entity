@@ -308,3 +308,15 @@ TEST(HapFormatTest, ReusesTextureDataBuffer) {
     (void)originalBuf;
     (void)originalCap;
 }
+
+TEST(HapFormat, OldContentsOfARecycledBufferDoNotShow) {
+    const auto blocks = makeBcBlocks(16, 16, 8);
+    for (const auto& packet : {buildRawPacket(0xAB, blocks), buildSnappyPacket(0xBB, blocks)}) {
+        for (size_t oldSize : {size_t{0}, blocks.size() / 2, blocks.size(), blocks.size() * 3}) {
+            HapFrame frame;
+            frame.textureData.assign(oldSize, 0xEE);
+            ASSERT_TRUE(parseHapPacket(packet.data(), packet.size(), 16, 16, frame));
+            EXPECT_EQ(frame.textureData, blocks) << oldSize;
+        }
+    }
+}

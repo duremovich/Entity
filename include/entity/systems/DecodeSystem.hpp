@@ -107,9 +107,8 @@ public:
     void setFrameCache(FrameCache* cache) { m_frameCache = cache; }
 
     /**
-     * Wire in the pixel-buffer allocator. Workers call
-     * allocator->prepareDecodeBuffer() instead of resizing-from-empty after
-     * every cache.put(). Optional — DecodeSystem works without one (falls
+     * Wire in the pixel-buffer allocator. Workers hand it to their decoder,
+     * which gets each frame's buffer from it. Optional — DecodeSystem works without one (falls
      * back to per-frame malloc), but smooth 4K playback requires it.
      *
      * Pass a CpuHeapDecodeBufferAllocator (wrapping DecodeBufferPool) for the
@@ -117,23 +116,6 @@ public:
      * the zero-copy upload-heap path (Phase 4+).
      */
     void setAllocator(IDecodeBufferAllocator* allocator) { m_bufferAllocator = allocator; }
-
-    /**
-     * Legacy overload kept for existing call sites (Renderer.cpp passes a raw
-     * DecodeBufferPool* from before the allocator abstraction). Renderer.cpp
-     * is updated in Phase 3 to pass a CpuHeapDecodeBufferAllocator instead;
-     * until that swap is complete, this overload makes the code compile.
-     *
-     * @deprecated Use setAllocator(IDecodeBufferAllocator*) instead.
-     */
-    void setBufferPool(DecodeBufferPool* pool) {
-        // The concrete allocator wrapping the pool is owned externally
-        // (by Renderer or whoever calls this). We just store the raw pointer
-        // to the allocator interface. Since this overload is called only from
-        // Renderer.cpp which is being updated simultaneously, this bridge is
-        // intentionally thin — it satisfies the compiler while the migration lands.
-        (void)pool; // Renderer.cpp will pass an allocator via setAllocator() instead.
-    }
 
     void initialize(entt::registry& registry) override;
     void update(entt::registry& registry, float deltaTime) override;

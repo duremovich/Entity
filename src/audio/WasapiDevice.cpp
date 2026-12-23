@@ -10,6 +10,8 @@
 #include <ksmedia.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <cstring>
 #include <iostream>
 
 using Microsoft::WRL::ComPtr;
@@ -25,69 +27,51 @@ struct WasapiDevice::Impl {
     UINT32                      bufferFrameCount{0};
 };
 
+WasapiDevice::WasapiDevice() = default;
+WasapiDevice::~WasapiDevice() { stop(); }
+
 bool WasapiDevice::start(int requestedSampleRate, int channels, FillCallback fill) {
-    if (m_running.load()) return true;
+    if (m_thread.joinable()) return true;
 
     m_sampleRate = requestedSampleRate;
     m_channels   = channels;
     m_fill       = std::move(fill);
+    m_renderEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!m_renderEvent) {
+        std::cerr << "[WasapiDevice] CreateEvent failed" << std::endl;
+        return false;
+    }
 
     // No COM work on the editor thread. Spawn the render thread and block
     // until it signals init success/failure.
+    m_wanted.store(true);
     std::promise<bool> initPromise;
     std::future<bool>  initFuture = initPromise.get_future();
     m_thread = std::thread(&WasapiDevice::run, this, std::move(initPromise));
-    return initFuture.get();  // blocks until run() signals
+    if (initFuture.get()) return true;
+    stop();
+    return false;
 }
 
-void WasapiDevice::run(std::promise<bool> initPromise) {
-    tracy::SetThreadName("AudioRender");
+std::unique_ptr<WasapiDevice::Impl> WasapiDevice::open(bool logFailure) {
+    auto impl = std::make_unique<Impl>();
+    auto ok = [logFailure](HRESULT hr, const char* what) {
+        if (SUCCEEDED(hr)) return true;
+        if (logFailure) {
+            std::cerr << "[WasapiDevice] " << what << " failed: 0x" << std::hex << hr
+                      << std::dec << std::endl;
+        }
+        return false;
+    };
 
-    // --- COM init on the render thread ---
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
-        std::cerr << "[WasapiDevice] CoInitializeEx failed: " << std::hex << hr << std::endl;
-        initPromise.set_value(false);
-        return;
-    }
-    const bool comInitedByUs = SUCCEEDED(hr); // RPC_E_CHANGED_MODE => already inited, don't uninit
-
-    auto impl = new Impl();
-
-    // --- Device enumeration and client setup ---
-    hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
-                          __uuidof(IMMDeviceEnumerator),
-                          reinterpret_cast<void**>(impl->enumerator.GetAddressOf()));
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] CoCreateInstance(MMDeviceEnumerator) failed: "
-                  << std::hex << hr << std::endl;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-
-    hr = impl->enumerator->GetDefaultAudioEndpoint(eRender, eConsole,
-                                                    impl->device.GetAddressOf());
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] GetDefaultAudioEndpoint failed: "
-                  << std::hex << hr << std::endl;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-
-    hr = impl->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL,
-                                 reinterpret_cast<void**>(impl->client.GetAddressOf()));
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] Activate(IAudioClient) failed: "
-                  << std::hex << hr << std::endl;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
+    if (!ok(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                             IID_PPV_ARGS(&impl->enumerator)),
+            "CoCreateInstance(MMDeviceEnumerator)")) return nullptr;
+    if (!ok(impl->enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &impl->device),
+            "GetDefaultAudioEndpoint")) return nullptr;
+    if (!ok(impl->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                   reinterpret_cast<void**>(impl->client.GetAddressOf())),
+            "Activate(IAudioClient)")) return nullptr;
 
     // Build float32 stereo WAVEFORMATEXTENSIBLE at the requested rate.
     WAVEFORMATEXTENSIBLE wfx{};
@@ -110,111 +94,61 @@ void WasapiDevice::run(std::promise<bool> initPromise) {
     const DWORD streamFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                             | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                             | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    hr = impl->client->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags,
-                                   0, 0,
-                                   reinterpret_cast<WAVEFORMATEX*>(&wfx),
-                                   nullptr);
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] IAudioClient::Initialize failed: "
-                  << std::hex << hr << std::endl;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
+    if (!ok(impl->client->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags, 0, 0,
+                                     reinterpret_cast<WAVEFORMATEX*>(&wfx), nullptr),
+            "IAudioClient::Initialize")) return nullptr;
+    if (!ok(impl->client->SetEventHandle(static_cast<HANDLE>(m_renderEvent)),
+            "SetEventHandle")) return nullptr;
+    if (!ok(impl->client->GetService(IID_PPV_ARGS(&impl->renderClient)),
+            "GetService(IAudioRenderClient)")) return nullptr;
+    if (!ok(impl->client->GetService(IID_PPV_ARGS(&impl->clock)),
+            "GetService(IAudioClock)")) return nullptr;
+    if (!ok(impl->client->GetBufferSize(&impl->bufferFrameCount),
+            "GetBufferSize")) return nullptr;
+    if (!ok(impl->client->Start(), "IAudioClient::Start")) return nullptr;
+    return impl;
+}
+
+uint64_t WasapiDevice::positionOf(const Impl& impl) const {
+    UINT64 pos = 0, freq = 1;
+    if (FAILED(impl.clock->GetPosition(&pos, nullptr))) return 0;
+    if (FAILED(impl.clock->GetFrequency(&freq)) || freq == 0) return 0;
+    // Use double math to avoid integer overflow on long sessions.
+    return static_cast<uint64_t>(
+        static_cast<double>(pos) / static_cast<double>(freq)
+        * static_cast<double>(m_sampleRate));
+}
+
+void WasapiDevice::publish(std::unique_ptr<Impl> next) {
+    {
+        std::lock_guard<std::mutex> lock(m_implMutex);
+        if (m_impl) m_framesBefore = std::max(m_framesBefore + positionOf(*m_impl), m_framesSeen);
+        m_impl.swap(next);
+        m_open.store(m_impl != nullptr);
     }
+    // The old device is released here, outside the lock.
+}
 
-    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!ev) {
-        std::cerr << "[WasapiDevice] CreateEvent failed" << std::endl;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-    m_renderEvent = ev;
+bool WasapiDevice::renderUntilLost(Impl& impl) {
+    while (m_wanted.load()) {
+        const DWORD waitResult =
+            WaitForSingleObject(static_cast<HANDLE>(m_renderEvent), 2000);
+        if (!m_wanted.load()) break;
+        if (m_loseDevice.exchange(false)) return true;
 
-    hr = impl->client->SetEventHandle(ev);
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] SetEventHandle failed: " << std::hex << hr << std::endl;
-        CloseHandle(ev); m_renderEvent = nullptr;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-
-    hr = impl->client->GetService(__uuidof(IAudioRenderClient),
-                                   reinterpret_cast<void**>(impl->renderClient.GetAddressOf()));
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] GetService(IAudioRenderClient) failed: "
-                  << std::hex << hr << std::endl;
-        CloseHandle(ev); m_renderEvent = nullptr;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-
-    hr = impl->client->GetService(__uuidof(IAudioClock),
-                                   reinterpret_cast<void**>(impl->clock.GetAddressOf()));
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] GetService(IAudioClock) failed: "
-                  << std::hex << hr << std::endl;
-        CloseHandle(ev); m_renderEvent = nullptr;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-
-    hr = impl->client->GetBufferSize(&impl->bufferFrameCount);
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] GetBufferSize failed: " << std::hex << hr << std::endl;
-        CloseHandle(ev); m_renderEvent = nullptr;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-
-    hr = impl->client->Start();
-    if (FAILED(hr)) {
-        std::cerr << "[WasapiDevice] IAudioClient::Start failed: " << std::hex << hr << std::endl;
-        CloseHandle(ev); m_renderEvent = nullptr;
-        delete impl;
-        if (comInitedByUs) CoUninitialize();
-        initPromise.set_value(false);
-        return;
-    }
-
-    // Publish impl and mark running before signalling success so
-    // framesPlayed() is safe as soon as start() returns true.
-    m_impl = impl;
-    m_running.store(true, std::memory_order_release);
-    initPromise.set_value(true);  // unblocks start()
-
-    // --- MMCSS priority for the render loop ---
-    DWORD taskIndex = 0;
-    HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
-
-    // --- Render loop ---
-    while (m_running.load()) {
-        DWORD waitResult = WaitForSingleObject(
-            static_cast<HANDLE>(m_renderEvent), 2000);
-        if (waitResult != WAIT_OBJECT_0) continue;
-        if (!m_running.load()) break;
-
+        // Asked for also when no event came: a device that went away may just
+        // stop sending them.
         UINT32 padding = 0;
-        hr = impl->client->GetCurrentPadding(&padding);
-        if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { m_running.store(false); break; }
-        if (FAILED(hr)) continue;
+        HRESULT hr = impl.client->GetCurrentPadding(&padding);
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED) return true;
+        if (FAILED(hr) || waitResult != WAIT_OBJECT_0) continue;
 
-        const UINT32 available = impl->bufferFrameCount - padding;
+        const UINT32 available = impl.bufferFrameCount - padding;
         if (available == 0) continue;
 
         BYTE* buffer = nullptr;
-        hr = impl->renderClient->GetBuffer(available, &buffer);
-        if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { m_running.store(false); break; }
+        hr = impl.renderClient->GetBuffer(available, &buffer);
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED) return true;
         if (FAILED(hr)) continue;
 
         if (m_fill) {
@@ -222,54 +156,77 @@ void WasapiDevice::run(std::promise<bool> initPromise) {
         } else {
             std::memset(buffer, 0, available * m_channels * sizeof(float));
         }
+        impl.renderClient->ReleaseBuffer(available, 0);
+    }
+    return false;
+}
 
-        impl->renderClient->ReleaseBuffer(available, 0);
+void WasapiDevice::run(std::promise<bool> initPromise) {
+    tracy::SetThreadName("AudioRender");
+
+    const HRESULT comInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(comInit) && comInit != RPC_E_CHANGED_MODE) {
+        std::cerr << "[WasapiDevice] CoInitializeEx failed: " << std::hex << comInit
+                  << std::dec << std::endl;
+        initPromise.set_value(false);
+        return;
     }
 
-    // --- COM teardown on the render thread ---
-    if (mmcssHandle) AvRevertMmThreadCharacteristics(mmcssHandle);
+    auto impl = open(/*logFailure=*/true);
+    if (!impl) {
+        initPromise.set_value(false);
+    } else {
+        // Publish before signalling success so framesPlayed() works as soon as
+        // start() returns.
+        Impl* current = impl.get();
+        publish(std::move(impl));
+        initPromise.set_value(true);
 
-    impl->client->Stop();
+        DWORD taskIndex = 0;
+        HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
-    // Release COM objects before CoUninitialize.
-    impl->clock.Reset();
-    impl->renderClient.Reset();
-    impl->client.Reset();
-    impl->device.Reset();
-    impl->enumerator.Reset();
-    delete impl;
-    m_impl = nullptr;
+        while (renderUntilLost(*current)) {
+            // Unplugged, disabled or reconfigured. Until there is a device again
+            // the clock stands still, which makes the timeline run on the system
+            // clock.
+            std::cerr << "[WasapiDevice] Audio device lost; waiting for one to open"
+                      << std::endl;
+            publish(nullptr);
+            while (m_wanted.load() && !(impl = open(/*logFailure=*/false))) {
+                WaitForSingleObject(static_cast<HANDLE>(m_renderEvent), 500);
+            }
+            if (!impl) break;
+            current = impl.get();
+            publish(std::move(impl));
+            std::cout << "[WasapiDevice] Audio device open again" << std::endl;
+        }
 
+        if (mmcssHandle) AvRevertMmThreadCharacteristics(mmcssHandle);
+        current->client->Stop();
+        publish(nullptr);
+    }
+
+    // RPC_E_CHANGED_MODE means somebody else initialised COM on this thread.
+    if (SUCCEEDED(comInit)) CoUninitialize();
+}
+
+void WasapiDevice::stop() {
+    m_wanted.store(false);
+    if (m_renderEvent) SetEvent(static_cast<HANDLE>(m_renderEvent));
+    if (m_thread.joinable()) m_thread.join();
+    // The thread has released all COM objects.
     if (m_renderEvent) {
         CloseHandle(static_cast<HANDLE>(m_renderEvent));
         m_renderEvent = nullptr;
     }
-
-    if (comInitedByUs) CoUninitialize();
-}
-
-void WasapiDevice::stop() {
-    if (!m_running.exchange(false)) {
-        if (m_thread.joinable()) m_thread.join();
-        return;
-    }
-    // Signal the render event so the thread wakes and exits the loop.
-    if (m_renderEvent) SetEvent(static_cast<HANDLE>(m_renderEvent));
-    if (m_thread.joinable()) m_thread.join();
-    // Thread has done all COM teardown; m_impl and m_renderEvent are
-    // already nulled by run().
 }
 
 uint64_t WasapiDevice::framesPlayed() const {
-    Impl* impl = m_impl;
-    if (!impl || !impl->clock) return 0;
-    UINT64 pos = 0, freq = 1;
-    if (FAILED(impl->clock->GetPosition(&pos, nullptr))) return 0;
-    if (FAILED(impl->clock->GetFrequency(&freq)) || freq == 0) return 0;
-    // Use double math to avoid integer overflow on long sessions.
-    return static_cast<uint64_t>(
-        static_cast<double>(pos) / static_cast<double>(freq)
-        * static_cast<double>(m_sampleRate));
+    std::lock_guard<std::mutex> lock(m_implMutex);
+    // Never goes back: a new device starts counting from 0, and a failing one
+    // reports 0.
+    if (m_impl) m_framesSeen = std::max(m_framesSeen, m_framesBefore + positionOf(*m_impl));
+    return m_framesSeen;
 }
 
 } // namespace entity

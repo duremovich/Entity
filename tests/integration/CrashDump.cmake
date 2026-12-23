@@ -1,0 +1,32 @@
+# Crashes the editor and checks the files it leaves behind (#71).
+#   -DEDITOR=<exe> -DPROFILE=<dir> [-DHANG=1]
+# With HANG the dump never finishes: the process must end anyway, with its
+# context.json written.
+file(REMOVE_RECURSE "${PROFILE}")
+file(MAKE_DIRECTORY "${PROFILE}")
+set(ENV{APPDATA} "${PROFILE}")
+set(ENV{ENTITY_FORCE_WARP} 1)
+set(ENV{ENTITY_FORCE_CRASH_AT_FRAME} 5)
+if(HANG)
+    set(ENV{ENTITY_FORCE_DUMP_HANG} 2000)
+endif()
+execute_process(COMMAND "${EDITOR}" --headless RESULT_VARIABLE code TIMEOUT 40
+    OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT code EQUAL 1)
+    message(FATAL_ERROR "exit code '${code}', expected 1\n${out}\n${err}")
+endif()
+file(GLOB contexts "${PROFILE}/Entity/crash-logs/*/context.json")
+list(LENGTH contexts n)
+if(NOT n EQUAL 1)
+    message(FATAL_ERROR "expected one crash log, found ${n}: ${contexts}")
+endif()
+file(READ "${contexts}" context)
+if(NOT context MATCHES "0xC0000005")
+    message(FATAL_ERROR "context.json does not name the access violation: '${context}'")
+endif()
+get_filename_component(dir "${contexts}" DIRECTORY)
+file(SIZE "${dir}/dump.dmp" size)
+if(NOT HANG AND size LESS 10000)
+    message(FATAL_ERROR "dump.dmp has ${size} bytes")
+endif()
+message(STATUS "context.json written, dump.dmp has ${size} bytes")

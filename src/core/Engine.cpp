@@ -4249,12 +4249,9 @@ void Engine::ingestVideoClip(const std::string& canonicalPath, MediaType mediaTy
         as.sourceChannels   = audioCh;
     }
 
-    // Store decoder and create frame buffer for this clip (legacy path)
+    // Keep the decoder: it says which file this clip opened.
     auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
     state.decoder = std::move(m_decoder);  // Transfer ownership
-    state.frame = std::make_unique<DecodedFrame>();
-    state.frame->allocate(clip.width, clip.height);
-    state.lastDecodedFrame = UINT32_MAX;  // Force decode on first frame
 
     // Re-create m_decoder as nullptr (no longer used for this clip)
     m_decoder = nullptr;
@@ -4815,12 +4812,9 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
         as.sourceChannels   = audioCh;
     }
 
-    // Store decoder and create frame buffer for this clip (legacy path)
+    // Keep the decoder: it says which file this clip opened.
     auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
     state.decoder = std::move(decoder);
-    state.frame = std::make_unique<DecodedFrame>();
-    state.frame->allocate(clip.width, clip.height);
-    state.lastDecodedFrame = UINT32_MAX;  // Force decode on first frame
 
     // Add clip to the selected track
     {
@@ -5695,9 +5689,6 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
 
     auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
     state.decoder = std::move(decoder);
-    state.frame = std::make_unique<DecodedFrame>();
-    state.frame->allocate(clip->width, clip->height);
-    state.lastDecodedFrame = UINT32_MAX;  // Force decode on first frame
 
     std::cout << "[Engine] New clip resources created successfully" << std::endl;
 }

@@ -55,6 +55,15 @@ public:
                                      uint32_t      width,
                                      uint32_t      height,
                                      TextureFormat format = TextureFormat::RGBA8_UNORM) = 0;
+
+    // Give `frame` exactly `bytes` of tightly packed CPU memory, recycled
+    // where possible. For decoders whose output is already packed (HAP). The
+    // old contents are not cleared.
+    virtual void prepareCpuBuffer(DecodedFrame& frame, size_t bytes) {
+        frame.uploadBuf.reset();
+        frame.storage = DecodedFrame::Storage::CpuHeap;
+        frame.cpuData.resize(bytes);
+    }
 };
 
 } // namespace entity

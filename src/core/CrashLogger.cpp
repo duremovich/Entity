@@ -6,6 +6,8 @@
  *     uses pre-allocated static storage filled at install() time.
  *   - No new/malloc/std::string/std::filesystem inside the filter.
  *   - No locks — InterlockedExchange on s_inFilter to serialize re-entry.
+ *   - context.json is written and closed before the minidump is tried, and the
+ *     minidump has a time limit: it can hang inside a broken GPU driver.
  *   - TerminateProcess after writing artifacts to bypass WER dialogs.
  *
  * captureNonFatal (device-lost path) runs on the show thread with heap intact;
@@ -24,18 +26,21 @@
 #include <DbgHelp.h>
 #include <dxgi1_4.h>
 #include <winerror.h>
+#include <TlHelp32.h>
 #pragma comment(lib, "dbghelp.lib")
 
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <typeinfo>
 #include <vector>
 
@@ -179,33 +184,163 @@ static int buildJsonPayload(const char* kind,
 }
 
 // ---------------------------------------------------------------------------
+// Minidumps are written by a second copy of the editor (--write-crash-dump).
+// Dumping a process suspends its threads, so a dump that hangs (inside a sick
+// GPU driver, say) also stops any timeout the process has itself; the helper's
+// time limit keeps working (#71).
+//
+// The helper is started by a thread that exists from install() on, because a
+// thread can't be started safely while crashing (the crash may hold the loader
+// lock). It takes one dump at a time.
+// ---------------------------------------------------------------------------
+
+static constexpr DWORD kDumpTimeoutMs = 15000;  // in the helper
+static constexpr DWORD kDumpWaitMs    = kDumpTimeoutMs + 5000;
+
+static constexpr MINIDUMP_TYPE kDumpFlags = static_cast<MINIDUMP_TYPE>(
+    MiniDumpWithDataSegs |
+    MiniDumpWithUnloadedModules |
+    MiniDumpWithThreadInfo);
+
+static volatile DWORD s_filterThread = 0;
+
+static HANDLE s_dumpThread  = nullptr;
+static HANDLE s_dumpRequest = nullptr;  // auto-reset
+static HANDLE s_dumpDone    = nullptr;  // auto-reset
+static volatile LONG s_dumpBusy = 0;    // stays 1 once a dump took too long
+static volatile bool s_dumpQuit = false;
+static wchar_t s_exePathW[kMaxPathW] = {};
+
+static struct {
+    HANDLE              file;
+    LPEXCEPTION_POINTERS exception;  // null: not a crash, the process goes on
+    DWORD               threadId;
+} s_dumpJob = {};
+
+static bool runDumpHelper() {
+    static wchar_t cmd[kMaxPathW + 160];
+    _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
+                 L"\"%s\" --write-crash-dump %lu %lu %llu %llu", s_exePathW,
+                 GetCurrentProcessId(), s_dumpJob.threadId,
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(s_dumpJob.exception)),
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(s_dumpJob.file)));
+    SetHandleInformation(s_dumpJob.file, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(s_exePathW, cmd, nullptr, nullptr, /*bInheritHandles=*/TRUE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);  // it limits itself
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+static DWORD WINAPI dumpThreadMain(LPVOID) {
+    for (;;) {
+        WaitForSingleObject(s_dumpRequest, INFINITE);
+        if (s_dumpQuit) return 0;
+        runDumpHelper();
+        CloseHandle(s_dumpJob.file);
+        SetEvent(s_dumpDone);
+    }
+}
+
+// Takes over `file` and returns when the dump is written or given up on. Safe
+// in the SEH filter.
+static void writeDump(HANDLE file, LPEXCEPTION_POINTERS info) {
+    if (!s_dumpThread || InterlockedExchange(&s_dumpBusy, 1L) != 0L) {
+        CloseHandle(file);
+        return;
+    }
+    s_dumpJob = {file, info, GetCurrentThreadId()};
+    SetEvent(s_dumpRequest);
+    if (WaitForSingleObject(s_dumpDone, kDumpWaitMs) == WAIT_OBJECT_0) {
+        InterlockedExchange(&s_dumpBusy, 0L);
+    }
+}
+
+// --- The helper process ----------------------------------------------------
+
+template <typename F>
+static void forEachThreadOf(DWORD pid, F&& f) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid) continue;
+        if (HANDLE t = OpenThread(THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID)) {
+            f(t);
+            CloseHandle(t);
+        }
+    }
+    CloseHandle(snap);
+}
+
+int CrashLogger::runDumpHelper(int argc, char** argv) {
+    if (argc != 6) return 2;
+    const DWORD  pid       = std::strtoul(argv[2], nullptr, 10);
+    const DWORD  threadId  = std::strtoul(argv[3], nullptr, 10);
+    const auto   exception = static_cast<uintptr_t>(std::strtoull(argv[4], nullptr, 10));
+    const HANDLE file = reinterpret_cast<HANDLE>(
+        static_cast<uintptr_t>(std::strtoull(argv[5], nullptr, 10)));
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+
+    HANDLE process = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+    if (!process) return 3;
+
+    // Test hook: a dump that has suspended the editor and never returns. The
+    // value is the time limit in ms.
+    char hang[16] = {};
+    const bool  fakeHang = GetEnvironmentVariableA("ENTITY_FORCE_DUMP_HANG", hang, sizeof(hang)) > 0;
+    const DWORD timeout  = fakeHang ? std::strtoul(hang, nullptr, 10) : kDumpTimeoutMs;
+
+    std::atomic<bool> written{false};
+    std::thread dump([&] {
+        if (fakeHang) {
+            forEachThreadOf(pid, [](HANDLE t) { SuspendThread(t); });
+            Sleep(INFINITE);
+        }
+        MINIDUMP_EXCEPTION_INFORMATION mei{};
+        mei.ThreadId          = threadId;
+        mei.ExceptionPointers = reinterpret_cast<PEXCEPTION_POINTERS>(exception);
+        mei.ClientPointers    = TRUE;  // the address is in the editor
+        written = MiniDumpWriteDump(process, pid, file, kDumpFlags,
+                                    exception ? &mei : nullptr, nullptr, nullptr) != FALSE;
+    });
+    if (WaitForSingleObject(dump.native_handle(), timeout) != WAIT_OBJECT_0) {
+        // A crashed editor must die. One that only lost its GPU has a project to
+        // save: wake up its threads (no effect on the ones that weren't stopped).
+        if (exception) {
+            TerminateProcess(process, 1);
+        } else {
+            forEachThreadOf(pid, [](HANDLE t) { ResumeThread(t); });
+        }
+        TerminateProcess(GetCurrentProcess(), 4);
+    }
+    dump.join();
+    return written ? 0 : 5;
+}
+
+// ---------------------------------------------------------------------------
 // SEH filter — must be allocation-free
 // ---------------------------------------------------------------------------
 
 static LONG WINAPI sehFilter(LPEXCEPTION_POINTERS info) {
-    // Serialize re-entrant calls (e.g. AV inside the filter itself).
+    // One crash is recorded. A fault inside the filter itself ends the process;
+    // another thread that crashes meanwhile must not cut the dump short.
     if (InterlockedExchange(&s_inFilter, 1L) != 0L) {
+        if (s_filterThread != GetCurrentThreadId()) Sleep(kDumpWaitMs);
         TerminateProcess(GetCurrentProcess(), 1);
         return EXCEPTION_EXECUTE_HANDLER; // unreachable
     }
 
-    // Write minidump -------------------------------------------------------
-    if (s_dumpHandle != INVALID_HANDLE_VALUE) {
-        MINIDUMP_EXCEPTION_INFORMATION mei{};
-        mei.ThreadId          = GetCurrentThreadId();
-        mei.ExceptionPointers = info;
-        mei.ClientPointers    = FALSE;
-
-        constexpr MINIDUMP_TYPE kFlags = static_cast<MINIDUMP_TYPE>(
-            MiniDumpWithDataSegs |
-            MiniDumpWithUnloadedModules |
-            MiniDumpWithThreadInfo);
-
-        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(),
-                          s_dumpHandle, kFlags, &mei, nullptr, nullptr);
-        CloseHandle(s_dumpHandle);
-        s_dumpHandle = INVALID_HANDLE_VALUE;
-    }
+    s_filterThread = GetCurrentThreadId();
 
     // Write context.json ---------------------------------------------------
     if (s_jsonHandle != INVALID_HANDLE_VALUE) {
@@ -247,8 +382,16 @@ static LONG WINAPI sehFilter(LPEXCEPTION_POINTERS info) {
 
         DWORD written = 0;
         WriteFile(s_jsonHandle, s_jsonBuf, static_cast<DWORD>(payloadLen), &written, nullptr);
+        FlushFileBuffers(s_jsonHandle);
         CloseHandle(s_jsonHandle);
         s_jsonHandle = INVALID_HANDLE_VALUE;
+    }
+
+    // Write the minidump, last and with a time limit: it can hang inside a sick
+    // GPU driver, and then the process must still die (#71).
+    if (s_dumpHandle != INVALID_HANDLE_VALUE) {
+        writeDump(s_dumpHandle, info);
+        s_dumpHandle = INVALID_HANDLE_VALUE;
     }
 
     // Skip WER entirely.
@@ -410,6 +553,16 @@ void CrashLogger::install() {
         GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
         FILE_ATTRIBUTE_NORMAL, nullptr);
 
+    if (!s_dumpThread) {
+        s_dumpQuit    = false;
+        GetModuleFileNameW(nullptr, s_exePathW, kMaxPathW);
+        s_dumpRequest = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        s_dumpDone    = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (s_dumpRequest && s_dumpDone) {
+            s_dumpThread = CreateThread(nullptr, 0, dumpThreadMain, nullptr, 0, nullptr);
+        }
+    }
+
     // Suppress WER dialog even if TerminateProcess path doesn't run.
     SetErrorMode(SEM_NOGPFAULTERRORBOX);
 
@@ -420,6 +573,14 @@ void CrashLogger::install() {
 void CrashLogger::teardown() {
     SetUnhandledExceptionFilter(nullptr);
     std::set_terminate(nullptr);
+
+    if (s_dumpThread) {
+        s_dumpQuit = true;
+        SetEvent(s_dumpRequest);
+        WaitForSingleObject(s_dumpThread, 1000);  // a hung dump never ends
+        CloseHandle(s_dumpThread);
+        s_dumpThread = nullptr;
+    }
 
     if (s_dumpHandle != INVALID_HANDLE_VALUE) {
         CloseHandle(s_dumpHandle);
@@ -506,13 +667,7 @@ void CrashLogger::captureNonFatal(const char* kind,
                 GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                 FILE_ATTRIBUTE_NORMAL, nullptr);
             if (hDump != INVALID_HANDLE_VALUE) {
-                constexpr MINIDUMP_TYPE kFlags = static_cast<MINIDUMP_TYPE>(
-                    MiniDumpWithDataSegs |
-                    MiniDumpWithUnloadedModules |
-                    MiniDumpWithThreadInfo);
-                MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(),
-                                  hDump, kFlags, nullptr, nullptr, nullptr);
-                CloseHandle(hDump);
+                writeDump(hDump, nullptr);
             }
         }
 
@@ -545,6 +700,7 @@ std::filesystem::path crashLogsRoot() {
 // Stub for non-Windows builds.
 namespace entity {
 void CrashLogger::install() {}
+int CrashLogger::runDumpHelper(int, char**) { return 2; }
 void CrashLogger::teardown() {}
 void CrashLogger::setProjectPath(const std::filesystem::path&) {}
 void CrashLogger::captureNonFatal(const char*, long, std::string_view, std::string_view) {}

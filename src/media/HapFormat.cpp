@@ -141,23 +141,39 @@ Compression compressionFromType(uint8_t type) {
     return Compression::Raw; // unreachable for valid inputs
 }
 
+// Writes over a recycled buffer from the start. Growing a cleared vector would
+// zero every byte first.
+class BlockWriter {
+public:
+    explicit BlockWriter(std::vector<uint8_t>& buf) : m_buf(buf) {}
+    uint8_t* extend(size_t n) {
+        if (m_buf.size() < m_used + n) m_buf.resize(m_used + n);
+        uint8_t* p = m_buf.data() + m_used;
+        m_used += n;
+        return p;
+    }
+    void append(const uint8_t* src, size_t n) { if (n) std::memcpy(extend(n), src, n); }
+    void finish() { m_buf.resize(m_used); }
+
+private:
+    std::vector<uint8_t>& m_buf;
+    size_t m_used{0};
+};
+
 /**
  * Decompress a single Snappy-compressed block appended into `out`.
  * Returns false on snappy errors.
  */
-bool snappyInflateAppend(const uint8_t* src, size_t srcSize, std::vector<uint8_t>& out) {
+bool snappyInflateAppend(const uint8_t* src, size_t srcSize, BlockWriter& out) {
     size_t uncompressedSize = 0;
     if (!snappy::GetUncompressedLength(reinterpret_cast<const char*>(src),
                                        srcSize, &uncompressedSize)) {
         std::cerr << "HapFormat: snappy::GetUncompressedLength failed" << std::endl;
         return false;
     }
-    const size_t prevSize = out.size();
-    out.resize(prevSize + uncompressedSize);
     if (!snappy::RawUncompress(reinterpret_cast<const char*>(src), srcSize,
-                               reinterpret_cast<char*>(out.data() + prevSize))) {
+                               reinterpret_cast<char*>(out.extend(uncompressedSize)))) {
         std::cerr << "HapFormat: snappy::RawUncompress failed" << std::endl;
-        out.resize(prevSize);
         return false;
     }
     return true;
@@ -178,9 +194,7 @@ bool snappyInflateAppend(const uint8_t* src, size_t srcSize, std::vector<uint8_t
  * not Chunked; this is a cold path).
  */
 bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
-                        std::vector<uint8_t>& out) {
-    out.clear();
-
+                        BlockWriter& out) {
     // Expect the payload to begin with a 0x01 Decode Instructions section
     SectionHeader di;
     if (!readSectionHeader(payload, payloadSize, di) || di.type != SUB_DECODE_INSTRUCTIONS) {
@@ -259,7 +273,7 @@ bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
         const uint8_t* chunkData = chunksBase + chunkOffset;
 
         if (compressor == CHUNK_COMPRESSOR_NONE) {
-            out.insert(out.end(), chunkData, chunkData + chunkSize);
+            out.append(chunkData, chunkSize);
         } else if (compressor == CHUNK_COMPRESSOR_SNAPPY) {
             if (!snappyInflateAppend(chunkData, chunkSize, out)) {
                 return false;
@@ -296,17 +310,22 @@ bool parseSingleImageSection(const uint8_t* section, size_t sectionSize,
     const uint8_t* payload = section + hdr.headerLen;
     const size_t payloadSize = hdr.size;
 
-    outBlocks.clear();
+    BlockWriter out(outBlocks);
+    bool ok = false;
     switch (compressionFromType(hdr.type)) {
         case Compression::Raw:
-            outBlocks.assign(payload, payload + payloadSize);
-            return true;
+            out.append(payload, payloadSize);
+            ok = true;
+            break;
         case Compression::Snappy:
-            return snappyInflateAppend(payload, payloadSize, outBlocks);
+            ok = snappyInflateAppend(payload, payloadSize, out);
+            break;
         case Compression::Chunked:
-            return parseChunkedPayload(payload, payloadSize, outBlocks);
+            ok = parseChunkedPayload(payload, payloadSize, out);
+            break;
     }
-    return false;
+    out.finish();
+    return ok;
 }
 
 } // anonymous namespace
@@ -317,7 +336,6 @@ bool parseHapPacket(const uint8_t* packetData, size_t packetSize,
     out.alphaFormat = HapPixelFormat::Unknown;
     out.width = width;
     out.height = height;
-    out.textureData.clear();
     out.alphaData.clear();
 
     if (!packetData || packetSize < 4) {

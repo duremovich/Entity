@@ -396,15 +396,11 @@ bool ProjectManager::load(const std::filesystem::path& filepath) {
             m_registry->emplace<FrameBuffer>(clipEntity);
         }
 
-        // Emplace decode state (moves decoder in, allocates frame)
+        // Keep the decoder: it says which file this clip opened.
         auto& state = m_registry->emplace_or_replace<ClipDecodeState>(clipEntity);
         state.decoder = std::move(decoder);
-        state.frame = std::make_unique<DecodedFrame>();
 
         auto& clip = m_registry->get<Clip>(clipEntity);
-        state.frame->allocate(clip.width, clip.height);
-        state.lastDecodedFrame = UINT32_MAX;
-
         // Mark the clip as loaded so DecodeSystem actually picks it up.
         // ProjectSerializer sets loaded=false during deserialization; without
         // flipping it back here the decode worker skips the clip and the

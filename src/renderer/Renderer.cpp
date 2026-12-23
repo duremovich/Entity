@@ -57,11 +57,12 @@ Result Renderer::initialize(GLFWwindow* window,
         return r;
     }
 
-    // CPU-heap decode-buffer pool. Still constructed so CpuHeap fallback
-    // paths in UploadHeapDecodeBufferAllocator have a pool to recycle into.
+    // CPU-heap decode-buffer pool, used by HAP. A cache full of HAP frames
+    // evicts one buffer per clip per frame, so keep a frame's worth per size.
     // Constructed before FrameCache so it outlives the cache during shutdown --
     // the cache's eviction deleters call back into the pool via weak_ptr.
-    m_decodeBufferPool = std::make_shared<DecodeBufferPool>();
+    m_decodeBufferPool = std::make_shared<DecodeBufferPool>(
+        /*maxBuffersPerSize=*/16, /*maxTotal=*/32);
 
     // Engine-global frame cache. Decode workers (spawned later by
     // DecodeSystem as clips are imported) push into it; PlaybackController
@@ -128,7 +129,8 @@ Result Renderer::initialize(GLFWwindow* window,
     // call recordCopyDone after recording CopyTextureRegion.
     m_d3d12Renderer->setUploadHeapPool(m_uploadHeapPool.get());
 
-    m_uploadHeapAllocator = std::make_unique<UploadHeapDecodeBufferAllocator>(m_uploadHeapPool);
+    m_uploadHeapAllocator = std::make_unique<UploadHeapDecodeBufferAllocator>(
+        m_uploadHeapPool, m_decodeBufferPool);
     m_decodeSystem = std::make_unique<DecodeSystem>();
     m_decodeSystem->setFrameCache(m_frameCache.get());
     m_decodeSystem->setAllocator(m_uploadHeapAllocator.get());

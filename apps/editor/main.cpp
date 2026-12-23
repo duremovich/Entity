@@ -10,6 +10,7 @@
 #include <iostream>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -127,6 +128,10 @@ static int editorMain(int argc, char** argv) {
     // Per-monitor V2 lets the OS keep ImGui's mouse coords and render coords
     // in lock-step at any scale and across multi-monitor setups.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    if (argc > 1 && std::string_view(argv[1]) == "--write-crash-dump") {
+        return entity::CrashLogger::runDumpHelper(argc, argv);
+    }
 
     // Install SEH + terminate crash handlers before anything else so even
     // failures during Engine::initialize produce a forensic dump.

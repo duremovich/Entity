@@ -181,9 +181,16 @@ std::filesystem::path runPickFolderDialog(
 
 }  // namespace
 
+FileDialogTask::FileDialogTask(Work work) {
+    m_thread = std::thread([state = m_state, work = std::move(work)] {
+        state->result = work();
+        state->done.store(true, std::memory_order_release);
+    });
+}
+
 FileDialogTask::~FileDialogTask() {
     if (m_thread.joinable()) {
-        if (!m_done.load(std::memory_order_acquire)) {
+        if (!isDone()) {
             // Worker is still inside IFileOpenDialog::Show(); we cannot
             // safely interrupt it. Detach so the destructor doesn't
             // std::terminate, and let the OS reclaim the thread on
@@ -201,11 +208,9 @@ std::unique_ptr<FileDialogTask> openFileDialogAsync(
     const std::wstring& title,
     const std::vector<FileDialogFilter>& filters)
 {
-    auto task = std::make_unique<FileDialogTask>();
-    task->launch([title, filters]() {
+    return std::make_unique<FileDialogTask>([title, filters]() {
         return runOpenFileDialog(title, filters);
     });
-    return task;
 }
 
 std::unique_ptr<FileDialogTask> saveFileDialogAsync(
@@ -214,22 +219,18 @@ std::unique_ptr<FileDialogTask> saveFileDialogAsync(
     const std::wstring& defaultExtension,
     const std::filesystem::path& suggestedPath)
 {
-    auto task = std::make_unique<FileDialogTask>();
-    task->launch([title, filters, defaultExtension, suggestedPath]() {
+    return std::make_unique<FileDialogTask>([title, filters, defaultExtension, suggestedPath]() {
         return runSaveFileDialog(title, filters, defaultExtension, suggestedPath);
     });
-    return task;
 }
 
 std::unique_ptr<FileDialogTask> pickFolderDialogAsync(
     const std::wstring& title,
     const std::filesystem::path& initialFolder)
 {
-    auto task = std::make_unique<FileDialogTask>();
-    task->launch([title, initialFolder]() {
+    return std::make_unique<FileDialogTask>([title, initialFolder]() {
         return runPickFolderDialog(title, initialFolder);
     });
-    return task;
 }
 
 }  // namespace entity::ui
@@ -238,30 +239,31 @@ std::unique_ptr<FileDialogTask> pickFolderDialogAsync(
 
 namespace entity::ui {
 
+FileDialogTask::FileDialogTask(Work work) {
+    m_thread = std::thread([state = m_state, work = std::move(work)] {
+        state->result = work();
+        state->done.store(true, std::memory_order_release);
+    });
+}
+
 FileDialogTask::~FileDialogTask() {
     if (m_thread.joinable()) m_thread.join();
 }
 
 std::unique_ptr<FileDialogTask> openFileDialogAsync(
     const std::wstring&, const std::vector<FileDialogFilter>&) {
-    auto task = std::make_unique<FileDialogTask>();
-    task->launch([]() { return std::filesystem::path{}; });
-    return task;
+    return std::make_unique<FileDialogTask>([] { return std::filesystem::path{}; });
 }
 
 std::unique_ptr<FileDialogTask> saveFileDialogAsync(
     const std::wstring&, const std::vector<FileDialogFilter>&,
     const std::wstring&, const std::filesystem::path&) {
-    auto task = std::make_unique<FileDialogTask>();
-    task->launch([]() { return std::filesystem::path{}; });
-    return task;
+    return std::make_unique<FileDialogTask>([] { return std::filesystem::path{}; });
 }
 
 std::unique_ptr<FileDialogTask> pickFolderDialogAsync(
     const std::wstring&, const std::filesystem::path&) {
-    auto task = std::make_unique<FileDialogTask>();
-    task->launch([]() { return std::filesystem::path{}; });
-    return task;
+    return std::make_unique<FileDialogTask>([] { return std::filesystem::path{}; });
 }
 
 }  // namespace entity::ui

@@ -72,6 +72,8 @@ add_executable(EntityMediaTests
     unit/OscEncodingTest.cpp
     unit/OscMappingTableTest.cpp
     unit/AudioRingBufferTest.cpp
+    unit/WasapiDeviceTests.cpp
+    unit/FileDialogTaskTests.cpp
     unit/AudioMixerTest.cpp
     unit/RateSourceSelectorTest.cpp
     unit/SeekSyncControllerTest.cpp
@@ -135,6 +137,7 @@ endif()
 if(HAVE_FFMPEG)
     target_sources(EntityMediaTests PRIVATE
         unit/AudioSpanReaderTests.cpp
+        unit/HapDecoderBufferTests.cpp
         unit/VideoSeekTests.cpp)
     target_link_libraries(EntityMediaTests PRIVATE ${FFMPEG_LIBRARIES})
     target_include_directories(EntityMediaTests PRIVATE ${FFMPEG_INCLUDE_DIRS})
@@ -272,6 +275,21 @@ entity_add_integration_test(device_lost_show_frame device_lost_show_frame.json)
 set_tests_properties(integration_device_lost_show_frame PROPERTIES
     ENVIRONMENT "ENTITY_FORCE_WARP=1;ENTITY_FORCE_DEVICE_LOST_AT_FRAME=30;ENTITY_FORCE_DEVICE_LOST_SITE=beginShowFrame"
     PASS_REGULAR_EXPRESSION "exiting main loop.*bus::DeviceLost received.*Application exited normally")
+
+# A crash leaves a context.json and a dump, and a dump that hangs can't keep the
+# process alive (#71).
+foreach(hang 0 1)
+    set(name integration_crash_dump)
+    if(hang)
+        set(name integration_crash_dump_hang)
+    endif()
+    add_test(NAME ${name}
+        COMMAND ${CMAKE_COMMAND} -DEDITOR=$<TARGET_FILE:EntityMediaEditor>
+            -DPROFILE=${CMAKE_BINARY_DIR}/test-profiles/${name}_files -DHANG=${hang}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/integration/CrashDump.cmake
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(${name} PROPERTIES LABELS "integration" TIMEOUT 60)
+endforeach()
 
 # Sections persistence round-trip (Phase B — break-points schema).
 entity_add_integration_test(sections_persistence_save sections_persistence_save.json)

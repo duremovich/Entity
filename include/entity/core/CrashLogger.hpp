@@ -27,6 +27,10 @@ public:
     static void install();
     static void teardown();
 
+    // The editor run as "--write-crash-dump ...": writes a minidump of the editor
+    // that started it. Returns the process exit code.
+    static int runDumpHelper(int argc, char** argv);
+
     static void setProjectPath(const std::filesystem::path& p);
 
 #ifdef _WIN32

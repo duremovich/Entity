@@ -8087,9 +8087,6 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     // safe because the DecodeWorker holds its own decoder, not this one.
     auto& state = reg.emplace_or_replace<ClipDecodeState>(clipEnt);
     state.decoder = std::move(newDecoder);
-    state.frame   = std::make_unique<DecodedFrame>();
-    state.frame->allocate(clip->width, clip->height);
-    state.lastDecodedFrame = UINT32_MAX;
 
     // Mark loaded so DecodeSystem creates a fresh worker next tick
     // (which will spin up its own decoder against the new filepath).
@@ -8160,9 +8157,6 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     if (reopenOk) {
         auto& state = reg.emplace_or_replace<ClipDecodeState>(clipEnt);
         state.decoder = std::move(newDecoder);
-        state.frame   = std::make_unique<DecodedFrame>();
-        state.frame->allocate(clip->width, clip->height);
-        state.lastDecodedFrame = UINT32_MAX;
         clip->loaded = true;
         if (auto* vt = reg.try_get<VideoTexture>(clipEnt)) {
             vt->width        = clip->width;

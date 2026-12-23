@@ -51,6 +51,7 @@ public:
     bool hasAlpha() const override { return m_hasAlpha; }
     bool isOpen() const override { return m_isOpen; }
     const std::string& getFilePath() const override { return m_filepath; }
+    void setAllocator(IDecodeBufferAllocator* allocator) override { m_allocator = allocator; }
 
 private:
     /**
@@ -99,6 +100,9 @@ private:
 
     // Decoder state
     FrameNumber m_currentFrame{-1};
+    size_t m_blockBytes{0};  // size of the last frame's blocks
+
+    IDecodeBufferAllocator* m_allocator{nullptr};  // not owned
 };
 
 } // namespace entity

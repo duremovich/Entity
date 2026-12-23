@@ -955,18 +955,7 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
     worker->initialized.store(true);
     std::cout << "Decode thread: Decoder initialized for " << worker->filepath << std::endl;
 
-    // Pre-allocate the scratch frame via the allocator (same backing store as
-    // the decoder will use). Falls back to CpuHeap when no allocator is wired.
     DecodedFrame frame;
-    if (worker->allocator) {
-        worker->allocator->prepareDecodeBuffer(frame,
-                                               worker->decoder->getWidth(),
-                                               worker->decoder->getHeight(),
-                                               TextureFormat::RGBA8_UNORM);
-    } else {
-        frame.allocate(worker->decoder->getWidth(), worker->decoder->getHeight());
-    }
-
     FrameNumber nextFrame = 0;
 
     while (worker->running.load()) {
@@ -1052,32 +1041,10 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
             continue;
         }
 
-        // Acquire a pixel buffer for this iteration. The std::move into
-        // the cache at the bottom of this loop empties frame.data; rather
-        // than reallocating ~37.7 MB per 4K-ProRes frame from the OS heap
-        // (the path that produced visible playback stutter), we pull from
-        // a buffer pool that recycles buffers freed by cache eviction.
-        // Cold start: pool is empty, acquire mallocs fresh; once the
-        // cache fills and starts evicting, the deleters in FrameCache
-        // route those buffers back to the pool, and steady-state acquire
-        // is a free-list pop.
+        // The last frame's buffer went into the cache. The decoder gets itself a
+        // new one from the allocator, of the kind and size it needs; buffers go
+        // back to their pool when the cache evicts the frame.
         //
-        // Ensure the scratch frame has a backing buffer of the right dimensions.
-        // The allocator handles both CpuHeap (tight-packed) and UploadHeap
-        // (256-byte-aligned RowPitch) paths, including reuse when dimensions
-        // haven't changed (the common case). Fallback path when no allocator
-        // is wired (e.g. unit tests) retains the old size-check behaviour.
-        const uint32_t decW = worker->decoder->getWidth();
-        const uint32_t decH = worker->decoder->getHeight();
-        if (worker->allocator) {
-            worker->allocator->prepareDecodeBuffer(frame, decW, decH,
-                                                   TextureFormat::RGBA8_UNORM);
-        } else if (frame.size() < static_cast<size_t>(decW) * decH * 4) {
-            // Fallback path when no allocator wired (e.g. unit tests).
-            frame.storage = DecodedFrame::Storage::CpuHeap;
-            frame.cpuData.resize(static_cast<size_t>(decW) * decH * 4);
-        }
-
         // [DECODE PACE] only fires when adaptive pacing kicked in (nextFrame
         // jumped forward to match the playhead, dropping `skipped` source
         // frames). Gated behind ENTITY_DECODE_VERBOSE — Tracy zones are

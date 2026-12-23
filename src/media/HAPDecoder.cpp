@@ -1,4 +1,5 @@
 #include "entity/media/HAPDecoder.hpp"
+#include "entity/media/IDecodeBufferAllocator.hpp"
 #include "entity/media/HapFormat.hpp"
 
 #include <iostream>
@@ -193,6 +194,7 @@ Result HAPDecoder::open(const std::string& filepath) {
 
     m_isOpen = true;
     m_currentFrame = -1;
+    m_blockBytes = 0;
     return Result::Success;
 #else
     (void)filepath;
@@ -297,8 +299,13 @@ Result HAPDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) 
     }
 
     // Parse the raw HAP packet into BC block data + format metadata.
-    // Reuse outFrame.cpuData for the decompressed blocks (capacity is preserved
-    // across ring-buffer push/pop, so steady state is allocation-free).
+    // Every frame of a file has the same size, so after the first one the
+    // buffer comes from the pool at exactly the size it goes back with (#77).
+    if (m_allocator && m_blockBytes > 0) {
+        m_allocator->prepareCpuBuffer(outFrame, m_blockBytes);
+    } else {
+        outFrame.uploadBuf.reset();
+    }
     HapFrame hap;
     hap.textureData = std::move(outFrame.cpuData);
     hap.alphaData   = {};
@@ -326,6 +333,7 @@ Result HAPDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) 
     }
 
     outFrame.cpuData = std::move(hap.textureData);
+    m_blockBytes = outFrame.cpuData.size();
     outFrame.storage = DecodedFrame::Storage::CpuHeap;
     outFrame.frameNumber = frameNumber;
     outFrame.width = m_width;

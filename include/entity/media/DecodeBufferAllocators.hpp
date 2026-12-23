@@ -36,21 +36,21 @@ public:
                              uint32_t      width,
                              uint32_t      height,
                              TextureFormat format = TextureFormat::RGBA8_UNORM) override {
-        if (frame.storage == DecodedFrame::Storage::UploadHeap) {
-            // Transitioning from UploadHeap back to CpuHeap — release the
-            // upload buffer first to avoid a pool slot leak (mirrors the
-            // allocate() fix in DecodedFrame.hpp).
-            frame.uploadBuf.reset();
-        }
-        frame.storage = DecodedFrame::Storage::CpuHeap;
+        prepareCpuBuffer(frame, DecodedFrame::bytesFor(width, height, format));
+    }
 
-        const size_t bytes = DecodedFrame::bytesFor(width, height, format);
-        if (frame.cpuData.size() != bytes) {
-            if (m_pool) {
-                frame.cpuData = m_pool->acquire(bytes);
-            } else {
-                frame.cpuData.resize(bytes);
-            }
+    void prepareCpuBuffer(DecodedFrame& frame, size_t bytes) override {
+        prepareFromPool(m_pool, frame, bytes);
+    }
+
+    static void prepareFromPool(DecodeBufferPool* pool, DecodedFrame& frame, size_t bytes) {
+        frame.uploadBuf.reset();
+        frame.storage = DecodedFrame::Storage::CpuHeap;
+        if (frame.cpuData.size() == bytes) return;
+        if (pool) {
+            frame.cpuData = pool->acquire(bytes);
+        } else {
+            frame.cpuData.resize(bytes);
         }
     }
 
@@ -65,9 +65,15 @@ private:
 class UploadHeapDecodeBufferAllocator final : public IDecodeBufferAllocator {
 public:
     // pool must be non-null; the UploadHeapBufferPool must outlive this allocator.
+    // cpuPool recycles prepareCpuBuffer's memory.
     explicit UploadHeapDecodeBufferAllocator(
-        std::shared_ptr<UploadHeapBufferPool> pool) noexcept
-        : m_pool(std::move(pool)) {}
+        std::shared_ptr<UploadHeapBufferPool> pool,
+        std::shared_ptr<DecodeBufferPool> cpuPool = nullptr) noexcept
+        : m_pool(std::move(pool)), m_cpuPool(std::move(cpuPool)) {}
+
+    void prepareCpuBuffer(DecodedFrame& frame, size_t bytes) override {
+        CpuHeapDecodeBufferAllocator::prepareFromPool(m_cpuPool.get(), frame, bytes);
+    }
 
     void prepareDecodeBuffer(DecodedFrame& frame,
                              uint32_t      width,
@@ -126,6 +132,7 @@ public:
 
 private:
     std::shared_ptr<UploadHeapBufferPool> m_pool;
+    std::shared_ptr<DecodeBufferPool>     m_cpuPool;
 };
 
 } // namespace entity
