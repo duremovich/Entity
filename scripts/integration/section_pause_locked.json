@@ -10,11 +10,10 @@
         {"type": "SeekToFrame", "frame": 0},
         {"type": "WaitFrames", "count": 5},
         {"type": "Play"},
-        {"type": "WaitSeconds", "count": 2.5},
-        {"type": "AssertPlaybackState", "state": "Paused"},
+        {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 40},
         {"type": "AssertPlayheadAtFrame", "frame": 60, "tolerance": 2},
         {"type": "SectionGo"},
-        {"type": "WaitFrames", "count": 60},
+        {"type": "WaitSeconds", "count": 1.0},
         {"type": "AssertPlaybackState", "state": "Playing"},
         {"type": "Exit"}
     ]

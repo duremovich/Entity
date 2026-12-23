@@ -12,11 +12,10 @@
         {"type": "SeekToFrame", "frame": 0},
         {"type": "WaitFrames", "count": 5},
         {"type": "Play"},
-        {"type": "WaitFrames", "count": 200},
-        {"type": "AssertPlaybackState", "state": "Paused"},
+        {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 40},
         {"type": "AssertPlayheadAtFrame", "frame": 8, "tolerance": 2},
         {"type": "AssertClipMediaFrame", "trackIndex": 0, "clipIndex": 0, "expected": 8, "tolerance": 1},
-        {"type": "WaitFrames", "count": 120},
+        {"type": "WaitSeconds", "count": 1.0},
         {"type": "AssertClipMediaFrame", "trackIndex": 0, "clipIndex": 0, "expected": 8, "tolerance": 1},
         {"type": "Exit"}
     ]

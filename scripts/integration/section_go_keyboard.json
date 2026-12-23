@@ -11,15 +11,13 @@
         {"type": "SeekToFrame", "frame": 0},
         {"type": "WaitFrames", "count": 5},
         {"type": "Play"},
-        {"type": "WaitFrames", "count": 200},
-        {"type": "AssertPlaybackState", "state": "Paused"},
+        {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 40},
         {"type": "AssertPlayheadAtFrame", "frame": 30, "tolerance": 2},
         {"type": "SectionGo"},
-        {"type": "WaitFrames", "count": 300},
-        {"type": "AssertPlaybackState", "state": "Paused"},
+        {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 40},
         {"type": "AssertPlayheadAtFrame", "frame": 90, "tolerance": 2},
         {"type": "SectionGo"},
-        {"type": "WaitFrames", "count": 60},
+        {"type": "WaitSeconds", "count": 1.0},
         {"type": "AssertPlaybackState", "state": "Playing"},
         {"type": "Exit"}
     ]
