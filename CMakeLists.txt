@@ -37,6 +37,30 @@ if(MSVC)
     add_link_options("$<$<CONFIG:Release>:/DEBUG>")
 endif()
 
+# AddressSanitizer (#137). Use a separate tree; see BUILD.md.
+option(ENTITY_ENABLE_ASAN "Build with MSVC AddressSanitizer" OFF)
+if(ENTITY_ENABLE_ASAN)
+    if(NOT MSVC)
+        message(FATAL_ERROR "ENTITY_ENABLE_ASAN is only set up for MSVC")
+    endif()
+    # The runtime DLL sits next to cl.exe and is not on PATH.
+    get_filename_component(_entity_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set(_entity_asan_dll "${_entity_cl_dir}/clang_rt.asan_dynamic-x86_64.dll")
+    if(NOT EXISTS "${_entity_asan_dll}")
+        message(FATAL_ERROR
+            "No AddressSanitizer runtime at ${_entity_asan_dll}. Install the VS "
+            "component 'C++ AddressSanitizer', or pick a VS install that has it "
+            "with -DCMAKE_GENERATOR_INSTANCE=<path>.")
+    endif()
+    file(COPY "${_entity_asan_dll}" DESTINATION "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Release")
+    add_compile_options(/fsanitize=address /Oy-)
+    add_link_options(/INCREMENTAL:NO)
+    # The vcpkg libraries aren't instrumented. Sharing annotated std::string /
+    # std::vector with them would fail to link or report false overflows.
+    add_compile_definitions(_DISABLE_STL_ANNOTATION _DISABLE_STRING_ANNOTATION
+                            _DISABLE_VECTOR_ANNOTATION)
+endif()
+
 # Configure-time git stamp for CrashLogger (#72 — __DATE__ lied when the TU
 # wasn't recompiled). Stale-by-one-configure is acceptable and self-labels.
 execute_process(

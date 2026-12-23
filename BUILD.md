@@ -134,9 +134,32 @@ cmake -B build-noprof -S . -DENTITY_ENABLE_TRACY=OFF -DCMAKE_TOOLCHAIN_FILE=...
 cmake -B build-d3d12tests -S . -DENTITY_HAVE_D3D12_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=...
 ```
 
-The three build directories you may see in a working checkout: `build/`
+The build directories you may see in a working checkout: `build/`
 (default, Tracy ON), `build-noprof/` (Tracy OFF), `build-d3d12tests/`
-(device-dependent unit tests).
+(device-dependent unit tests), `build-asan/` (AddressSanitizer).
+
+### AddressSanitizer
+
+Catches use-after-free, buffer overruns and similar memory errors that the
+normal tests don't notice. It does not detect data races or leaks, and it only
+sees code we compile: errors inside FFmpeg, OpenColorIO or the D3D12 driver go
+unreported unless they pass through an intercepted function such as `memcpy`.
+
+```powershell
+cmake -B build-asan -S . -DENTITY_ENABLE_ASAN=ON -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+$env:CL = "/MP"; cmake --build build-asan --config Release
+ctest --test-dir build-asan -C Release -LE integration -j 8 --output-on-failure
+ctest --test-dir build-asan -C Release -L integration --output-on-failure
+```
+
+- Needs the Visual Studio component "C++ AddressSanitizer". If CMake picks an
+  install without it, add
+  `-DCMAKE_GENERATOR_INSTANCE="C:/Program Files/Microsoft Visual Studio/2022/Community"`.
+- Release only. A report prints both stacks and fails the test (exit code 1).
+- `std::string` and `std::vector` overflow checks inside spare capacity are off,
+  because the vcpkg libraries are built without them.
+- It is a local check, not part of CI. Run it after changing memory ownership,
+  decoding, uploads or teardown.
 
 ## Troubleshooting
 

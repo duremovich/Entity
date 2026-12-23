@@ -2,6 +2,7 @@
 build/
 build-noprof/
 build-uitest/
+build-asan/
 out/
 bin/
 lib/
