@@ -1,0 +1,20 @@
+{
+    "version": 1,
+    "description": "A momentary signal cue that comes up while the editor is stalled still fires, exactly once (#129), and a seek past a cue does not fire it. Cues at frames 45 and 200.",
+    "commands": [
+        {"type": "CreateSignalLayer", "trackIndex": 0, "startFrame": 45, "duration": 1},
+        {"type": "CreateSignalLayer", "trackIndex": 1, "startFrame": 200, "duration": 1},
+        {"type": "SeekToFrame", "frame": 0},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Play"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertSignalsSent", "count": 0},
+        {"type": "StallEditor", "ms": 2000},
+        {"type": "AssertSignalsSent", "count": 1},
+        {"type": "SeekToFrame", "frame": 250},
+        {"type": "Play"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AssertSignalsSent", "count": 1},
+        {"type": "Exit"}
+    ]
+}

@@ -114,7 +114,8 @@ is applied by `drawTexturedQuad` in PASS 2.
 Generative RT allocation follows the same R2D-ack pattern the show
 thread already uses for screen compose targets (ADR-0014):
 `CompositorSystem` allocates a slot via `IRenderer::createComposeTarget`,
-caches it in `m_pendingGenerativeAllocations` (show-thread-local), and
+records its owner in `ComposeTargetPool` (show-thread-local; amended
+2026-12-23, #119), and
 posts a new `bus::GenerativeLayerRenderTargetAllocated` reply on R2D.
 `Engine::drainRendererToDirector` writes the slot back into
 `GenerativeLayer::renderTargetSlot` on the editor thread; the next

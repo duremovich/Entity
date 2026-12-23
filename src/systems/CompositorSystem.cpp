@@ -20,6 +20,7 @@ CompositorSystem::CompositorSystem(IRenderer* renderer, bus::IMessageTransport* 
     : m_transport(transport)
     , m_renderer(renderer)
 {
+    m_poolBackend.renderer = renderer;
 }
 
 void CompositorSystem::initialize(entt::registry& registry) {
@@ -36,27 +37,30 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     (void)registry;  // Show thread: registry untouched (ADR-0014).
     (void)deltaTime;
 
-    // GC: drop pending-allocation cache entries for screens / generatives
-    // that have left the active set. releaseComposeTarget isn't on
-    // IRenderer, so leaked slots are bounded by MAX_COMPOSE_TARGETS; both
-    // archetypes destroy rarely.
-    for (auto it = m_pendingAllocations.begin(); it != m_pendingAllocations.end(); ) {
-        const std::uint64_t id = static_cast<std::uint64_t>(it->first);
-        const bool found = std::any_of(rf.screens.begin(), rf.screens.end(),
-            [id](const bus::ScreenSnapshot& s) { return s.entity == id; });
-        it = found ? std::next(it) : m_pendingAllocations.erase(it);
+    m_targets.beginTick();
+
+    // The slots in the snapshot are the editor's copies: not filled in yet for a
+    // new layer, and possibly someone else's (see ComposeTargetPool). Replace them
+    // with ours before anything here or in OutputManager uses them.
+    m_editorSlots.clear();
+    for (const auto& gl : rf.generativeLayers) {
+        if (gl.renderTargetSlot >= 0) {
+            m_editorSlots[gl.entity] = static_cast<std::uint32_t>(gl.renderTargetSlot);
+        }
     }
-    for (auto it = m_pendingGenerativeAllocations.begin();
-         it != m_pendingGenerativeAllocations.end(); )
-    {
-        const std::uint64_t id = static_cast<std::uint64_t>(it->first);
-        const bool found = std::any_of(rf.generativeLayers.begin(), rf.generativeLayers.end(),
-            [id](const bus::GenerativeLayerSnapshot& g) { return g.entity == id; });
-        it = found ? std::next(it) : m_pendingGenerativeAllocations.erase(it);
+    for (auto& screen : rf.screens) {
+        if (screen.renderTargetValid) m_editorSlots[screen.entity] = screen.renderTargetSlot;
+        screen.renderTargetSlot  = m_targets.keep(screen.entity);
+        screen.renderTargetValid = screen.renderTargetSlot != UINT32_MAX;
     }
-    // Effect scratch: release everything from last frame (including the
-    // held postEffectsSlot outputs — PASS 2 consumed them last update()).
-    resetEffectScratch();
+    const auto setLayerSource = [&rf](std::uint64_t entity, std::uint32_t slot) {
+        for (auto& cl : rf.contentLayers) {
+            if (cl.entity == entity &&
+                cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Compose) {
+                cl.sourceSlot = (slot == UINT32_MAX) ? -1 : static_cast<std::int32_t>(slot);
+            }
+        }
+    };
 
     // ------------------------------------------------------------------
     // PASS 1 — Render each active generative layer's procedural content
@@ -71,9 +75,12 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     {
         ZoneScopedN("Compositor::pass1_generative");
         for (const auto& gl : rf.generativeLayers) {
-            if (gl.opacity <= 0.0f) continue;
-
+            if (gl.opacity <= 0.0f) {
+                setLayerSource(gl.entity, m_targets.keep(gl.entity));
+                continue;
+            }
             const std::uint32_t slot = ensureGenerativeRenderTarget(gl);
+            setLayerSource(gl.entity, slot);
             if (slot == UINT32_MAX) continue;
 
             m_renderer->beginComposeTarget(slot, /*transparent=*/true);
@@ -109,7 +116,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     // plan: acquire a scratch RT per node, draw, release intermediates at
     // their last use. The final node's RT is published to
     // `ContentLayerSnapshot::postEffectsSlot` (held until next update()'s
-    // resetEffectScratch), which PASS 2 prefers over sourceSlot. Legacy
+    // ComposeTargetPool::beginTick), which PASS 2 prefers over sourceSlot. Legacy
     // payloads with no `inputs` synthesize the linear prev-feeds-next
     // chain. Kind-blind: identical for Video and Compose sources.
     // ------------------------------------------------------------------
@@ -242,7 +249,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                     d.colorSpace != TextureColorSpace::Linear || !d.premultiplied ||
                     (!d.ocioColorSpace.empty() && d.ocioColorSpace != kLayerColorSpace);
                 if (readsSource && needsDecode) {
-                    decodedSource = acquireEffectScratch(rtW, rtH);
+                    decodedSource = m_targets.acquireScratch(rtW, rtH);
                     if (decodedSource == UINT32_MAX) continue;  // PASS 2 draws the raw source
                     QuadSource src;
                     src.colorSpace     = d.colorSpace;
@@ -254,7 +261,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                         sourceRef, glm::mat4(1.0f), 1.0f, BlendMode::Normal, src);
                     m_renderer->endComposeTarget();
                     if (!drew) {
-                        releaseEffectScratch(decodedSource);
+                        m_targets.releaseScratch(decodedSource);
                         continue;
                     }
                     sourceRef = TextureRef::composeWrite(decodedSource);
@@ -288,7 +295,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                     // renderer binds the black fallback.
                 }
 
-                const std::uint32_t out = acquireEffectScratch(rtW, rtH);
+                const std::uint32_t out = m_targets.acquireScratch(rtW, rtH);
                 if (out == UINT32_MAX) {
                     // Pool exhausted — abandon this layer's chain; PASS 2
                     // falls back to the raw source.
@@ -321,12 +328,12 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                 for (int j = 0; j <= i; ++j) {
                     if (lastUse[static_cast<std::size_t>(j)] == i &&
                         results[static_cast<std::size_t>(j)] != UINT32_MAX) {
-                        releaseEffectScratch(results[static_cast<std::size_t>(j)]);
+                        m_targets.releaseScratch(results[static_cast<std::size_t>(j)]);
                     }
                 }
             }
 
-            if (decodedSource != UINT32_MAX) releaseEffectScratch(decodedSource);
+            if (decodedSource != UINT32_MAX) m_targets.releaseScratch(decodedSource);
 
             if (!aborted &&
                 results[static_cast<std::size_t>(outputStep)] != UINT32_MAX) {
@@ -335,14 +342,14 @@ void CompositorSystem::update(bus::RenderFrame& rf,
             } else {
                 // Free anything acquired before the abort.
                 for (std::uint32_t slot : results) {
-                    if (slot != UINT32_MAX) releaseEffectScratch(slot);
+                    if (slot != UINT32_MAX) m_targets.releaseScratch(slot);
                 }
             }
         }
 
         [[maybe_unused]] const auto poolSize =
-            static_cast<std::int64_t>(m_effectScratchPool.size());
-        TracyPlot("Effect scratch pool", poolSize);
+            static_cast<std::int64_t>(m_targets.slotCount());
+        TracyPlot("Compose target pool", poolSize);
     }
 
     // ------------------------------------------------------------------
@@ -355,10 +362,12 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     // ------------------------------------------------------------------
     {
         ZoneScopedN("Compositor::pass2_screens");
-        for (const auto& screenSnap : rf.screens) {
+        for (auto& screenSnap : rf.screens) {
             if (!screenSnap.visible) continue;
 
             const std::uint32_t screenSlot = ensureScreenRenderTarget(screenSnap);
+            screenSnap.renderTargetSlot  = screenSlot;
+            screenSnap.renderTargetValid = screenSlot != UINT32_MAX;
             if (screenSlot == UINT32_MAX) continue;
 
             const std::uint64_t screenId = screenSnap.entity;
@@ -589,186 +598,59 @@ void CompositorSystem::shutdown(entt::registry& registry) {
 }
 
 std::uint32_t CompositorSystem::ensureGenerativeRenderTarget(
-    const bus::GenerativeLayerSnapshot& gl)
-{
-    if (!m_renderer) return UINT32_MAX;
-
-    const auto entity = static_cast<entt::entity>(gl.entity);
+    const bus::GenerativeLayerSnapshot& gl) {
     // Size from the layer's authored render-target dims (mirrored onto the
     // snapshot from GenerativeLayer::renderWidth/Height). Clamp: 16 floor
     // guards degenerate authored values, 4096 ceiling bounds pool pressure.
     const uint32_t width  = std::clamp(gl.renderWidth,  16u, 4096u);
     const uint32_t height = std::clamp(gl.renderHeight, 16u, 4096u);
-
-    // 1. Editor has acknowledged a slot — reuse, resize in place if dims
-    //    drifted. Called unconditionally every tick (#75): the same-size
-    //    early-out is two compares, and the call is what cancels an
-    //    abandoned deferral gate and rebuilds a target whose previous
-    //    resize failed mid-swap. A false return means deferred/failed —
-    //    render at the old dims this tick and retry next tick.
-    if (gl.renderTargetSlot >= 0) {
-        m_pendingGenerativeAllocations.erase(entity);
-        const std::uint32_t slot = static_cast<std::uint32_t>(gl.renderTargetSlot);
-        m_renderer->resizeComposeTarget(slot, width, height);
-        return slot;
-    }
-
-    const auto sendAck = [&](std::uint32_t slot) {
-        if (!m_transport) return;
+    const std::uint32_t slot = m_targets.acquire(gl.entity, width, height);
+    if (needsAck(gl.entity, slot)) {
         bus::GenerativeLayerRenderTargetAllocated reply{};
         reply.entity = gl.entity;
         reply.slot   = slot;
         reply.width  = width;
         reply.height = height;
-        m_transport->send(bus::Direction::R2D,
-                          bus::serialize(bus::Message{reply}));
-    };
-
-    // 2. Pending allocation — reuse cached slot to avoid double-allocating.
-    //    Unconditional call for the same #75 reasons as path 1.
-    if (auto it = m_pendingGenerativeAllocations.find(entity);
-        it != m_pendingGenerativeAllocations.end())
-    {
-        auto& cached = it->second;
-        if (m_renderer->resizeComposeTarget(cached.slot, width, height)) {
-            cached.width  = width;
-            cached.height = height;
-        }
-        // The editor drops the ack if the layer was removed at that moment, and
-        // an undo can bring it back before we notice. Repeat it now and then.
-        if (++cached.unacknowledgedTicks % 30 == 0) sendAck(cached.slot);
-        return cached.slot;
+        m_transport->send(bus::Direction::R2D, bus::serialize(bus::Message{reply}));
     }
-
-    // 3. Genuinely new — allocate, cache, post R2D ack so editor writes back.
-    const std::uint32_t slot = m_renderer->createComposeTarget(width, height);
-    if (slot == UINT32_MAX) {
-        std::cerr << "[Compositor] Failed to create render target for generative layer "
-                  << gl.entity << std::endl;
-        return UINT32_MAX;
-    }
-
-    std::cout << "[Compositor] Created render target slot " << slot
-              << " for generative layer entity " << gl.entity
-              << " (" << width << "x" << height << ")" << std::endl;
-
-    m_pendingGenerativeAllocations[entity] = { slot, width, height };
-    sendAck(slot);
-
     return slot;
-}
-
-std::uint32_t CompositorSystem::acquireEffectScratch(std::uint32_t width,
-                                                     std::uint32_t height) {
-    if (!m_renderer) return UINT32_MAX;
-
-    // 1) Exact-size free slot. Intra-frame reuse of a matching slot is
-    //    safe: begin/endComposeTarget barriers order the earlier read
-    //    before the re-clear on the GPU timeline.
-    for (auto& s : m_effectScratchPool) {
-        if (!s.inUse && s.width == width && s.height == height) {
-            s.inUse = true;
-            return s.slot;
-        }
-    }
-    // 2) Fresh compose target. Deliberately NO resize-a-free-slot path:
-    //    resizing a slot already recorded into this frame's open show
-    //    command list is a GPU use-after-free (gpuIdleForDestroy only
-    //    drains SUBMITTED work), and a deferred/failed resize (#75)
-    //    can't be told apart from a hard failure show-side, leaving the
-    //    pool's size bookkeeping out of sync with a torn-down target.
-    //    Cost: one retained slot per (size x concurrent-node) high-water
-    //    mark instead of per concurrent-node — acceptable against the
-    //    shared pool cap, and exhaustion degrades to raw source.
-    const std::uint32_t slot = m_renderer->createComposeTarget(width, height);
-    if (slot == UINT32_MAX) {
-        if (!m_effectScratchExhaustedLogged) {
-            std::cerr << "[Compositor] Effect scratch alloc failed ("
-                      << width << "x" << height << ") — compose pool "
-                         "exhausted; affected effect chains fall back to "
-                         "their raw source (logged once)"
-                      << std::endl;
-            m_effectScratchExhaustedLogged = true;
-        }
-        return UINT32_MAX;
-    }
-    m_effectScratchExhaustedLogged = false;
-    m_effectScratchPool.push_back({slot, width, height, true});
-    return slot;
-}
-
-void CompositorSystem::releaseEffectScratch(std::uint32_t slot) {
-    for (auto& s : m_effectScratchPool) {
-        if (s.slot == slot) {
-            s.inUse = false;
-            return;
-        }
-    }
-}
-
-void CompositorSystem::resetEffectScratch() {
-    for (auto& s : m_effectScratchPool) s.inUse = false;
 }
 
 std::uint32_t CompositorSystem::ensureScreenRenderTarget(const bus::ScreenSnapshot& screenSnap) {
-    if (!m_renderer) return UINT32_MAX;
-
-    const auto entity = static_cast<entt::entity>(screenSnap.entity);
-
-    // 1. Snapshot has caught up — drop the pending-allocation cache entry and
-    //    use the confirmed slot. resizeComposeTarget is called unconditionally
-    //    every tick (#75): the same-size early-out is two compares, and the
-    //    call is what cancels an abandoned deferral gate and rebuilds a
-    //    target whose previous resize failed mid-swap. On false (deferred or
-    //    failed) we render at the old dims this tick and retry next tick.
-    if (screenSnap.renderTargetValid && screenSnap.renderTargetSlot != UINT32_MAX) {
-        m_pendingAllocations.erase(entity);
-        const std::uint32_t slot = screenSnap.renderTargetSlot;
-        m_renderer->resizeComposeTarget(slot, screenSnap.width, screenSnap.height);
-        return slot;
-    }
-
-    // 2. Snapshot hasn't acknowledged our allocation yet — reuse the cached slot
-    //    so we don't double-allocate. Unconditional call for the same #75
-    //    reasons as path 1; the cache updates only on success so a deferral
-    //    keeps being retried.
-    if (auto it = m_pendingAllocations.find(entity); it != m_pendingAllocations.end()) {
-        auto& cached = it->second;
-        if (m_renderer->resizeComposeTarget(cached.slot, screenSnap.width, screenSnap.height)) {
-            cached.width  = screenSnap.width;
-            cached.height = screenSnap.height;
-        }
-        return cached.slot;
-    }
-
-    // 3. Genuinely new entity — allocate, cache, and post the R2D reply.
-    const std::uint32_t slot = m_renderer->createComposeTarget(screenSnap.width, screenSnap.height);
-    if (slot == UINT32_MAX) {
-        std::cerr << "[Compositor] Failed to create render target for screen entity "
-                  << screenSnap.entity << std::endl;
-        return UINT32_MAX;
-    }
-
-    std::cout << "[Compositor] Created render target slot " << slot
-              << " for screen entity " << screenSnap.entity
-              << " (" << screenSnap.width << "x" << screenSnap.height << ")" << std::endl;
-
-    m_pendingAllocations[entity] = { slot, screenSnap.width, screenSnap.height };
-
-    // Post R2D reply so the editor thread writes the slot back into Screen
-    // for the next SceneSnapshot. No registry write on the show thread.
-    if (m_transport) {
+    const std::uint32_t slot =
+        m_targets.acquire(screenSnap.entity, screenSnap.width, screenSnap.height);
+    if (needsAck(screenSnap.entity, slot)) {
         bus::ScreenRenderTargetAllocated reply{};
         reply.entity = screenSnap.entity;
         reply.slot   = slot;
         reply.width  = screenSnap.width;
         reply.height = screenSnap.height;
-        m_transport->send(bus::Direction::R2D,
-                          bus::serialize(bus::Message{reply}));
+        m_transport->send(bus::Direction::R2D, bus::serialize(bus::Message{reply}));
     }
-
     return slot;
 }
+
+bool CompositorSystem::needsAck(std::uint64_t entity, std::uint32_t slot) {
+    if (slot == UINT32_MAX) {
+        if (!m_poolExhaustedLogged) {
+            std::cerr << "[Compositor] No render target left for entity " << entity
+                      << ": all " << IRenderer::MAX_COMPOSE_TARGETS
+                      << " are in use (logged once)" << std::endl;
+            m_poolExhaustedLogged = true;
+        }
+        return false;
+    }
+    if (!m_transport) return false;
+    const auto it = m_editorSlots.find(entity);
+    if (it != m_editorSlots.end() && it->second == slot) {
+        m_lastAck.erase(entity);
+        return false;
+    }
+    // The editor drops the ack if the layer was removed at that moment, and an
+    // undo can bring it back before we notice. Repeat it now and then.
+    return m_lastAck[entity]++ % 30 == 0;
+}
+
 
 // renderOutputSurfaces was removed in issue #74: zero callers, and it read
 // OutputSurface registry views from show-side code (ADR-0014 violation).

@@ -1,5 +1,6 @@
 #include "entity/systems/AudioSystem.hpp"
 #include "entity/audio/AudioReposition.hpp"
+#include "entity/audio/AudioSpanReader.hpp"
 #include "entity/audio/AudioEngine.hpp"
 #include "entity/audio/AudioMixer.hpp"
 #include "entity/bus/Message.hpp"
@@ -51,6 +52,33 @@ void AudioSystem::initialize(entt::registry& registry) {
     m_editorThreadId = std::this_thread::get_id();
 }
 
+namespace {
+
+// clip->filepath is only a logical/relative reference (e.g. "content/foo.mp4");
+// a project-loaded clip's decoder was opened by ProjectManager's load callback
+// through decoderPathFor() and has the resolved absolute path.
+std::string audioPath(entt::entity e, const Clip& clip, const entt::registry& registry) {
+    if (const auto* st = registry.try_get<ClipDecodeState>(e)) {
+        if (st->decoder && st->decoder->isOpen()) return st->decoder->getFilePath();
+    }
+    return clip.filepath;
+}
+
+struct AudioSpan {
+    int64_t in, out;  // output-rate samples, `out` exclusive
+};
+
+AudioSpan audioSpan(const Clip& clip, int rate) {
+    const double fps = clip.framerate > 0.0 ? clip.framerate : 30.0;
+    const auto toSample = [&](FrameNumber frame) {
+        return static_cast<int64_t>(std::round(frame / fps * rate));
+    };
+    return {toSample(clip.mediaStartFrame),
+            toSample(clip.mediaStartFrame + effectivePlaybackLength(clip))};
+}
+
+} // namespace
+
 void AudioSystem::createWorker(entt::entity e, entt::registry& registry) {
     if (!m_audioEngine) return;
     const Clip* clip = registry.try_get<Clip>(e);
@@ -60,31 +88,12 @@ void AudioSystem::createWorker(entt::entity e, entt::registry& registry) {
     const int rate = m_audioEngine->sampleRate();
     auto worker = std::make_shared<AudioDecodeWorker>(rate);
 
-    // Resolve the media path the same way DecodeSystem does (DecodeSystem.cpp).
-    // clip->filepath is only a logical/relative reference (e.g.
-    // "content/foo.mp4"); a project-loaded clip's decoder was opened by
-    // ProjectManager's load callback through decoderPathFor() and carries the
-    // resolved absolute path. Passing the raw relative path to AudioDecoder
-    // fails — avformat_open_input resolves it against the process working
-    // directory, not the project directory.
-    worker->filepath = clip->filepath;
-    if (const ClipDecodeState* st = registry.try_get<ClipDecodeState>(e)) {
-        if (st->decoder && st->decoder->isOpen())
-            worker->filepath = st->decoder->getFilePath();
-    }
+    worker->filepath = audioPath(e, *clip, registry);
     worker->playbackMode.store(clip->playbackMode, std::memory_order_relaxed);
 
-    // Convert Clip media frame in/out-points to output-rate samples.
-    const double fps = clip->framerate > 0.0 ? clip->framerate : 30.0;
-    worker->inPointSample  = static_cast<int64_t>(
-        std::round(clip->mediaStartFrame / fps * rate));
-    const int64_t outFrame = (clip->mediaOutFrame >= clip->mediaStartFrame)
-        ? static_cast<int64_t>(clip->mediaOutFrame) + 1
-        : static_cast<int64_t>(clip->totalMediaFrames);
-    worker->outPointSample = static_cast<int64_t>(
-        std::round(outFrame / fps * rate));
-    if (worker->outPointSample <= worker->inPointSample)
-        worker->outPointSample = worker->inPointSample + 1;
+    const AudioSpan span = audioSpan(*clip, rate);
+    worker->inPointSample  = span.in;
+    worker->outPointSample = span.out;
 
     worker->mixSource.gain.store(as->gain);
     worker->mixSource.mute.store(as->mute);
@@ -238,6 +247,10 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         if (!clip.loaded) continue;
 
         std::shared_ptr<AudioDecodeWorker> worker = findWorker(entity);
+        if (worker && worker->filepath != audioPath(entity, clip, registry)) {
+            retireWorker(entity);  // the media was replaced (#130)
+            worker = nullptr;
+        }
         if (!worker) {
             if (!warm.contains(entity)) continue;   // budget: no worker for cold clips
             createWorker(entity, registry);
@@ -378,19 +391,11 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         const FrameNumber sourceLength = effectivePlaybackLength(clip);
         if (sourceLength <= 0) continue;
 
-        // Wrap sourceLocalFrame per PlaybackMode. This site is already
-        // source-local (the sample conversion below needs no
-        // mediaStartFrame offset), so the shared primitive's result is
-        // used directly; audio never reverse-decodes, so parity is unused.
-        const FrameNumber mediaLocalFrame =
-            wrapLocalFrame(clip.playbackMode, sourceLength, sourceLocalFrame).frame;
+        // Already source-local, so no mediaStartFrame offset.
+        const WrapResult wrapped =
+            wrapLocalFrame(clip.playbackMode, sourceLength, sourceLocalFrame);
 
-        // Convert media frame to clip-local output-rate sample.
-        const double fps = clip.framerate > 0.0 ? clip.framerate : 30.0;
-        const int64_t expectedSample = static_cast<int64_t>(
-            std::round(mediaLocalFrame / fps * rate));
-
-        steerAudioWorker(*worker, expectedSample, steeringNowNs, rate, tlFPS, playing);
+        steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput);
     }
 
 
@@ -422,28 +427,44 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
     }
 }
 
-void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, int64_t expectedSample,
-                                   int64_t nowNs, int rate, double tlFPS, bool playing) {
+void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
+                                   const WrapResult& at, int64_t nowNs, int rate,
+                                   double tlFPS, bool running) {
+    // Where in the loop the picture is, as AudioSpanReader counts: on the way
+    // back of a PingPong clip, frame f comes after the whole way there.
+    const FrameNumber loopFrame =
+        at.reverse ? 2 * effectivePlaybackLength(clip) - 1 - at.frame : at.frame;
+    const double fps = clip.framerate > 0.0 ? clip.framerate : 30.0;
+    const int64_t expectedSample =
+        std::max<int64_t>(static_cast<int64_t>(std::round(loopFrame / fps * rate)), 0);
+
+    const AudioSpan span = audioSpan(clip, rate);
+    const bool trimmed = w.inPointSample.exchange(span.in) != span.in ||
+                         w.outPointSample.exchange(span.out) != span.out;
+
     // Compared with the previous steer, not with the decode cursor, so the
     // ring's fill level doesn't matter.
     const int64_t last  = w.lastExpectedSample.load(std::memory_order_relaxed);
     const bool    first = (last == AudioDecodeWorker::kNoExpectedSample);
-    if (!w.seekPending.load()) {
-        const AudioSteerPoint from{last,
-                                   w.lastExpectedSampleNs.load(std::memory_order_relaxed),
-                                   w.lastMovedNs.load(std::memory_order_relaxed)};
-        if (first || isAudioReposition(from, expectedSample, nowNs, rate, tlFPS)) {
-            const int64_t clampedSample = std::clamp<int64_t>(
-                expectedSample, 0,
-                w.outPointSample - w.inPointSample - 1);
-            w.seekTarget.store(clampedSample);
-            w.seekPending.store(true);
-            w.seekCount.fetch_add(1, std::memory_order_relaxed);
-        }
+    const AudioSteerPoint from{last,
+                               w.lastExpectedSampleNs.load(std::memory_order_relaxed),
+                               w.lastMovedNs.load(std::memory_order_relaxed)};
+    // While nothing plays, any move is the user's, however small, and a run of
+    // small ones must not add up to an offset (#130).
+    const bool stepped = !running && !w.lastRunning.load(std::memory_order_relaxed) &&
+                         expectedSample != last;
+    if (first || trimmed || stepped ||
+        isAudioReposition(from, expectedSample, nowNs, rate, tlFPS,
+                          audioLoopPeriod(clip.playbackMode, span.out - span.in))) {
+        // Even if the previous seek is still pending: this one replaces it.
+        w.seekTarget.store(expectedSample);
+        w.seekPending.store(true);
+        w.seekCount.fetch_add(1, std::memory_order_relaxed);
     }
-    if (first || !playing || expectedSample != last) {
+    if (first || !running || expectedSample != last) {
         w.lastMovedNs.store(nowNs, std::memory_order_relaxed);
     }
+    w.lastRunning.store(running, std::memory_order_relaxed);
     w.lastExpectedSample.store(expectedSample, std::memory_order_relaxed);
     w.lastExpectedSampleNs.store(nowNs, std::memory_order_relaxed);
 }
@@ -516,18 +537,11 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         if (!inWindow && !inContinuation) continue;
 
         // Media-frame mapping via the shared catalog math (identical to what
-        // buildRenderFrame displays), then to a clip-local output-rate
-        // sample. Sample rate + in/out points live on the worker (set before
-        // its thread started) — the snapshot carries no audio fields and
-        // needs none.
+        // buildRenderFrame displays).
         const CatalogMediaFrameResult m = mapToMediaFrameFromCatalogEx(
             ce, currentTLFrame, tlFPS, rateNowNs);
-        const FrameNumber mediaLocalFrame = m.mediaFrame - clip.mediaStartFrame;
-        const double fps = clip.framerate > 0.0 ? clip.framerate : 30.0;
-        const int64_t expectedSample = static_cast<int64_t>(
-            std::round(mediaLocalFrame / fps * rate));
-
-        steerAudioWorker(*worker, expectedSample, nowNs, rate, tlFPS, playing);
+        const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
+        steerAudioWorker(*worker, clip, wrapped, nowNs, rate, tlFPS, shouldOutput);
     }
 }
 

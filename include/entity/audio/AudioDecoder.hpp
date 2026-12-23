@@ -8,6 +8,7 @@ struct AVCodecContext;
 struct SwrContext;
 struct AVPacket;
 struct AVFrame;
+struct AVStream;
 
 namespace entity {
 
@@ -34,8 +35,8 @@ public:
     // (used for in/out clamping). 0 if unknown.
     int64_t sourceLengthSamples() const { return m_sourceLengthSamples; }
 
-    // Seek so the next decodeChunk() starts at `targetSampleRate`-domain
-    // sample `outSamplePos`.
+    // Seek so the next decodeChunk() starts at exactly `targetSampleRate`-domain
+    // sample `outSamplePos`, with silence if the audio starts later than that.
     void seekToOutputSample(int64_t outSamplePos);
 
     // Decodes forward; appends interleaved float32 stereo frames to
@@ -43,6 +44,13 @@ public:
     size_t decodeChunk(std::vector<float>& out, size_t maxFrames);
 
 private:
+    static constexpr int64_t kNoTarget = INT64_MIN;
+
+    int64_t containerStart(const AVStream* stream) const;
+    void    alignToSeekTarget();
+    size_t  resample(std::vector<float>& out, const uint8_t** in, int inSamples);
+    size_t  drainResampler(std::vector<float>& out);
+
     AVFormatContext* m_fmtCtx{nullptr};
     AVCodecContext*  m_codecCtx{nullptr};
     SwrContext*      m_swr{nullptr};
@@ -53,6 +61,11 @@ private:
     int m_sourceSampleRate{0};
     int m_sourceChannels{0};
     int64_t m_sourceLengthSamples{0};
+    int64_t m_seekTarget{kNoTarget};  // until the first frame after a seek
+    int64_t m_dropFrames{0};          // output frames before the seek target
+    int64_t m_silenceFrames{0};       // gap between the target and the audio
+    bool    m_haveFrame{false};       // m_frame is decoded, not yet resampled
+    bool    m_drained{false};
 };
 
 } // namespace entity

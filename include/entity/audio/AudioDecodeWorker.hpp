@@ -22,8 +22,11 @@ struct AudioDecodeWorker {
     // Identity / config (set before the thread starts).
     std::string  filepath;
     int          targetSampleRate{48000};
-    int64_t      inPointSample{0};        // clip in-point, output-rate samples
-    int64_t      outPointSample{0};       // clip out-point (exclusive)
+
+    // The clip's in and out (exclusive) points in output-rate samples. A change
+    // takes effect at the next seek.
+    std::atomic<int64_t> inPointSample{0};
+    std::atomic<int64_t> outPointSample{0};
 
     // Written every steering tick (editor update() / show-thread stall
     // fallback), read by the decode thread's wrap logic — atomic since
@@ -45,6 +48,7 @@ struct AudioDecodeWorker {
     std::atomic<int64_t>  lastExpectedSample{kNoExpectedSample};
     std::atomic<int64_t>  lastExpectedSampleNs{0};
     std::atomic<int64_t>  lastMovedNs{0};  // see AudioSteerPoint::movedNs
+    std::atomic<bool>     lastRunning{false};
     std::atomic<uint32_t> seekCount{0};
 
     // Cross-thread control.
@@ -55,7 +59,7 @@ struct AudioDecodeWorker {
     // DecodeWorker::finished.
     std::atomic<bool>    finished{false};
     std::atomic<bool>    seekPending{false};
-    std::atomic<int64_t> seekTarget{0};   // clip-local output-rate sample
+    std::atomic<int64_t> seekTarget{0};   // see AudioSpanReader::seek
     std::atomic<bool>    initialized{false};
     std::atomic<bool>    initFailed{false};
 

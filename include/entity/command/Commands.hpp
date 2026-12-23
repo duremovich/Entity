@@ -3082,6 +3082,51 @@ private:
 };
 
 /**
+ * Assert how many signals timeline layers have sent since launch (cues and streamed
+ * values, whether or not an OSC sender is configured).
+ *
+ * JSON: {"type":"AssertSignalsSent","count":1}
+ */
+class AssertSignalsSentCommand : public Command {
+public:
+    explicit AssertSignalsSentCommand(std::uint64_t count) : m_count(std::move(count)) {}
+
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertSignalsSent"; }
+    nlohmann::json toJson() const override { return {{"type", "AssertSignalsSent"}, {"count", m_count}}; }
+    std::string getDescription() const override { return "AssertSignalsSent"; }
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j) {
+        return std::make_unique<AssertSignalsSentCommand>(j.value("count", std::uint64_t{0}));
+    }
+
+private:
+    std::uint64_t m_count;
+};
+
+/**
+ * Assert the outputIndex of every output, in ascending order.
+ *
+ * JSON: {"type":"AssertOutputIndices","indices":[0,1,2]}
+ */
+class AssertOutputIndicesCommand : public Command {
+public:
+    explicit AssertOutputIndicesCommand(std::vector<std::uint32_t> indices) : m_indices(std::move(indices)) {}
+
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertOutputIndices"; }
+    nlohmann::json toJson() const override { return {{"type", "AssertOutputIndices"}, {"indices", m_indices}}; }
+    std::string getDescription() const override { return "AssertOutputIndices"; }
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j) {
+        return std::make_unique<AssertOutputIndicesCommand>(j.value("indices", std::vector<std::uint32_t>{}));
+    }
+
+private:
+    std::vector<std::uint32_t> m_indices;
+};
+
+/**
  * Block the show thread for `ms` milliseconds, as a slow GPU or a busy machine
  * would. The editor keeps running, and so does the script.
  *

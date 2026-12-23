@@ -419,6 +419,8 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("SleepMs", SleepMsCommand::fromJson);
     registerFactory("StallEditor", StallEditorCommand::fromJson);
     registerFactory("StallShow", StallShowCommand::fromJson);
+    registerFactory("AssertSignalsSent", AssertSignalsSentCommand::fromJson);
+    registerFactory("AssertOutputIndices", AssertOutputIndicesCommand::fromJson);
     registerFactory("AssertShowFrameCountAtLeast", AssertShowFrameCountAtLeastCommand::fromJson);
     registerFactory("MarkShowFrameCount", MarkShowFrameCountCommand::fromJson);
     registerFactory("AssertShowFrameCountAdvancedBy", AssertShowFrameCountAdvancedByCommand::fromJson);

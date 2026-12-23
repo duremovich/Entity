@@ -359,7 +359,8 @@ implicit linear chain (`materializeLinearTopology`).
 
 The original per-layer ping-pong RT pair with an R2D ack round-trip is
 gone. PASS 1.5 now acquires intermediates from a show-thread-local
-scratch pool (`CompositorSystem::acquireEffectScratch`): exact-size
+scratch pool (since 2026-12-23 `ComposeTargetPool::acquireScratch`, one
+pool for all compose targets, #119): exact-size
 reuse first, then resize-a-free-slot, then a fresh compose target;
 released at each step's last use (liveness), the final output held
 until next frame's reset. This is ADR-0014-compliant — no registry

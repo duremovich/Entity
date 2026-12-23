@@ -1,8 +1,10 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace entity {
@@ -14,24 +16,20 @@ class AudioRingBuffer {
 public:
     AudioRingBuffer(size_t capacityFrames, int channels)
         : m_channels(channels),
-          m_capacity(capacityFrames + 1),            // one slot reserved
-          m_data((capacityFrames + 1) * channels, 0.0f) {}
+          m_capacity(capacityFrames),
+          m_data(capacityFrames * channels, 0.0f) {}
 
     int channels() const { return m_channels; }
 
     // Producer side. Writes up to `frames`; returns frames actually
     // written (short when the buffer is near-full).
     size_t write(const float* interleaved, size_t frames) {
-        const size_t w = m_write.load(std::memory_order_relaxed);
-        const size_t r = m_read.load(std::memory_order_acquire);
-        const size_t freeFrames = (r + m_capacity - w - 1) % m_capacity;
-        const size_t n = frames < freeFrames ? frames : freeFrames;
+        const uint64_t w = m_write.load(std::memory_order_relaxed);
+        const size_t   n = std::min(frames, m_capacity - static_cast<size_t>(w - readPos()));
         for (size_t i = 0; i < n; ++i) {
-            const size_t slot = ((w + i) % m_capacity) * m_channels;
-            std::memcpy(&m_data[slot], &interleaved[i * m_channels],
-                        m_channels * sizeof(float));
+            std::memcpy(slot(w + i), &interleaved[i * m_channels], m_channels * sizeof(float));
         }
-        m_write.store((w + n) % m_capacity, std::memory_order_release);
+        m_write.store(w + n, std::memory_order_release);
         return n;
     }
 
@@ -39,42 +37,50 @@ public:
     // shortfall so the mixer always gets a full block. Returns the count
     // of real (non-zero-filled) frames.
     size_t read(float* out, size_t frames) {
-        const size_t r = m_read.load(std::memory_order_relaxed);
-        const size_t w = m_write.load(std::memory_order_acquire);
-        const size_t avail = (w + m_capacity - r) % m_capacity;
-        const size_t n = frames < avail ? frames : avail;
+        m_readCount.fetch_add(1);
+        const uint64_t r = readPos();
+        const uint64_t w = m_write.load(std::memory_order_acquire);
+        const size_t   n = std::min(frames, static_cast<size_t>(w - r));
         for (size_t i = 0; i < n; ++i) {
-            const size_t slot = ((r + i) % m_capacity) * m_channels;
-            std::memcpy(&out[i * m_channels], &m_data[slot],
-                        m_channels * sizeof(float));
+            std::memcpy(&out[i * m_channels], slot(r + i), m_channels * sizeof(float));
         }
-        if (n < frames) {
-            std::memset(&out[n * m_channels], 0,
-                        (frames - n) * m_channels * sizeof(float));
-        }
-        m_read.store((r + n) % m_capacity, std::memory_order_release);
+        std::memset(&out[n * m_channels], 0, (frames - n) * m_channels * sizeof(float));
+        m_read.store(r + n, std::memory_order_release);
+        m_readCount.fetch_add(1);
         return n;
     }
 
     size_t availableFrames() const {
-        const size_t r = m_read.load(std::memory_order_acquire);
-        const size_t w = m_write.load(std::memory_order_acquire);
-        return (w + m_capacity - r) % m_capacity;
+        const uint64_t r = readPos();  // before m_write, which is never behind it
+        return static_cast<size_t>(m_write.load(std::memory_order_acquire) - r);
     }
 
-    // Producer-side reset. Only call when the consumer is known idle
-    // (worker flushing on a seek before it resumes; mixer source inactive).
+    // Producer side: drop everything written so far. Safe while the consumer is
+    // reading: it waits for the read() in progress, which is one short copy. A
+    // later read() sees the buffer empty. (Sequentially consistent on both sides,
+    // so either read() sees the new m_dropped or clear() sees it running.)
     void clear() {
-        m_read.store(0, std::memory_order_relaxed);
-        m_write.store(0, std::memory_order_relaxed);
+        m_dropped.store(m_write.load(std::memory_order_relaxed));
+        const uint32_t seen = m_readCount.load();
+        if (seen & 1u) {
+            while (m_readCount.load() == seen) std::this_thread::yield();
+        }
     }
 
 private:
-    const int           m_channels;
-    const size_t        m_capacity;
-    std::vector<float>  m_data;
-    std::atomic<size_t> m_write{0};
-    std::atomic<size_t> m_read{0};
+    float* slot(uint64_t frame) {
+        return &m_data[static_cast<size_t>(frame % m_capacity) * m_channels];
+    }
+    uint64_t readPos() const { return std::max(m_read.load(), m_dropped.load()); }
+
+    const int             m_channels;
+    const size_t          m_capacity;
+    std::vector<float>    m_data;
+    // Frames since construction; they never wrap.
+    std::atomic<uint64_t> m_write{0};
+    std::atomic<uint64_t> m_read{0};
+    std::atomic<uint64_t> m_dropped{0};    // everything before this was cleared
+    std::atomic<uint32_t> m_readCount{0};  // odd while read() runs
 };
 
 } // namespace entity

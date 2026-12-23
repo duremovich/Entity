@@ -1132,32 +1132,25 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     }
 
     // Signal Output Layer catalog — baked for SignalOutputSystem (Phase 5/6).
-    // Momentary: active for the single frame equal to startFrame so the show
-    // thread can detect the playhead crossing into the layer. Continuous:
-    // active while currentFrameForOA is in [startFrame, startFrame+duration).
+    // Every layer the playhead is in or reaches within kSignalLookahead, so that
+    // cues still go out while the editor is stalled and can't bake a new
+    // snapshot (#129). The show thread decides when one fires.
     out.signalLayers.clear();
+    constexpr double kSignalLookaheadSeconds = 60.0;
+    const FrameNumber signalHorizon = currentFrameForOA + static_cast<FrameNumber>(
+        kSignalLookaheadSeconds * (m_timeline ? m_timeline->getFrameRate() : 30.0));
     for (auto [sigEntity, sigLayer, sigLay] :
             m_registry.view<SignalLayer, Layer>().each()) {
         const FrameNumber layStart = sigLay.startFrame;
         const FrameNumber layEnd   = layStart + sigLay.duration;
         const bool isMomentary = (sigLayer.mode == SignalLayer::Mode::Momentary);
 
-        bool active = false;
-        if (isMomentary) {
-            // ±2-frame straddling window around startFrame. The headless loop
-            // runs at thousands of fps and cue-jumps advance the playhead by
-            // many frames in one tick, so exact equality (== layStart) silently
-            // drops cues whenever the tick steps over startFrame. The ±2-frame
-            // window ensures the layer appears in the snapshot for prev=start-1
-            // → cur=start+2 skips. Phase 5's crossing detector re-arms once the
-            // layer exits the window so it still fires exactly once per crossing.
-            active = (currentFrameForOA >= layStart - 2 &&
-                      currentFrameForOA <= layEnd   + 2);
-        } else {
-            // Continuous: any frame inside [start, end).
-            active = (currentFrameForOA >= layStart && currentFrameForOA < layEnd);
+        // A tick can step over a momentary cue's frame, so it stays in for 2
+        // frames after its end.
+        if (layStart > signalHorizon ||
+            currentFrameForOA >= layEnd + (isMomentary ? 3 : 0)) {
+            continue;
         }
-        if (!active) continue;
 
         bus::SignalLayerSnapshot sl;
         sl.entity     = static_cast<std::uint64_t>(sigEntity);

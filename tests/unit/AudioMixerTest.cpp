@@ -163,3 +163,20 @@ TEST(AudioMixerTest, UnregisterWaitsForARunningMix) {
     stop.store(true);
     device.join();
 }
+
+// #130: silenced audio still moves on, or unmuting would resume old content.
+TEST(AudioMixer, MutedAndSoloedOutSourcesAreConsumed) {
+    AudioRingBuffer muted(256, 2), other(256, 2), solo(256, 2);
+    for (auto* r : {&muted, &other, &solo}) fillRing(*r, 1.0f, 1.0f, 128);
+    MixSource a, b, c;
+    a.ring = &muted; a.mute.store(true); a.active.store(true);
+    b.ring = &other; b.active.store(true);
+    c.ring = &solo;  c.solo.store(true); c.active.store(true);
+    AudioMixer mixer;
+    for (auto* s : {&a, &b, &c}) ASSERT_TRUE(mixer.registerSource(s));
+    std::vector<float> out(64 * 2);
+    mixer.mix(out.data(), 64);
+    EXPECT_FLOAT_EQ(out[0], 1.0f);
+    EXPECT_EQ(muted.availableFrames(), 64u);
+    EXPECT_EQ(other.availableFrames(), 64u);
+}

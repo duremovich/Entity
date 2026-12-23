@@ -53,9 +53,10 @@ protected:
 } // namespace
 
 // ---------------------------------------------------------------------------
-// Continuous mode: active while playhead is inside [start, end).
+// Continuous mode: baked ahead of time (#129) until the playhead passes the end.
+// SignalOutputSystem decides whether it is in span.
 
-TEST_F(SignalSnapshotBakeTest, ContinuousActiveWhileInWindow) {
+TEST_F(SignalSnapshotBakeTest, ContinuousBakedUntilItsEnd) {
     addSignalLayer(SignalLayer::Mode::Continuous, 10, 20);
     // start=10, end=30
 
@@ -63,8 +64,7 @@ TEST_F(SignalSnapshotBakeTest, ContinuousActiveWhileInWindow) {
 
     timeline.seekToFrame(9);
     auth.buildSceneSnapshot(snap);
-    EXPECT_TRUE(snap.signalLayers.empty())
-        << "frame 9: before window, should be absent";
+    EXPECT_EQ(snap.signalLayers.size(), 1u) << "frame 9: about to start";
 
     timeline.seekToFrame(10);
     auth.buildSceneSnapshot(snap);
@@ -86,7 +86,7 @@ TEST_F(SignalSnapshotBakeTest, ContinuousActiveWhileInWindow) {
 }
 
 // ---------------------------------------------------------------------------
-// Momentary mode: straddling window [start-2, end+2].
+// Momentary mode: baked ahead of time until 2 frames past the end.
 //
 // Rationale: the headless loop runs at thousands of fps and cue-jumps advance
 // the playhead by many frames per tick. Exact equality (== startFrame) would
@@ -101,10 +101,9 @@ TEST_F(SignalSnapshotBakeTest, MomentaryActiveInStraddlingWindow) {
     bus::SceneSnapshot snap;
 
     // One frame before the window — absent.
-    timeline.seekToFrame(12);
+    timeline.seekToFrame(0);
     auth.buildSceneSnapshot(snap);
-    EXPECT_TRUE(snap.signalLayers.empty())
-        << "frame 12: before window (start-3), should be absent";
+    EXPECT_EQ(snap.signalLayers.size(), 1u) << "well before the cue: must be present";
 
     // At startFrame — present.
     timeline.seekToFrame(15);
@@ -133,6 +132,20 @@ TEST_F(SignalSnapshotBakeTest, MomentaryActiveInStraddlingWindow) {
     auth.buildSceneSnapshot(snap);
     EXPECT_TRUE(snap.signalLayers.empty())
         << "frame 48 (end+3): beyond window, should be absent";
+}
+
+// Not everything: the snapshot is serialized every tick.
+TEST_F(SignalSnapshotBakeTest, LayersFarAheadAreLeftOut) {
+    const auto minutes = [&](double m) {
+        return static_cast<FrameNumber>(m * 60.0 * timeline.getFrameRate());
+    };
+    addSignalLayer(SignalLayer::Mode::Momentary, minutes(0.9), 1);
+    addSignalLayer(SignalLayer::Mode::Momentary, minutes(1.1), 1);
+    bus::SceneSnapshot snap;
+    timeline.seekToFrame(0);
+    auth.buildSceneSnapshot(snap);
+    ASSERT_EQ(snap.signalLayers.size(), 1u);
+    EXPECT_EQ(snap.signalLayers[0].startFrame, minutes(0.9));
 }
 
 // ---------------------------------------------------------------------------

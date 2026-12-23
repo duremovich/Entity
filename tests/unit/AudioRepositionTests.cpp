@@ -44,3 +44,17 @@ TEST(AudioReposition, PartWayThroughAHitchIsAJump) {
     EXPECT_TRUE(jumps(1000, 16, 2000));
     EXPECT_TRUE(jumps(1000, 2000, 2000));
 }
+
+// #78: a 2 s loop. From 1.99 s to 0.02 s is 30 ms on; to 1 s is a jump.
+TEST(AudioReposition, LoopWrapIsNotAJump) {
+    const AudioSteerPoint last{samples(1990), kNow - 16 * kMs, kNow - 16 * kMs};
+    EXPECT_FALSE(isAudioReposition(last, samples(20), kNow, kRate, kFps, samples(2000)));
+    EXPECT_TRUE(isAudioReposition(last, samples(1000), kNow, kRate, kFps, samples(2000)));
+    EXPECT_TRUE(isAudioReposition(last, samples(20), kNow, kRate, kFps)) << "not a loop";
+}
+
+// An editor stall of 5 s that takes in two and a half loops.
+TEST(AudioReposition, StallAcrossSeveralLoopsIsNotAJump) {
+    const AudioSteerPoint last{samples(500), kNow - 5000 * kMs, kNow - 5000 * kMs};
+    EXPECT_FALSE(isAudioReposition(last, samples(1500), kNow, kRate, kFps, samples(2000)));
+}

@@ -1601,7 +1601,7 @@ void Engine::showThreadMain() {
     FramePacer pacer(Clock::now(), kShowPeriod);
 
     // NEW-08 — show-thread section-break detector state. Show-thread-private
-    // (like CompositorSystem::m_pendingAllocations) — never a registry
+    // (like CompositorSystem::m_targets) — never a registry
     // component, never touched by the editor thread.
     Timecode showSectionLastSeen     = 0;
     bool     showSectionHaveLastSeen = false;
@@ -1744,6 +1744,14 @@ void Engine::showThreadMain() {
                 signalPrevFrameInit = true;
             }
 
+            // A seek the editor hasn't flagged yet: don't fire what it skipped.
+            if (m_timeAuthority &&
+                SignalOutputSystem::isSeek(signalPrevFrame, sigCur,
+                                           m_timeAuthority->getDeltaTime(),
+                                           m_timeline->getFrameRate())) {
+                signalPrevFrame = sigCur;
+            }
+
             // Early-out when no signal layers are baked this tick.
             if (!m_cachedSceneSnapshot.signalLayers.empty()) {
                 m_signalEmitsBuffer.clear();
@@ -1756,6 +1764,7 @@ void Engine::showThreadMain() {
                     m_signalEmitsBuffer);
 
                 for (const auto& e : m_signalEmitsBuffer) {
+                    m_timelineSignalsSent.fetch_add(1);
                     postSignalEmit(e);
                 }
             }

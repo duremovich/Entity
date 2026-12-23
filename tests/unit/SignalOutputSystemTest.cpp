@@ -281,3 +281,12 @@ TEST(SignalOutputSystem, MultipleBoundArgFirstWins) {
     EXPECT_NEAR(emits[0].args[1].f, 7.0f, 0.001f)
         << "index 1 must pass through as literal";
 }
+
+// 30 fps, 60 Hz ticks.
+TEST(SignalOutputSystem, SeekIsToldApartFromPlayback) {
+    EXPECT_FALSE(SignalOutputSystem::isSeek(10, 11, 0.017, 30.0));
+    EXPECT_FALSE(SignalOutputSystem::isSeek(10, 10, 0.017, 30.0));
+    EXPECT_FALSE(SignalOutputSystem::isSeek(10, 70, 2.0, 30.0)) << "caught up after a stall";
+    EXPECT_FALSE(SignalOutputSystem::isSeek(70, 10, 0.017, 30.0)) << "backwards never fires";
+    EXPECT_TRUE(SignalOutputSystem::isSeek(10, 70, 0.017, 30.0));
+}

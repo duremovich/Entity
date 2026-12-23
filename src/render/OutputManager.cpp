@@ -379,20 +379,6 @@ void OutputManager::releaseMeshOnShow(std::uint64_t meshId) {
     m_showMeshCount.store(m_showMeshes.size(), std::memory_order_release);
 }
 
-void OutputManager::setFullscreen(entt::entity outputEntity, bool fullscreen) {
-    if (!m_registry.valid(outputEntity) || !m_registry.all_of<OutputDisplay>(outputEntity)) {
-        return;
-    }
-
-    auto& output = m_registry.get<OutputDisplay>(outputEntity);
-    output.fullscreen = fullscreen;
-
-    // TODO: Actually toggle fullscreen window if we have a window handle
-
-    std::cout << "[OutputManager] Output '" << output.name << "' fullscreen: "
-              << (fullscreen ? "on" : "off") << std::endl;
-}
-
 // Marker-test overlay (TROUBLESHOOTING.md "Output Content Appears Frozen
 // During Editor Drag / Resize / Modal"). Set ENTITY_MARKER_TEST=1 to draw a
 // 20%-size quad in the bottom-right corner of every physical output. Color

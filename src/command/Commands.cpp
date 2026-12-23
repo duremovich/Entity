@@ -5962,6 +5962,26 @@ bool StallEditorCommand::execute(Engine& engine) {
     return true;
 }
 
+bool AssertSignalsSentCommand::execute(Engine& engine) {
+    const std::uint64_t actual = engine.timelineSignalsSent();
+    const bool ok = actual == m_count;
+    (ok ? std::cout : std::cerr) << "[AssertSignalsSent] " << (ok ? "OK" : "FAIL")
+                                 << ": expected " << m_count << ", got " << actual << std::endl;
+    return ok;
+}
+
+bool AssertOutputIndicesCommand::execute(Engine& engine) {
+    std::vector<std::uint32_t> actual;
+    for (auto [entity, output] : engine.getRegistry().view<OutputDisplay>().each()) {
+        actual.push_back(output.outputIndex);
+    }
+    std::sort(actual.begin(), actual.end());
+    const bool ok = actual == m_indices;
+    (ok ? std::cout : std::cerr) << "[AssertOutputIndices] " << (ok ? "OK" : "FAIL") << ": got "
+                                 << nlohmann::json(actual).dump() << std::endl;
+    return ok;
+}
+
 bool StallShowCommand::execute(Engine& engine) {
     engine.stallShowThreadForTesting(m_ms);
     return true;

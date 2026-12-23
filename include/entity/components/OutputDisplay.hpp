@@ -131,7 +131,6 @@ struct OutputDisplay {
 
     // State
     bool enabled{true};
-    bool fullscreen{false};
 
     // Window position (for windowed mode or preview)
     int32_t windowX{100};

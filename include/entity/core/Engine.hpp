@@ -286,6 +286,9 @@ public:
      * crossing-detector arm state and continuous rate-limit don't carry over.
      * Thread-safe: sets an atomic flag; the show thread applies it.
      */
+    // Signals sent by timeline layers since launch, for tests.
+    std::uint64_t timelineSignalsSent() const { return m_timelineSignalsSent.load(); }
+
     void requestSignalReset() noexcept {
         m_signalResetPending.store(true, std::memory_order_release);
     }
@@ -1314,6 +1317,7 @@ private:
     // next evaluate() call. Set from the editor thread on seek/load/stop.
     // Atomic so the editor thread can write it without holding the show mutex.
     std::atomic<bool> m_signalResetPending{false};
+    std::atomic<std::uint64_t> m_timelineSignalsSent{0};
 
     // Reusable per-tick output buffer for SignalOutputSystem::evaluate().
     // Hoisted out of showThreadMain so it retains capacity across ticks —

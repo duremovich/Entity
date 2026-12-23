@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "entity/remote/RemoteControlStore.hpp"
+#include <limits>
 
 using entity::remote::RemoteControlStore;
 using entity::remote::RemoteParam;
@@ -111,4 +112,20 @@ TEST(RemoteControlStore, WriteAfterFreeDoesNotLandOnReusedSlot) {
     EXPECT_FALSE(store.setParamById("video1", RemoteParam::Opacity, 0.5f));
     // And video9's mask must be clean — no stale write landed.
     EXPECT_EQ(store.sample(b).presentMask, 0u);
+}
+
+// #118: NaN and Inf have no JSON form, and every RenderFrame goes through JSON.
+TEST(RemoteControlStore, NonFiniteValuesAreRefused) {
+    RemoteControlStore store;
+    const int slot = store.allocateSlot("video1");
+    store.setParamById("video1", RemoteParam::Opacity, 0.5f);
+    for (float bad : {std::numeric_limits<float>::quiet_NaN(),
+                      std::numeric_limits<float>::infinity(),
+                      -std::numeric_limits<float>::infinity()}) {
+        EXPECT_FALSE(store.setParamById("video1", RemoteParam::Opacity, bad));
+        EXPECT_FALSE(store.setParamById("video1", RemoteParam::PosX, bad));
+    }
+    const auto sample = store.sample(slot);
+    EXPECT_EQ(sample.get(RemoteParam::Opacity), 0.5f);
+    EXPECT_EQ(sample.presentMask, 1u << static_cast<unsigned>(RemoteParam::Opacity));
 }

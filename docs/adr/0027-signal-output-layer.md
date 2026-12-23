@@ -130,15 +130,11 @@ the show thread.
 `PlaybackTimeAuthority::buildSceneSnapshot` bakes active signal layers into
 `SceneSnapshot::signalLayers` (editor thread, after the generative bake).
 
-**Active window:**
-- Continuous: `currentFrame ∈ [startFrame, startFrame+duration)`.
-- Momentary: `currentFrame ∈ [startFrame-2, startFrame+duration+2]` — a ±2-frame
-  straddling window. The headless `--script` loop runs at thousands of fps; a
-  single tick can advance many frames, so exact equality (`== startFrame`) would
-  silently drop cues whenever the tick skips over startFrame. The ±2 window ensures
-  the layer appears in the snapshot for any reasonable single-tick advance.
-  Phase-5's `crossed = prevFrame < startFrame && curFrame >= startFrame` detector
-  fires correctly from within the window.
+**What is baked** (amended 2026-12-23, #129): every signal layer the playhead is
+in, or reaches within 60 s. It used to be only the layers at the playhead, so a cue
+that came up while the editor was stalled was never in the snapshot and never fired.
+A momentary cue stays in for 2 frames past its end, because a tick can step over its
+frame. Whether anything fires is decided on the show thread alone.
 
 ### Transport genericity
 
@@ -165,11 +161,11 @@ DMX channel, MIDI note, and ArtNet universe are reserved follow-ons.
 
 ### Negative / known limitations
 
-1. **One-tick-late reset.** A seek landing inside a momentary window WHILE PLAYING
-   can produce at most one spurious emit before the atomic `m_signalResetPending`
-   flag is processed by the show thread (~16ms window). Self-recovering, not
-   crash-class. The alternative — zeroing show-thread state from the editor thread
-   — would violate ADR-0014. Seek-past-the-window is safe (layer not baked).
+1. **One-tick-late reset.** `m_signalResetPending` can reach the show thread a tick
+   after the new playhead position. With cues baked ahead, a forward seek would then
+   fire every cue it skipped, so the show thread also compares the playhead's advance
+   with the elapsed time (`SignalOutputSystem::isSeek`) and treats a larger jump as a
+   seek.
 
 2. **Momentary drag-drop duration.** Layers created by dragging from the LayersWindow
    receive a default multi-second duration. Hit-testing and collision treat them as

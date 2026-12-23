@@ -166,11 +166,6 @@ public:
     }
 
     /**
-     * Set output to fullscreen mode on its assigned display.
-     */
-    void setFullscreen(entt::entity outputEntity, bool fullscreen);
-
-    /**
      * Render all enabled outputs.
      *
      * Called each frame AFTER the compositor has rendered to its compose

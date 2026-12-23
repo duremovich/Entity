@@ -58,10 +58,12 @@ void AudioMixer::mix(float* out, uint32_t frames) {
         MixSource* s = slot.load();
         if (!s || !s->ring) continue;
         if (!s->active.load(std::memory_order_relaxed)) continue;
+
+        // Also when it isn't heard: the audio must move on with the picture, or
+        // it resumes where it was silenced (#130).
+        s->ring->read(m_scratch.data(), frames); // zero-fills shortfall
         if (s->mute.load(std::memory_order_relaxed)) continue;
         if (anySolo && !s->solo.load(std::memory_order_relaxed)) continue;
-
-        s->ring->read(m_scratch.data(), frames); // zero-fills shortfall
         const float g = s->gain.load(std::memory_order_relaxed);
         for (uint32_t i = 0; i < frames * 2; ++i) out[i] += m_scratch[i] * g;
     }

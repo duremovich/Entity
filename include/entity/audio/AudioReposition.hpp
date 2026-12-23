@@ -9,7 +9,7 @@ namespace entity {
 
 // Where an audio worker was last told to be. Times are steady_clock ns.
 struct AudioSteerPoint {
-    int64_t expected;  // clip-local output samples
+    int64_t expected;  // output samples, as AudioSpanReader::seek counts them
     int64_t steeredNs; // when it was last steered
     int64_t movedNs;   // when `expected` last changed, or the transport was last
                        // seen not playing
@@ -25,17 +25,26 @@ struct AudioSteerPoint {
 //     through that, so the audio already is where the playhead lands.
 // Each is an exact position, not a range: accepting everything in between would
 // swallow real scrubs and leave the audio at the wrong place for good.
+//
+// `period` is audioLoopPeriod(): the end of a loop is next to its start, and the
+// worker loops by itself, so a wrap is no jump (#78).
 inline bool isAudioReposition(const AudioSteerPoint& last, int64_t expected,
-                              int64_t nowNs, int rate, double timelineFps) {
+                              int64_t nowNs, int rate, double timelineFps,
+                              int64_t period = 0) {
     const auto elapsedSamples = [&](int64_t sinceNs) {
         return sinceNs > 0 && nowNs > sinceNs
             ? static_cast<int64_t>(std::ceil(static_cast<double>(nowNs - sinceNs) * 1e-9 * rate))
             : int64_t{0};
     };
+    const auto distance = [&](int64_t samples) {
+        if (period <= 0) return std::abs(samples);
+        const int64_t d = std::abs(samples) % period;
+        return std::min(d, period - d);
+    };
     const int64_t moved = expected - last.expected;
-    const int64_t off   = std::min({std::abs(moved),
-                                    std::abs(moved - elapsedSamples(last.steeredNs)),
-                                    std::abs(moved - elapsedSamples(last.movedNs))});
+    const int64_t off   = std::min({distance(moved),
+                                    distance(moved - elapsedSamples(last.steeredNs)),
+                                    distance(moved - elapsedSamples(last.movedNs))});
     return off > static_cast<int64_t>(std::ceil(rate / timelineFps * 3.0));
 }
 

@@ -11,8 +11,8 @@ extern "C" {
 }
 #endif
 
+#include <algorithm>
 #include <iostream>
-#include <cstring>
 
 namespace entity {
 
@@ -136,15 +136,71 @@ bool AudioDecoder::open(const std::string& filepath, int targetSampleRate) {
 #endif
 }
 
+#ifdef HAVE_FFMPEG
+// Position 0 is where the container starts (not 0 in, for example, MPEG-TS).
+int64_t AudioDecoder::containerStart(const AVStream* stream) const {
+    return m_fmtCtx->start_time == AV_NOPTS_VALUE
+        ? 0
+        : av_rescale_q(m_fmtCtx->start_time, AVRational{1, AV_TIME_BASE}, stream->time_base);
+}
+
+// The first frame after a seek: work out how far it is from the target.
+void AudioDecoder::alignToSeekTarget() {
+    const int64_t target = m_seekTarget;
+    m_seekTarget = kNoTarget;
+    const int64_t pts = m_frame->best_effort_timestamp;
+    if (pts == AV_NOPTS_VALUE) return;
+    const AVStream* stream = m_fmtCtx->streams[m_streamIndex];
+    const int64_t at = av_rescale_q(pts - containerStart(stream), stream->time_base,
+                                    AVRational{1, m_targetSampleRate});
+    m_dropFrames    = std::max<int64_t>(target - at, 0);
+    m_silenceFrames = std::max<int64_t>(at - target, 0);  // the audio starts later
+}
+
+size_t AudioDecoder::resample(std::vector<float>& out, const uint8_t** in, int inSamples) {
+    // Upper bound (with SRC the output count can differ).
+    const int maxOut = static_cast<int>(
+        av_rescale_rnd(swr_get_delay(m_swr, m_sourceSampleRate) + inSamples,
+                       m_targetSampleRate, m_sourceSampleRate, AV_ROUND_UP)) + 1;
+    const size_t prevSize = out.size();
+    out.resize(prevSize + static_cast<size_t>(maxOut) * 2);
+    uint8_t* outPtr = reinterpret_cast<uint8_t*>(&out[prevSize]);
+    const int64_t converted = std::max(swr_convert(m_swr, &outPtr, maxOut, in, inSamples), 0);
+    const int64_t drop      = std::min(converted, m_dropFrames);
+    m_dropFrames -= drop;
+    const auto first = out.begin() + static_cast<std::ptrdiff_t>(prevSize);
+    out.erase(first, first + static_cast<std::ptrdiff_t>(drop * 2));
+    out.resize(prevSize + static_cast<size_t>(converted - drop) * 2);
+    return static_cast<size_t>(converted - drop);
+}
+
+// End of the stream: what the resampler still holds.
+size_t AudioDecoder::drainResampler(std::vector<float>& out) {
+    if (m_drained) return 0;
+    m_drained = true;
+    return resample(out, nullptr, 0);
+}
+#endif
+
 void AudioDecoder::seekToOutputSample(int64_t outSamplePos) {
 #ifdef HAVE_FFMPEG
     if (!m_fmtCtx || m_streamIndex < 0) return;
     AVStream* stream = m_fmtCtx->streams[m_streamIndex];
-    int64_t ts = av_rescale_q(outSamplePos,
-        AVRational{1, m_targetSampleRate},
-        stream->time_base);
+
+    // Start 0.1 s early: the first frame after a seek decodes wrong in codecs
+    // that overlap frames (AAC, MP3). decodeChunk drops what is before the target.
+    const int64_t from = std::max<int64_t>(outSamplePos - m_targetSampleRate / 10, 0);
+    const int64_t ts   = av_rescale_q(from, AVRational{1, m_targetSampleRate}, stream->time_base) +
+                         containerStart(stream);
     av_seek_frame(m_fmtCtx, m_streamIndex, ts, AVSEEK_FLAG_BACKWARD);
     avcodec_flush_buffers(m_codecCtx);
+    swr_init(m_swr);  // or it first emits what it still holds from before the seek
+    m_seekTarget    = outSamplePos;
+    m_dropFrames    = 0;
+    m_silenceFrames = 0;
+    m_drained       = false;
+    m_haveFrame     = false;
+    av_frame_unref(m_frame);
 #else
     (void)outSamplePos;
 #endif
@@ -158,10 +214,23 @@ size_t AudioDecoder::decodeChunk(std::vector<float>& out, size_t maxFrames) {
     if (!m_fmtCtx || !m_codecCtx || !m_swr) return 0;
 
     size_t framesAppended = 0;
-    // Temporary buffer for swr_convert output (stereo float32).
-    std::vector<float> swrBuf;
-
     while (framesAppended < maxFrames) {
+        if (m_silenceFrames > 0) {
+            const size_t n = static_cast<size_t>(std::min<int64_t>(
+                m_silenceFrames, static_cast<int64_t>(maxFrames - framesAppended)));
+            out.resize(out.size() + n * 2, 0.0f);
+            m_silenceFrames -= static_cast<int64_t>(n);
+            framesAppended  += n;
+            if (m_silenceFrames > 0 || framesAppended == maxFrames) return framesAppended;
+        }
+        if (m_haveFrame) {  // held back while there was silence to emit
+            m_haveFrame = false;
+            framesAppended += resample(out, const_cast<const uint8_t**>(m_frame->data),
+                                       m_frame->nb_samples);
+            av_frame_unref(m_frame);
+            continue;
+        }
+
         // Drain the decoder first before reading more packets.
         int ret = avcodec_receive_frame(m_codecCtx, m_frame);
         if (ret == AVERROR(EAGAIN)) {
@@ -171,7 +240,7 @@ size_t AudioDecoder::decodeChunk(std::vector<float>& out, size_t maxFrames) {
                 if (m_packet->stream_index == m_streamIndex) {
                     ret = avcodec_send_packet(m_codecCtx, m_packet);
                     av_packet_unref(m_packet);
-                    if (ret < 0 && ret != AVERROR(EAGAIN)) return framesAppended;
+                    if (ret < 0 && ret != AVERROR(EAGAIN)) continue;  // damaged, skip it
                     gotPacket = true;
                     break;
                 }
@@ -181,43 +250,19 @@ size_t AudioDecoder::decodeChunk(std::vector<float>& out, size_t maxFrames) {
                 // EOF — flush.
                 avcodec_send_packet(m_codecCtx, nullptr);
                 ret = avcodec_receive_frame(m_codecCtx, m_frame);
-                if (ret < 0) return framesAppended;
+                if (ret < 0) return framesAppended + drainResampler(out);
             } else {
                 ret = avcodec_receive_frame(m_codecCtx, m_frame);
                 if (ret == AVERROR(EAGAIN) || ret < 0) continue;
             }
         } else if (ret < 0) {
-            return framesAppended; // EOF or error
+            return framesAppended + (ret == AVERROR_EOF ? drainResampler(out) : 0);
         }
 
-        // Convert this frame via swresample.
-        const int inSamples = m_frame->nb_samples;
-        // Max possible output samples (with SRC the output count can differ).
-        const int maxOut = static_cast<int>(
-            av_rescale_rnd(swr_get_delay(m_swr, m_sourceSampleRate) + inSamples,
-                           m_targetSampleRate, m_sourceSampleRate, AV_ROUND_UP));
-        swrBuf.resize(maxOut * 2); // stereo
-        uint8_t* outPtr = reinterpret_cast<uint8_t*>(swrBuf.data());
-        const int converted = swr_convert(m_swr,
-            &outPtr, maxOut,
-            const_cast<const uint8_t**>(m_frame->data), inSamples);
-        av_frame_unref(m_frame);
-        if (converted <= 0) continue;
-
-        // Append ALL converted frames — never cap at maxFrames. swr_convert
-        // emits a variable frame count per decoded packet (notably when the
-        // source rate != target rate). Discarding the overshoot drops audio
-        // at every chunk boundary: an audible click (~12/sec) AND a
-        // cumulative skip that races the audio ahead of the video.
-        // maxFrames is only a soft target for how much to decode per call;
-        // `out` is allowed to end up slightly larger and the caller writes
-        // all of it to the ring.
-        const size_t convFrames = static_cast<size_t>(converted);
-        const size_t prevSize = out.size();
-        out.resize(prevSize + convFrames * 2);
-        std::memcpy(&out[prevSize], swrBuf.data(),
-                    convFrames * 2 * sizeof(float));
-        framesAppended += convFrames;
+        if (m_seekTarget != kNoTarget) alignToSeekTarget();
+        // The whole frame, even past maxFrames: dropping the rest would click at
+        // every chunk boundary and run ahead of the picture.
+        m_haveFrame = true;
     }
 
     return framesAppended;

@@ -567,10 +567,10 @@ void OutputsWindow::renderOutputsPanel() {
             }
         }
 
-        entt::entity newOutput = registry.create();
-        auto& output = registry.emplace<OutputDisplay>(newOutput);
-        output.name = "Output " + std::to_string(maxOutputNum + 1);
-        output.type = OutputType::Physical;
+        // createOutput gives it an index of its own (#117).
+        entt::entity newOutput = m_engine->getOutputManager()->createOutput(
+            "Output " + std::to_string(maxOutputNum + 1), OutputType::Physical);
+        auto& output = registry.get<OutputDisplay>(newOutput);
         // Start disabled with no display — user explicitly picks display
         // then ticks Enabled. Prevents "+ Physical" from immediately
         // blacking out the primary display.
@@ -621,12 +621,9 @@ void OutputsWindow::renderOutputsPanel() {
             }
         }
 
-        entt::entity newOutput = registry.create();
-        auto& output = registry.emplace<OutputDisplay>(newOutput);
-        output.name = "Preview " + std::to_string(maxPreviewNum + 1);
-        output.type = OutputType::Preview;
-        output.width = 1280;
-        output.height = 720;
+        entt::entity newOutput = m_engine->getOutputManager()->createOutput(
+            "Preview " + std::to_string(maxPreviewNum + 1), OutputType::Preview);
+        const auto& output = registry.get<OutputDisplay>(newOutput);
         m_selectedOutput = newOutput;
         std::cout << "[OutputsWindow] Created preview output: " << output.name << std::endl;
     }

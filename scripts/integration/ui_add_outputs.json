@@ -1,0 +1,15 @@
+{
+    "version": 1,
+    "description": "Outputs added with the buttons in the Outputs window each get an index of their own; they all used to get 0, so a surface of one was drawn on every one of them (#117). Index 0 is the default preview.",
+    "commands": [
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AssertOutputIndices", "indices": [0]},
+        {"type": "UiFocusWindow", "ref": "//Outputs"},
+        {"type": "UiClick", "ref": "//Outputs/**/+ Physical"},
+        {"type": "UiClick", "ref": "//Outputs/**/+ Physical"},
+        {"type": "UiClick", "ref": "//Outputs/**/+ Preview"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertOutputIndices", "indices": [0, 1, 2, 3]},
+        {"type": "Exit"}
+    ]
+}

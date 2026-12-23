@@ -1,0 +1,142 @@
+// ComposeTargetPool (#119, #117): who owns which compose target.
+#include "entity/render/ComposeTargetPool.hpp"
+#include <gtest/gtest.h>
+
+#include <map>
+#include <set>
+
+using namespace entity;
+
+namespace {
+
+struct FakeBackend : ComposeTargetPool::Backend {
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> size;
+    int  resizes = 0;      // that changed something
+    bool defer = false;
+    uint32_t create(uint32_t w, uint32_t h) override {
+        const auto slot = static_cast<uint32_t>(size.size());
+        size[slot] = {w, h};
+        return slot;
+    }
+    bool resize(uint32_t slot, uint32_t w, uint32_t h) override {
+        if (size.at(slot) == std::pair{w, h}) return true;
+        if (defer) return false;
+        size[slot] = {w, h};
+        ++resizes;
+        return true;
+    }
+};
+
+struct Rig {
+    FakeBackend gpu;
+    ComposeTargetPool pool;
+    explicit Rig(uint32_t capacity = 4) : pool(gpu, capacity) {}
+    void idle(uint32_t ticks) { for (uint32_t i = 0; i < ticks; ++i) pool.beginTick(); }
+};
+
+constexpr uint32_t kNone = ComposeTargetPool::kNone;
+constexpr uint32_t kLong = ComposeTargetPool::kKeepTicks + 2;
+
+} // namespace
+
+TEST(ComposeTargetPool, OwnerKeepsItsSlot) {
+    Rig r;
+    const uint32_t a = r.pool.acquire(7, 100, 50);
+    const uint32_t b = r.pool.acquire(8, 100, 50);
+    EXPECT_NE(a, b);
+    for (int i = 0; i < 200; ++i) {
+        r.pool.beginTick();
+        EXPECT_EQ(r.pool.acquire(7, 100, 50), a);
+        EXPECT_EQ(r.pool.keep(8), b);
+    }
+}
+
+// #119: this used to fail for good after 64 layers.
+TEST(ComposeTargetPool, SlotsOfDeletedLayersAreReused) {
+    Rig r;
+    for (uint64_t layer = 0; layer < 100; ++layer) {
+        r.pool.beginTick();
+        ASSERT_NE(r.pool.acquire(layer, 100, 50), kNone) << "layer " << layer;
+        r.idle(kLong);
+    }
+    EXPECT_EQ(r.pool.slotCount(), 1u);
+    EXPECT_EQ(r.gpu.resizes, 0);
+}
+
+// Changing an effect's size used to leave the old size's slots behind.
+TEST(ComposeTargetPool, ScratchOfOldSizesIsReused) {
+    Rig r;
+    for (uint32_t size = 1; size <= 100; ++size) {
+        r.pool.beginTick();
+        const uint32_t a = r.pool.acquireScratch(size, size);
+        const uint32_t b = r.pool.acquireScratch(size, size);
+        ASSERT_NE(a, kNone) << "size " << size;
+        ASSERT_NE(b, kNone) << "size " << size;
+        EXPECT_NE(a, b);
+        EXPECT_EQ(r.gpu.size[a], (std::pair{size, size}));
+        r.idle(1);
+    }
+    EXPECT_LE(r.pool.slotCount(), 4u);
+}
+
+// Reopening a project: the old owners are gone but not yet timed out.
+TEST(ComposeTargetPool, FullPoolTakesSlotsFromAbsentOwnersAtOnce) {
+    Rig r;
+    for (uint64_t s = 0; s < 4; ++s) r.pool.acquire(s, 100, 50);
+    r.idle(2);
+    std::set<uint32_t> slots;
+    for (uint64_t s = 10; s < 14; ++s) slots.insert(r.pool.acquire(s, 100, 50));
+    EXPECT_EQ(slots.size(), 4u);
+    EXPECT_FALSE(slots.contains(kNone));
+}
+
+TEST(ComposeTargetPool, FullPoolOfLiveOwnersRefuses) {
+    Rig r(2);
+    const uint32_t a = r.pool.acquire(1, 100, 50);
+    r.pool.beginTick();
+    EXPECT_EQ(r.pool.acquire(1, 100, 50), a);
+    const uint32_t b = r.pool.acquire(2, 100, 50);
+    EXPECT_EQ(r.pool.acquire(3, 100, 50), kNone);
+    EXPECT_EQ(r.pool.acquireScratch(100, 50), kNone);
+    r.pool.beginTick();
+    EXPECT_EQ(r.pool.acquire(3, 100, 50), kNone) << "1 and 2 were drawn a tick ago";
+    EXPECT_EQ(r.pool.acquire(2, 100, 50), b);
+}
+
+TEST(ComposeTargetPool, ScratchIsReusedWithinATickOnlyAfterRelease) {
+    Rig r;
+    const uint32_t a = r.pool.acquireScratch(10, 10);
+    EXPECT_NE(r.pool.acquireScratch(10, 10), a);
+    r.pool.releaseScratch(a);
+    EXPECT_EQ(r.pool.acquireScratch(10, 10), a);
+    r.pool.beginTick();
+    EXPECT_NE(r.pool.acquireScratch(10, 10), kNone);
+    EXPECT_EQ(r.pool.slotCount(), 2u);
+}
+
+TEST(ComposeTargetPool, ScratchNeverHasTheWrongSize) {
+    Rig r(1);
+    r.pool.acquireScratch(10, 10);
+    r.idle(3);
+    r.gpu.defer = true;
+    EXPECT_EQ(r.pool.acquireScratch(20, 20), kNone);
+    r.pool.beginTick();
+    EXPECT_EQ(r.pool.acquireScratch(10, 10), kNone) << "size unknown while deferred";
+    r.idle(2);
+    r.gpu.defer = false;
+    const uint32_t s = r.pool.acquireScratch(20, 20);
+    ASSERT_NE(s, kNone);
+    EXPECT_EQ(r.gpu.size[s], (std::pair{20u, 20u}));
+}
+
+TEST(ComposeTargetPool, DeferredResizeKeepsTheOwnersSlot) {
+    Rig r;
+    const uint32_t a = r.pool.acquire(1, 100, 50);
+    r.gpu.defer = true;
+    r.pool.beginTick();
+    EXPECT_EQ(r.pool.acquire(1, 200, 50), a);
+    r.gpu.defer = false;
+    r.pool.beginTick();
+    EXPECT_EQ(r.pool.acquire(1, 200, 50), a);
+    EXPECT_EQ(r.gpu.size[a], (std::pair{200u, 50u}));
+}

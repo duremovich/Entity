@@ -48,6 +48,15 @@ public:
     SignalOutputSystem() = default;
 
     /**
+     * Did the playhead jump rather than play from `prev` to `cur`? Cues it
+     * jumped over must not fire. The editor also asks for a reset on a seek, but
+     * that can arrive a tick after the new position.
+     */
+    static bool isSeek(FrameNumber prev, FrameNumber cur, double deltaSeconds, double fps) {
+        return static_cast<double>(cur - prev) > deltaSeconds * fps + 2.0;
+    }
+
+    /**
      * Evaluate one show-thread tick.
      *
      * @param signalLayers   SceneSnapshot::signalLayers for this tick.

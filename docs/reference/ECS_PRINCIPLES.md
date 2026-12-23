@@ -165,14 +165,10 @@ show-thread fallback coverage table.
   Decode workers are threads with FFmpeg contexts; they can't live in
   components. The map is the bridge between ECS entities and the
   thread world. Acceptable.
-- **`CompositorSystem::m_pendingAllocations`** —
-  `unordered_map<entity, PendingAllocation>`. Show-thread-local cache
-  covering the editor-acknowledgment round-trip after
-  `createComposeTarget`. Direct consequence of ADR-0014's editor-only-
-  writes constraint — the show thread can't write
-  `Screen::renderTargetSlot` itself, so it caches its own allocation
-  until the editor acks. Acceptable. See the inline comment at
-  `CompositorSystem.hpp:67-68`.
+- **`CompositorSystem::m_targets`** — `ComposeTargetPool`, which records
+  the owner of each compose target. The show thread can't write
+  `Screen::renderTargetSlot` itself (ADR-0014: editor-only writes), and
+  the copy there can be stale. Acceptable.
 
 ---
 

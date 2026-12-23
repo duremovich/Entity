@@ -112,6 +112,8 @@ void ScreensWindow::render() {
                 entt::entity newEntity = registry.create();
                 registry.emplace<Screen>(newEntity, screen);
                 Screen& newScreen = registry.get<Screen>(newEntity);
+                newScreen.renderTargetSlot  = UINT32_MAX;  // the original's (#117)
+                newScreen.renderTargetValid = false;
                 newScreen.name = makeUniqueComponentName<Screen>(registry, screen.name + " Copy");
                 if (timeline) {
                     timeline->setSelectedScreen(newEntity);

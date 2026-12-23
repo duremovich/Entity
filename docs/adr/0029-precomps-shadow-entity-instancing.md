@@ -230,13 +230,14 @@ Show side, per render frame:
   `CompositorSystem.cpp:418`.
 
 **Compose-target budget:** the pool is `MAX_COMPOSE_TARGETS = 64`
-(`include/entity/render/IRenderer.hpp:70`) with no release API. Each
+(`include/entity/render/IRenderer.hpp`). Each
 materialized instance costs 1 slot (+2 if it has an effect chain). Realistic
 existing load (~6 screens + ~10 generatives + ~10 effect layers × 2) ≈ 36
 slots, leaving headroom for ≈ 8–12 simultaneously materialized instances.
 Mitigations: editor-side soft-cap warning when projected demand ≥ 48; resync
-**reuses** the instance's slot via resize instead of reallocating; a
-`releaseComposeTarget` API is a filed follow-up, out of v1 scope.
+**reuses** the instance's slot via resize instead of reallocating. Slots of
+layers that are gone are handed out again (`ComposeTargetPool`, #119), so only
+instances materialized at the same time count.
 
 ## Decision 6 — Sections apply at the instance level only
 

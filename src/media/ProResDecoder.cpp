@@ -281,10 +281,8 @@ Result ProResDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFram
         }
     }
 
-    // Inter-frame resync: an inter-frame seek (above, or a direct seek()
-    // call from DecodeSystem) lands on an unknown GOP keyframe. Decode the
-    // first frame and recover the true position from its PTS before
-    // catching up. No-op for intra-only — seek() set m_currentFrame exactly.
+    // After a seek (above, or a direct seek() from DecodeSystem): decode the
+    // first frame and take the true position from its PTS before catching up.
     if (m_resyncPending) {
         m_resyncPending = false;
         if (Result r = decodeNextPacket(/*actuallyDecode=*/true);
@@ -323,6 +321,25 @@ Result ProResDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFram
 #endif
 }
 
+#ifdef HAVE_FFMPEG
+namespace {
+
+// As the file states it, for example 30000/1001. Rounded to 30, a seek was a
+// frame off after about 17 s (#79).
+AVRational exactFrameRate(const AVStream* stream) {
+    AVRational rate = stream->r_frame_rate;
+    if (rate.num <= 0 || rate.den <= 0) rate = stream->avg_frame_rate;
+    if (rate.num <= 0 || rate.den <= 0) rate = {30, 1};
+    return rate;
+}
+
+int64_t streamStart(const AVStream* stream) {
+    return stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+}
+
+} // namespace
+#endif
+
 Result ProResDecoder::seek(FrameNumber frameNumber) {
     if (!m_isOpen) {
         std::cerr << "ProResDecoder: Attempted to seek in closed decoder" << std::endl;
@@ -342,12 +359,8 @@ Result ProResDecoder::seek(FrameNumber frameNumber) {
 #ifdef HAVE_FFMPEG
     AVStream* stream = m_formatContext->streams[m_videoStreamIndex];
 
-    // Calculate timestamp in stream timebase
-    // We seek to slightly before the target frame to ensure we can decode it
-    AVRational frameRateRational;
-    frameRateRational.num = 1;
-    frameRateRational.den = static_cast<int>(m_frameRate + 0.5);
-    int64_t timestamp = av_rescale_q(frameNumber, frameRateRational, stream->time_base);
+    int64_t timestamp = av_rescale_q(frameNumber, av_inv_q(exactFrameRate(stream)),
+                                     stream->time_base) + streamStart(stream);
 
     // Seek backwards to nearest keyframe
     int ret = av_seek_frame(m_formatContext, m_videoStreamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
@@ -369,21 +382,12 @@ Result ProResDecoder::seek(FrameNumber frameNumber) {
     // Flush decoder to clear internal state
     avcodec_flush_buffers(m_codecContext);
 
-    if (m_intraOnly) {
-        // Intra-only: av_seek_frame(BACKWARD) landed exactly on the target
-        // (every frame is a keyframe). decodeFrame() decodes one frame to
-        // reach it.
-        m_currentFrame  = frameNumber - 1;
-        m_resyncPending = false;
-    } else {
-        // Inter-frame: av_seek_frame(BACKWARD) landed on the GOP keyframe
-        // at or before the target. The true position is unknown until the
-        // first frame is decoded — decodeFrame() resyncs from its PTS, then
-        // decodes forward to the target. Without this, the decoder returned
-        // the keyframe's pixels mislabelled as the requested frame.
-        m_currentFrame  = -1;
-        m_resyncPending = true;
-    }
+    // This landed on a keyframe at or before the target; which one is only known
+    // once a frame is decoded. decodeFrame() reads its number from the PTS, then
+    // goes forward to the target. (Every frame of an intra-only file is a
+    // keyframe, but the container's timestamps are rounded, so check that too.)
+    m_currentFrame  = frameNumber;  // stands if the file has no timestamps
+    m_resyncPending = true;
 
     return Result::Success;
 #else
@@ -403,8 +407,8 @@ FrameNumber ProResDecoder::frameNumberFromPts(AVFrame* frame) const {
     if (pts == AV_NOPTS_VALUE) pts = frame->pts;
     if (pts == AV_NOPTS_VALUE) return m_currentFrame; // no timestamp — keep counter
     AVStream* stream = m_formatContext->streams[m_videoStreamIndex];
-    const AVRational fpsRational{1, static_cast<int>(m_frameRate + 0.5)};
-    int64_t n = av_rescale_q(pts, stream->time_base, fpsRational);
+    int64_t n = av_rescale_q(pts - streamStart(stream), stream->time_base,
+                             av_inv_q(exactFrameRate(stream)));
     if (n < 0) n = 0;
     return static_cast<FrameNumber>(n);
 #else

@@ -6,6 +6,7 @@ add_executable(EntityMediaTests
     unit/FrameCacheTests.cpp
     unit/FrameFenceRingTests.cpp
     unit/GpuRetireTests.cpp
+    unit/ComposeTargetPoolTests.cpp
     unit/FramePacerTests.cpp
     unit/AudioRepositionTests.cpp
     unit/EditorReadGateTests.cpp
@@ -131,6 +132,12 @@ endif()
 # locally vcpkg's global include path masks this, but CI uses FFMPEG_ROOT
 # (gyan.dev shared build) which lives outside any global search path.
 if(HAVE_FFMPEG)
+    target_sources(EntityMediaTests PRIVATE
+        unit/AudioSpanReaderTests.cpp
+        unit/VideoSeekTests.cpp)
+    target_link_libraries(EntityMediaTests PRIVATE ${FFMPEG_LIBRARIES})
+    target_include_directories(EntityMediaTests PRIVATE ${FFMPEG_INCLUDE_DIRS})
+
     add_executable(generate_hap_fixture tools/generate_hap_fixture.cpp)
     target_link_libraries(generate_hap_fixture PRIVATE EntityMediaCore ${FFMPEG_LIBRARIES})
     target_include_directories(generate_hap_fixture PRIVATE ${FFMPEG_INCLUDE_DIRS})
@@ -410,6 +417,18 @@ entity_add_integration_test(decode_stall_fallback decode_stall_fallback.json)
 entity_add_integration_test(transport_during_stall  transport_during_stall.json)
 entity_add_integration_test(section_go_during_stall section_go_during_stall.json)
 
+# #129: timeline signal cues fire through an editor stall.
+entity_add_integration_test(signal_during_stall signal_during_stall.json)
+
+# #119: render targets of deleted layers are used again.
+entity_add_integration_test(compose_slot_reuse compose_slot_reuse.json)
+
+# #78, #130: loops play through, paused steps are followed.
+entity_add_integration_test(audio_loop_no_reseek audio_loop_no_reseek.json)
+
+# #130: replacing the media replaces the audio.
+entity_add_integration_test(audio_follows_media_swap audio_follows_media_swap.json)
+
 # A show-thread hitch must not cut the audio. Requires tests/fixtures/audio/tone_1khz.mov.
 entity_add_integration_test(show_hitch_audio show_hitch_audio.json)
 
@@ -454,6 +473,7 @@ if(ENTITY_ENABLE_UI_TESTS)
     # the next script command (runtime/script queue split).
     entity_add_integration_test(ui_stopwatch_clear ui_stopwatch_clear.json)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
+    entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
     entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
     entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)
     set_tests_properties(integration_ui_unsaved_changes PROPERTIES

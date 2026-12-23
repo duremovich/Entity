@@ -1,0 +1,16 @@
+{
+    "version": 1,
+    "description": "Replacing a clip's media replaces its audio too: the audio worker used to keep the file it was created with (#130). Here that file has no audio at all.",
+    "commands": [
+        {"type": "AddScreen", "name": "SwapScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "SetClipDuration", "trackIndex": 0, "clipIndex": 0, "duration": 140},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SetClipMedia", "trackIndex": 0, "clipIndex": 0, "filepath": "tests/fixtures/audio/tone_1khz.mov"},
+        {"type": "WaitSeconds", "count": 0.7},
+        {"type": "Play"},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "AssertAudioCaptureRms", "minRms": 0.005},
+        {"type": "Exit"}
+    ]
+}

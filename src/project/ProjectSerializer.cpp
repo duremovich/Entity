@@ -1342,7 +1342,6 @@ static json buildProjectJson(const Timeline& timeline, const ProjectManager* pro
         oj["gamma"] = out.gamma;
         oj["ocioDisplay"] = out.ocioDisplay;
         oj["ocioView"] = out.ocioView;
-        oj["fullscreen"] = out.fullscreen;
         oj["windowX"] = out.windowX;
         oj["windowY"] = out.windowY;
         oj["windowWidth"] = out.windowWidth;
@@ -1724,9 +1723,8 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
         }
 
         // Load Screens. Same preserve-by-name strategy as Models — existing
-        // Screens that match a saved name keep their renderTargetSlot intact
-        // (compose-target slots currently can't be released, so destroying
-        // and recreating would leak).
+        // Screens that match a saved name keep their renderTargetSlot, so
+        // the output doesn't have to wait for a new one.
         //
         // Matching is one-to-one: each saved entry claims at most one
         // existing entity, and each entity is claimed at most once, so the
@@ -2830,7 +2828,6 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                 out.gamma = oj.value("gamma", 1.0f);
                 out.ocioDisplay = oj.value("ocioDisplay", std::string{});
                 out.ocioView = oj.value("ocioView", std::string{});
-                out.fullscreen = oj.value("fullscreen", false);
                 out.windowX = oj.value("windowX", 100);
                 out.windowY = oj.value("windowY", 100);
                 out.windowWidth = oj.value("windowWidth", 1280);

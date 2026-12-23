@@ -1,5 +1,6 @@
 #include "entity/remote/RemoteControlStore.hpp"
 #include "entity/core/Utf8Sanitize.hpp"
+#include <cmath>
 
 namespace entity::remote {
 
@@ -74,6 +75,9 @@ void RemoteControlStore::setEngaged(int slot, bool e) {
 
 bool RemoteControlStore::setParamById(std::string_view patchId,
                                       RemoteParam p, float value) {
+    // One NaN or Inf would make every RenderFrame fail its JSON round trip and
+    // stop video uploads until a good value arrived (#118).
+    if (!std::isfinite(value)) return false;
     std::lock_guard<std::mutex> lock(m_idMutex);
     const int slot = findSlotLocked(patchId);
     if (slot < 0) return false;

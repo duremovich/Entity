@@ -1,6 +1,7 @@
 #pragma once
 #include "entity/systems/System.hpp"
 #include "entity/audio/AudioDecodeWorker.hpp"
+#include "entity/timeline/PlaybackWrap.hpp"
 #include "entity/profile/Tracy.hpp"
 #include <entt/entt.hpp>
 #include <memory>
@@ -109,13 +110,12 @@ private:
     // AudioDecodeWorker* that outlives the lock scope.
     std::shared_ptr<AudioDecodeWorker> findWorker(entt::entity e) const;
 
-    // Shared discontinuity-seek core: compares expectedSample against the
-    // worker's lastExpectedSample with a gap-scaled allowance, issues the
-    // clamped seek, and restamps the state atomics. Called by the editor
-    // update() and tickFromSnapshot — touches only worker atomics, safe
-    // from either thread including wake overlap.
-    static void steerAudioWorker(AudioDecodeWorker& w, int64_t expectedSample,
-                                 int64_t nowNs, int rate, double tlFPS, bool playing);
+    // Tell the worker where the picture is (`at`: source-local, wrapped); it
+    // seeks if that isn't where ordinary playback would have got to. `running`:
+    // the clip is playing. Touches only worker atomics, so the editor's update()
+    // and the show thread's tickFromSnapshot can both call it, even overlapping.
+    static void steerAudioWorker(AudioDecodeWorker& w, const Clip& clip, const WrapResult& at,
+                                 int64_t nowNs, int rate, double tlFPS, bool running);
 
     Timeline*              m_timeline{nullptr};
     AudioEngine*           m_audioEngine{nullptr};
