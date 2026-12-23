@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "entity/components/AnimatedProperties.hpp"
+#include "entity/components/AudioSource.hpp"
 #include "entity/components/Clip.hpp"
 #include "entity/components/ContentRouting.hpp"
 #include "entity/components/ContentRoutingAsset.hpp"
@@ -2584,4 +2585,44 @@ TEST(ProjectSerializer, ProjectWithoutScaleLockKeyLoadsAsLocked) {
         ASSERT_NE(lock, nullptr) << "loader must materialize ScaleLock even when absent";
         EXPECT_TRUE(lock->uniform) << "absent scaleLock must mean LOCKED";
     }
+}
+
+// The unsaved-changes prompt compares fingerprints (#125).
+TEST(ProjectSerializer, FingerprintSeesEditsButNotPlayback) {
+    entt::registry registry;
+    entity::Timeline timeline(registry);
+    timeline.setDuration(entity::Timecode{10'000'000});
+    const entt::entity track = timeline.createTrack("V1");
+    const entt::entity layer = registry.create();
+    registry.emplace<entity::Clip>(layer).filepath = "content/a.mov";
+    auto& transform = registry.emplace<entity::Transform>(layer);
+    auto& media     = registry.emplace<entity::MediaLayer>(layer);
+    registry.get<entity::TimelineTrack>(track).addLayer(layer);
+    auto& animated = registry.emplace<entity::AnimatedProperties>(layer);
+    animated.addKeyframe(entity::AnimatableProperty::PositionX, 0, 0.0f);
+    animated.addKeyframe(entity::AnimatableProperty::Opacity, 0, 1.0f);
+
+    const auto fingerprint = [&] {
+        return entity::ProjectSerializer::contentFingerprint(timeline, nullptr);
+    };
+    const std::string saved = fingerprint();
+    ASSERT_FALSE(saved.empty());
+
+    timeline.seek(entity::Timecode{2'000'000});
+    transform.position.x = 5.0f;  // what AnimationSystem does during playback
+    media.opacity        = 0.3f;
+    registry.emplace<entity::AudioSource>(layer).hasAudioStream = true;
+    EXPECT_EQ(fingerprint(), saved);
+
+    transform.position.y = 5.0f;  // not animated: an edit
+    EXPECT_NE(fingerprint(), saved);
+    transform.position.y = 0.0f;
+    EXPECT_EQ(fingerprint(), saved);
+
+    auto& audio = registry.get<entity::AudioSource>(layer);
+    audio.gain = 0.5f;
+    const std::string quieter = fingerprint();
+    EXPECT_NE(quieter, saved);
+    audio.hasAudioStream = false;  // as after loading, before the file is opened
+    EXPECT_EQ(fingerprint(), quieter);
 }

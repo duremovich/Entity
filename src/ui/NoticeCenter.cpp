@@ -53,6 +53,13 @@ std::vector<NoticeCenter::Notice> NoticeCenter::snapshot() const {
     return m_notices;
 }
 
+bool NoticeCenter::hasModal() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return std::any_of(m_notices.begin(), m_notices.end(), [](const Notice& n) {
+        return n.presentation == Presentation::Modal;
+    });
+}
+
 std::size_t NoticeCenter::count() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_notices.size();

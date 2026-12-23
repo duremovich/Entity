@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <cstring>
+#include <vector>
 
 #ifdef HAVE_FFMPEG
 extern "C" {
@@ -190,6 +191,36 @@ Result transcodeToHap(const std::string& srcPath,
     }
     outStream->time_base = encCtx.ctx->time_base;
 
+    // Audio is copied as it is. The stream playback picks (the "best" one, as
+    // in AudioDecoder) has to survive; the others come along if MOV allows it.
+    const AVCodec* audioDecoder = nullptr;
+    const int mainAudio =
+        av_find_best_stream(in.ctx, AVMEDIA_TYPE_AUDIO, -1, -1, &audioDecoder, 0);
+    std::vector<int> audioOutIndex(in.ctx->nb_streams, -1);
+    for (unsigned i = 0; i < in.ctx->nb_streams; ++i) {
+        const AVStream* src = in.ctx->streams[i];
+        if (src->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+        if (av_codec_get_tag(out.ctx->oformat->codec_tag, src->codecpar->codec_id) == 0) {
+            std::cerr << "HapTranscoder: " << avcodec_get_name(src->codecpar->codec_id)
+                      << " audio can't be stored in a .mov (stream " << i << ")" << std::endl;
+            if (static_cast<int>(i) == mainAudio) return Result::UnsupportedFormat;
+            continue;
+        }
+        AVStream* dst = avformat_new_stream(out.ctx, nullptr);
+        if (!dst) return Result::OutOfMemory;
+        if (int ret = avcodec_parameters_copy(dst->codecpar, src->codecpar); ret < 0) {
+            logAvError("avcodec_parameters_copy (audio)", ret);
+            return Result::Failure;
+        }
+        dst->codecpar->codec_tag = 0;  // let the muxer pick its own
+        dst->time_base = src->time_base;
+        // Keeps playback on the same stream: the default one is preferred.
+        dst->disposition = static_cast<int>(i) == mainAudio
+            ? src->disposition | AV_DISPOSITION_DEFAULT
+            : src->disposition & ~AV_DISPOSITION_DEFAULT;
+        audioOutIndex[i] = dst->index;
+    }
+
     if (!(out.ctx->oformat->flags & AVFMT_NOFILE)) {
         if (int ret = avio_open(&out.ctx->pb, dstPath.c_str(), AVIO_FLAG_WRITE); ret < 0) {
             logAvError("avio_open (output)", ret);
@@ -263,6 +294,19 @@ Result transcodeToHap(const std::string& srcPath,
         int r = av_read_frame(in.ctx, inPkt.p);
         if (r == AVERROR_EOF) break;
         if (r < 0) { logAvError("av_read_frame", r); return Result::DecoderError; }
+        const int audioOut = static_cast<size_t>(inPkt.p->stream_index) < audioOutIndex.size()
+            ? audioOutIndex[inPkt.p->stream_index] : -1;
+        if (audioOut >= 0) {
+            av_packet_rescale_ts(inPkt.p, in.ctx->streams[inPkt.p->stream_index]->time_base,
+                                 out.ctx->streams[audioOut]->time_base);
+            inPkt.p->stream_index = audioOut;
+            inPkt.p->pos = -1;
+            if (int ret = av_interleaved_write_frame(out.ctx, inPkt.p); ret < 0) {
+                logAvError("av_interleaved_write_frame (audio)", ret);
+                return Result::Failure;
+            }
+            continue;
+        }
         if (inPkt.p->stream_index != videoStreamIndex) continue;
 
         if (int ret = avcodec_send_packet(inCtx.ctx, inPkt.p); ret < 0) {
@@ -297,7 +341,7 @@ Result transcodeToHap(const std::string& srcPath,
     while (!aborted) {
         int ret = avcodec_receive_frame(inCtx.ctx, srcFrame.f);
         if (ret == AVERROR_EOF || ret == AVERROR(EAGAIN)) break;
-        if (ret < 0) { logAvError("flush decode", ret); break; }
+        if (ret < 0) { logAvError("flush decode", ret); return Result::DecoderError; }
 
         sws_scale(sws.s, srcFrame.f->data, srcFrame.f->linesize, 0, height,
                   rgbaFrame.f->data, rgbaFrame.f->linesize);

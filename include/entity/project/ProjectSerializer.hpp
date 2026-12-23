@@ -218,6 +218,15 @@ public:
                      const ProjectManager* projectMgr = nullptr);
 
     /**
+     * The project as text, for telling whether it differs from what was last
+     * saved. Leaves out what changes without the user editing anything: the
+     * playhead, the window layout, probe results, and values that keyframes
+     * drive. Empty if the project can't be serialized.
+     */
+    static std::string contentFingerprint(const Timeline& timeline,
+                                          const ProjectManager* projectMgr);
+
+    /**
      * Load a project file into a timeline.
      * Clears existing timeline content before loading.
      * @param timeline           Timeline to load into

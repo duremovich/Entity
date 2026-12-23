@@ -149,8 +149,9 @@ TEST(TranscodeManagerRoundTrip, HapToHapAlpha) {
     ASSERT_TRUE(fs::exists(dst));
     EXPECT_GT(fs::file_size(dst), 256u);
 
-    // Cleanup test — Done workers are reaped by clearDone().
-    mgr.clearDone();
+    EXPECT_FALSE(fs::exists(dst + ".partial"));
+
+    mgr.remove(src);
     EXPECT_FALSE(mgr.has(src));
 }
 
@@ -168,74 +169,49 @@ TEST(TranscodeManagerRoundTrip, NonExistentSourceFailsCleanly) {
     EXPECT_NE(snap->result, Result::Success);
 }
 
-// ADR-0009: explicit dst + key parameters let Engine route Managed
-// transcodes to the canonical content path while keeping the manager
-// keyed by the canonical (UI-meaningful) identity. Verifies both
-// overrides land where expected.
-TEST(TranscodeManagerRoundTrip, ExplicitDstWritesToTargetPathAndKeyOverridesLookup) {
-    const fs::path repo = findRepoRoot();
-    const fs::path srcFile = repo / "test_media" / "hap_gradient" / "test.mov";
+// Engine keys Managed media by its library path, not the file it reads.
+TEST(TranscodeManagerRoundTrip, ExplicitKeyOverridesLookup) {
+    const fs::path srcFile = findRepoRoot() / "test_media" / "hap_gradient" / "test.mov";
     ASSERT_TRUE(fs::exists(srcFile));
-
     TempCacheDir tmp;
     TranscodeManager mgr;
     mgr.setCacheDir(tmp.path);
 
-    // Caller picks a canonical-path-style destination. Mimics the
-    // <projectRoot>/content/<sub>/<filename> case from Engine::scheduleTranscode.
-    const fs::path explicitDst = tmp.path / "managed_target.mov";
-    const std::string srcAbs   = srcFile.string();
-    const std::string canonical = "content/act1/managed_target.mov";
-
-    const std::string returnedDst = mgr.enqueue(srcAbs, "hap_alpha", 0.0,
-                                                 /*explicitDstPath=*/explicitDst.string(),
-                                                 /*explicitKey=*/canonical);
-    EXPECT_EQ(returnedDst, explicitDst.string());
-
-    // Worker must be discoverable under the canonical key, not under srcAbs.
-    EXPECT_TRUE(mgr.has(canonical));
-    EXPECT_FALSE(mgr.has(srcAbs));
-
-    EXPECT_EQ(waitForTerminal(mgr, canonical), TranscodeState::Done);
-    auto snap = mgr.statusOf(canonical);
-    ASSERT_TRUE(snap.has_value());
-    EXPECT_EQ(snap->result, Result::Success);
-    EXPECT_EQ(snap->outputPath, explicitDst.string());
-    ASSERT_TRUE(fs::exists(explicitDst));
-    EXPECT_GT(fs::file_size(explicitDst), 256u);
+    const std::string key = "content/act1/test.mov";
+    const std::string dst = mgr.enqueue(srcFile.string(), "hap_alpha", 0.0, key);
+    EXPECT_TRUE(mgr.has(key));
+    EXPECT_FALSE(mgr.has(srcFile.string()));
+    EXPECT_EQ(waitForTerminal(mgr, key), TranscodeState::Done);
+    EXPECT_EQ(mgr.statusOf(key)->outputPath, dst);
 }
 
-TEST(TranscodeManagerRoundTrip, ExplicitDstParentDirCreatedOnDemand) {
-    const fs::path repo = findRepoRoot();
-    const fs::path srcFile = repo / "test_media" / "hap_gradient" / "test.mov";
+TEST(TranscodeManagerRoundTrip, CancelLeavesNothingBehind) {
+    const fs::path srcFile = findRepoRoot() / "test_media" / "hap_gradient" / "test.mov";
     ASSERT_TRUE(fs::exists(srcFile));
-
     TempCacheDir tmp;
     TranscodeManager mgr;
     mgr.setCacheDir(tmp.path);
 
-    // Pick a destination whose parent directory doesn't exist yet — the
-    // manager should mkdir it before the worker starts writing. Matches
-    // the first-import case where content/<newSubfolder>/ has only
-    // existed since applyImportMode created it earlier this frame.
-    const fs::path nestedDir = tmp.path / "deep" / "nested" / "subfolder";
-    const fs::path explicitDst = nestedDir / "out.mov";
-
-    const std::string returnedDst = mgr.enqueue(srcFile.string(), "hap_alpha", 0.0,
-                                                 explicitDst.string());
-    EXPECT_EQ(returnedDst, explicitDst.string());
-    EXPECT_TRUE(fs::exists(nestedDir))
-        << "explicit-dst parent dir must be created";
-
-    EXPECT_EQ(waitForTerminal(mgr, srcFile.string()), TranscodeState::Done);
-    EXPECT_TRUE(fs::exists(explicitDst));
+    (void)mgr.enqueue(srcFile.string());
+    mgr.cancel(srcFile.string());
+    // A one-frame source can finish before the cancel is seen; then the output
+    // has to be the whole file. Either way no partial file stays.
+    const TranscodeState end = waitForTerminal(mgr, srcFile.string());
+    for (const auto& f : fs::directory_iterator(tmp.path)) {
+        EXPECT_EQ(end, TranscodeState::Done) << f.path();
+        EXPECT_NE(f.path().extension(), ".partial");
+    }
 }
 
-// Regression: failing workers must survive clearDone() so the MediaBin
-// can keep showing the "Failed" state + Retry menu item. Previously
-// clearFinished() reaped them immediately, causing a one-frame-flash
-// bug where the UI fell back to the grey "Source" label.
-TEST(TranscodeManagerRoundTrip, ClearDoneKeepsFailedWorkers) {
+TEST(TranscodeManagerHelpers, OnlyNonHapVideoIsTranscodable) {
+    EXPECT_TRUE(isTranscodable(MediaType::VideoProRes4444));
+    EXPECT_FALSE(isTranscodable(MediaType::PNGSequence));
+    EXPECT_FALSE(isTranscodable(MediaType::DPXSequence));
+    EXPECT_FALSE(isTranscodable(MediaType::Unknown));
+}
+
+// The MediaBin shows a failed job with a Retry item until it is removed.
+TEST(TranscodeManagerRoundTrip, FailedWorkerStaysUntilRemoved) {
     TempCacheDir tmp;
     TranscodeManager mgr;
     mgr.setCacheDir(tmp.path);
@@ -244,8 +220,6 @@ TEST(TranscodeManagerRoundTrip, ClearDoneKeepsFailedWorkers) {
     (void)mgr.enqueue(src);
     EXPECT_EQ(waitForTerminal(mgr, src, 5000), TranscodeState::Failed);
 
-    // clearDone() must NOT remove Failed workers.
-    mgr.clearDone();
     auto snap = mgr.statusOf(src);
     ASSERT_TRUE(snap.has_value());
     EXPECT_EQ(snap->state, TranscodeState::Failed);

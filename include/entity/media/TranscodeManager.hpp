@@ -67,27 +67,14 @@ public:
      *
      * @param srcFps > 0 for image-sequence sources (e.g. "x/frame_%03d.png");
      *               0 for regular containers.
-     * @param explicitDstPath Override the destination. Empty string means
-     *                        "use the cache-dir-derived hashed path" (the
-     *                        legacy behavior). Non-empty is used verbatim
-     *                        — callers (Engine for Managed entries under
-     *                        ADR-0009) point this at
-     *                        `<projectRoot>/content/<sub>/<filename>`
-     *                        so the transcode lands at the canonical
-     *                        path that travels with the project.
-     * @param explicitKey     Override the worker map key (which the UI
-     *                        and pollTranscodes look up by). Empty
-     *                        means "use absSrcPath" (legacy). For
-     *                        Managed transcodes the source-read path
-     *                        is the archived original, but UI status
-     *                        is keyed by the canonical content path
-     *                        — set explicitKey to the canonical path
-     *                        in that case.
+     * @param explicitKey     Override the worker map key, which the UI and
+     *                        Engine::pollTranscodes look up by. Empty means
+     *                        absSrcPath. Managed media passes its library
+     *                        path (project-relative).
      */
     std::string enqueue(const std::string& absSrcPath,
                         const std::string& variant = "hap_alpha",
                         double srcFps = 0.0,
-                        const std::string& explicitDstPath = {},
                         const std::string& explicitKey = {});
 
     /// Returns true if a worker exists for this source (any state).
@@ -98,25 +85,14 @@ public:
 
     /**
      * Request cancel on the worker if it exists. Worker exits at its next
-     * frame boundary; the (partial) output file is left on disk so the
-     * caller can delete it if desired.
+     * frame boundary, deletes the partial file and ends up Failed.
      */
     void cancel(const std::string& absSrcPath);
 
     /**
-     * Remove workers whose state is Done. Failed workers are LEFT IN PLACE
-     * so the MediaBin can keep showing the failure + offer a Retry menu
-     * item; without this, a fast-failing transcode (e.g. 4-alignment
-     * rejection by the HAP encoder) vanished from the UI within one
-     * frame. Use remove(src) or joinAll() to drop a Failed worker.
-     */
-    void clearDone();
-
-    /**
      * Drop a specific worker by source path. Requests cancel, joins the
-     * thread, erases the map entry. Safe in any state. Used by the
-     * MediaBin "Retry transcode" flow to wipe the Failed worker before
-     * enqueuing a fresh one.
+     * thread, erases the map entry. Safe in any state. Failed workers stay
+     * until this is called, so the MediaBin can show the failure and Retry.
      */
     void remove(const std::string& absSrcPath);
 
@@ -147,6 +123,12 @@ private:
  * enqueuing a no-op transcode.
  */
 bool isHapMediaType(MediaType mediaType);
+
+/**
+ * True for media the HAP transcoder is meant for: video that isn't HAP yet.
+ * Image sequences stay as they are.
+ */
+bool isTranscodable(MediaType mediaType);
 
 /**
  * 8-char lowercase hex FNV-1a over an absolute path. Deterministic across

@@ -288,6 +288,11 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("AssertNotice", AssertNoticeCommand::fromJson);
     registerFactory("AssertMediaLibraryCount", AssertMediaLibraryCountCommand::fromJson);
     registerFactory("AssertProjectPath", AssertProjectPathCommand::fromJson);
+    registerFactory("AssertUnsavedChanges", AssertUnsavedChangesCommand::fromJson);
+    registerFactory("TranscodeMedia", MediaActionCommand::fromJson);
+    registerFactory("CancelTranscodeMedia", MediaActionCommand::fromJson);
+    registerFactory("RestoreOriginalMedia", MediaActionCommand::fromJson);
+    registerFactory("FindMissingMedia", MediaActionCommand::fromJson);
     registerFactory("WriteDeviceLostAutosave", WriteDeviceLostAutosaveCommand::fromJson);
 
     // Script control commands

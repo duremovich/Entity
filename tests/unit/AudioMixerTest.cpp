@@ -1,6 +1,9 @@
 #include "entity/audio/AudioMixer.hpp"
 #include "entity/audio/AudioRingBuffer.hpp"
 #include <gtest/gtest.h>
+#include <atomic>
+#include <memory>
+#include <thread>
 #include <vector>
 #include <cmath>
 
@@ -136,4 +139,27 @@ TEST(AudioMixer, UnregisterStopsContribution) {
     mixer.mix(out.data(), 64);
 
     EXPECT_FLOAT_EQ(sumAbs(out), 0.0f);
+}
+
+// Clip teardown frees the source right after unregistering it.
+TEST(AudioMixerTest, UnregisterWaitsForARunningMix) {
+    AudioMixer mixer;
+    std::atomic<bool> stop{false};
+    std::thread device([&] {
+        std::vector<float> out(256 * 2);
+        while (!stop.load()) mixer.mix(out.data(), 256);
+    });
+    for (int i = 0; i < 2000; ++i) {
+        auto ring = std::make_unique<AudioRingBuffer>(1024, 2);
+        auto src  = std::make_unique<MixSource>();
+        src->ring = ring.get();
+        src->active.store(true);
+        ASSERT_TRUE(mixer.registerSource(src.get()));
+        mixer.unregisterSource(src.get());
+        src->ring = nullptr;  // a mix() still running would crash here
+        ring.reset();
+        src.reset();
+    }
+    stop.store(true);
+    device.join();
 }

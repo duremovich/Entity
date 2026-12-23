@@ -85,6 +85,12 @@ public:
     // considers an audio worker primed.
     static constexpr size_t kAudioPrerollFrames = 2048;
 
+    /**
+     * Stop the clip's audio worker and wait for it, so its file is closed.
+     * The next update() opens a new one. Editor thread.
+     */
+    void destroyClipWorker(entt::entity e);
+
 private:
     void createWorker(entt::entity e, entt::registry& registry);
     void destroyWorker(entt::entity e);

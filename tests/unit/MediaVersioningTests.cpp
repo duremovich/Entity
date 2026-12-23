@@ -168,19 +168,19 @@ TEST(MediaVersioning, EmptyTagSortsBeforeAny) {
 // ---------------------------------------------------------------------------
 
 TEST(MediaVersioning, GroupKeyForUnversioned) {
-    EXPECT_EQ(groupKeyOf("intro.mov"), "intro");
+    EXPECT_EQ(groupKeyOf("intro.mov"), "intro.mov");
 }
 
 TEST(MediaVersioning, GroupKeyForVersioned) {
-    EXPECT_EQ(groupKeyOf("intro_v03.mov"), "intro");
+    EXPECT_EQ(groupKeyOf("intro_v03.mov"), "intro.mov");
 }
 
 TEST(MediaVersioning, GroupKeyKeepsSubdirPrefix) {
-    EXPECT_EQ(groupKeyOf("act1/intro_v03.mov"), "act1/intro");
+    EXPECT_EQ(groupKeyOf("act1/intro_v03.mov"), "act1/intro.mov");
 }
 
 TEST(MediaVersioning, GroupKeyKeepsBackslashSubdirPrefix) {
-    EXPECT_EQ(groupKeyOf("act1\\intro_v03.mov"), "act1\\intro");
+    EXPECT_EQ(groupKeyOf("act1\\intro_v03.mov"), "act1\\intro.mov");
 }
 
 TEST(MediaVersioning, GroupKeyDifferentSubdirsDoNotCollide) {
@@ -193,13 +193,13 @@ TEST(MediaVersioning, GroupKeyRoleSuffixedFileDoesNotJoinPrefixGroup) {
     // `intro.mov` group (base "intro", bogus tag "isual") and, ranking
     // above the empty tag, hijacked the row as its "latest" version.
     EXPECT_NE(groupKeyOf("intro_visual.mov"), groupKeyOf("intro.mov"));
-    EXPECT_EQ(groupKeyOf("intro_visual.mov"), "intro_visual");
+    EXPECT_EQ(groupKeyOf("intro_visual.mov"), "intro_visual.mov");
 }
 
-TEST(MediaVersioning, GroupKeyExtensionIgnored) {
-    // Same logical media in two containers — same group.
-    EXPECT_EQ(groupKeyOf("intro_v01.mov"),
-              groupKeyOf("intro_v01.mp4"));
+TEST(MediaVersioning, GroupKeyKeepsExtensionsApart) {
+    EXPECT_NE(groupKeyOf("logo.png"), groupKeyOf("logo.mov"));
+    EXPECT_NE(groupKeyOf("intro_v01.mov"), groupKeyOf("intro_v02.mp4"));
+    EXPECT_EQ(groupKeyOf("intro_v01.MOV"), groupKeyOf("intro_v02.mov"));
 }
 
 // ---------------------------------------------------------------------------

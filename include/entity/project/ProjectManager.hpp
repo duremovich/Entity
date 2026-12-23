@@ -388,21 +388,24 @@ public:
 
     /**
      * Outcome of one `findMissingManagedMedia` pass. The caller (Engine)
-     * uses this to surface a summary log line and to decide whether to
-     * reload the project so freshly-restored files get attached to clips.
+     * uses this to surface a summary log line and to open the restored files
+     * on the clips that use them.
      */
     struct FindMediaResult {
         int missingBefore{0};   // Count of Managed entries with missing files at start.
         int matched{0};         // Filenames found in the search dir.
         int copied{0};          // Successfully copied into the canonical path.
         int stillMissing{0};    // missingBefore - copied (no match or copy failed).
+        std::vector<std::string> restored;  // Library paths of the copied files.
     };
 
     /**
      * Roll a Managed entry back to its pre-transcode state. Only valid
      * when the entry has an `archivedOriginal` file on disk:
-     *   1. Delete the HAP file at the canonical content path.
-     *   2. Rename `<root>/<archivedOriginal>` -> the canonical content path.
+     *   1. Move the HAP file at the canonical content path aside.
+     *   2. Rename `<root>/<archivedOriginal>` -> the canonical content path,
+     *      then delete the HAP file. A file there that isn't HAP was put
+     *      there later; it is kept in `.archive/` as `<name> (n)`.
      *   3. Clear `archivedOriginal`, `originalCodec`, `transcodedPath`,
      *      and `variant` on the entry.
      *
@@ -415,10 +418,34 @@ public:
      *   - archive file or canonical path can't be found / written
      *
      * Caller (Engine) is responsible for removing any in-flight
-     * TranscodeManager worker for this canonical path and for
-     * reloading the project so the decoder picks up the new codec.
+     * TranscodeManager worker for this canonical path and for closing the
+     * file's decoders before and reopening them after.
      */
     bool restoreOriginal(const std::string& canonicalPath);
+
+    /**
+     * The other direction: move a Managed entry's file into `.archive/` and
+     * the finished transcode into its place, and record the archive on the
+     * entry. Returns false with both files where they were if either can't be
+     * moved, which usually means that something still has one open.
+     */
+    bool installTranscode(const std::string& canonicalPath,
+                          const std::filesystem::path& transcoded);
+
+    /**
+     * The file at `canonicalPath` is being replaced by something new, so the
+     * archived original no longer belongs to it. Renames the archive to
+     * `<name> (n)` and clears the entry's archive fields. False if the archive
+     * could not be renamed.
+     */
+    bool shelveArchive(const std::string& canonicalPath);
+
+    /**
+     * Make the archive fields of Managed entries match the disk. A transcode
+     * or a restore moves files right away, but the project may have been
+     * closed without saving afterwards.
+     */
+    void reconcileArchives();
 
     /**
      * Recursively walks `searchDir`, builds an index of media filenames

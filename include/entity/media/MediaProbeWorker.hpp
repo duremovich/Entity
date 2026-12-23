@@ -38,7 +38,6 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace entity {
@@ -113,30 +112,42 @@ public:
     std::size_t totalEnqueuedSinceReset() const noexcept;
 
     /**
-     * Drop the per-load counters so a fresh project's progress UI
-     * starts at 0/0. Does NOT clear the result cache — past probes stay
-     * valid (cached entries returning instantly is the whole point).
+     * Forget everything: results, queue and counters. Call when another
+     * project is opened, since the same relative path is another file there.
+     * A probe that is already running finishes, but its result is dropped.
      */
-    void resetCounters();
+    void clear();
+
+    /**
+     * Forget one path because the file behind it was replaced. The next
+     * enqueue() probes it again.
+     */
+    void forget(const std::string& storedPath);
 
 private:
     struct QueueEntry {
         std::string storedPath;
         std::string absolutePath;
+        std::uint64_t ticket{0};
     };
+
+    // Records the path as seen and returns its ticket; 0 if it already was.
+    // Caller holds m_queueMutex.
+    std::uint64_t claim(const std::string& storedPath);
 
     void      runLoop();
     ProbeInfo doProbe(const std::string& absolutePath) const;
 
     std::function<std::string(const std::string&)> m_resolveAbsolutePath;
 
-    // Queue + dedupe set. m_known holds every storedPath we've ever
-    // accepted in this worker's lifetime (queued / in-flight / done) so
-    // enqueue() is O(1) and idempotent without scanning the deque or
-    // taking the results lock.
+    // Queue + dedupe map. m_known holds every storedPath accepted since the
+    // last clear() (queued / in-flight / done), so enqueue() is O(1) and
+    // idempotent. The value is the ticket of its latest probe; a result with
+    // another ticket is for a file that has been replaced or closed since.
     mutable std::mutex              m_queueMutex;
     std::deque<QueueEntry>          m_queue;
-    std::unordered_set<std::string> m_known;
+    std::unordered_map<std::string, std::uint64_t> m_known;
+    std::uint64_t                   m_lastTicket{0};
     std::condition_variable         m_cv;
 
     // Result map. shared_mutex so per-row tryGet on the render thread

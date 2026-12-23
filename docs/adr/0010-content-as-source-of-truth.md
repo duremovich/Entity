@@ -160,6 +160,17 @@ expects ("why did the timeline roll forward to a file from someone
 else's NAS?"). Group keys are scoped per pathKind. Linked + Managed
 files with the same logical name remain distinct entries.
 
+## Amendment (2026-12): the extension is part of the group (#127)
+
+The group key was the directory and the version-stripped stem, so `logo.png`
+and `logo.mov` were versions of each other and a clip using the still could
+start playing the video. The key now ends in the lower-cased extension.
+
+The cost: `intro_v01.mov` and `intro_v02.mp4` are no longer one group, so a
+version delivered in another container needs to be put on the clip by hand.
+Playing the wrong file is worse than not rolling forward. A transcode keeps the
+name and extension of the file it replaces, so it stays in its group.
+
 ## References
 
 - ADR-0009 — Structured projects (the `content/` layout this builds on).

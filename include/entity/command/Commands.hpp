@@ -540,6 +540,45 @@ private:
     std::string m_endsWith;
 };
 
+/**
+ * Whether File > Open / Close / Exit would ask about unsaved changes now.
+ * JSON: { "type": "AssertUnsavedChanges", "expected": true }
+ */
+class AssertUnsavedChangesCommand : public Command {
+public:
+    explicit AssertUnsavedChangesCommand(bool expected) : m_expected(expected) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertUnsavedChanges"; }
+    nlohmann::json toJson() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    bool m_expected;
+};
+
+/**
+ * Script counterparts of the media bin and File menu media actions.
+ * JSON: { "type": "TranscodeMedia", "path": "content/a.mov" }
+ *         Waits until the job is finished and in place; fails if it failed.
+ *       { "type": "CancelTranscodeMedia", "path": "content/a.mov" }
+ *         Starts a transcode, cancels it at once and waits for it to stop.
+ *       { "type": "RestoreOriginalMedia", "path": "content/a.mov" }
+ *       { "type": "FindMissingMedia", "path": "<folder to search>" }
+ */
+class MediaActionCommand : public Command {
+public:
+    MediaActionCommand(std::string action, std::string path)
+        : m_action(std::move(action)), m_path(std::move(path)) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return m_action.c_str(); }
+    nlohmann::json toJson() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    std::string m_action;
+    std::string m_path;
+};
+
 // ============================================================================
 // Timeline Structure Commands
 // ============================================================================

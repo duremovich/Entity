@@ -689,21 +689,20 @@ void MediaBinWindow::render() {
                 }
                 const bool canQueue =
                     !status.isSourceAlreadyHap &&
+                    !(probe && (probe->sourceCodecName == "png" ||
+                                probe->sourceCodecName == "dpx")) &&
                     !status.hasTranscode &&
                     !(status.hasActiveWorker &&
                       (status.transState == TranscodeState::Running ||
                        status.transState == TranscodeState::Queued));
                 if (canQueue) {
                     if (ImGui::MenuItem("Transcode to HAP")) {
-                        if (tmgr) tmgr->enqueue(filepath, "hap_alpha", 0.0);
+                        m_engine->scheduleTranscode(filepath);
                     }
                 }
                 if (status.hasActiveWorker && status.transState == TranscodeState::Failed) {
                     if (ImGui::MenuItem("Retry transcode")) {
-                        if (tmgr) {
-                            tmgr->remove(filepath);  // wipe the failed worker first
-                            tmgr->enqueue(filepath, "hap_alpha", 0.0);
-                        }
+                        m_engine->scheduleTranscode(filepath);
                     }
                 }
 

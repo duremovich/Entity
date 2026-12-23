@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Media files that change under an open project (#125, #126).
+
+Transcode, Restore Original and Find Missing Media replace a file while a clip
+uses it. Each run opens the same project with an unsaved edit in it, swaps the
+file, and checks that the clip plays the new file, that the edit is still there
+and that the right files are on disk afterwards.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WORK = ROOT / "build" / "test-tmp" / "managed_media_swap"
+SHOW = WORK / "show"
+PROJECT = SHOW / "show.entity"
+SOURCE = ROOT / "tests" / "fixtures" / "audio" / "tone_1khz.mov"
+MEDIA = SHOW / "content" / "tone.mov"
+ARCHIVE = SHOW / "content" / ".archive" / "tone.mov"
+CACHE = SHOW / ".cache" / "hap"
+
+
+def write_project() -> None:
+    template = ROOT / "scripts" / "integration" / "undo_managed_media_fixture.entity"
+    project = json.loads(template.read_text(encoding="utf-8"))
+    project.pop("editorLayout", None)
+    project["mediaLibrary"] = [
+        {"originalPath": "content/tone.mov", "pathKind": "managed",
+         "transcodedPath": "", "variant": ""},
+        {"originalPath": "content/still.png", "pathKind": "managed",
+         "transcodedPath": "", "variant": ""},
+    ]
+    clip = project["tracks"][0]["layers"][0]
+    clip.update(filepath="content/tone.mov", mediaType="prores4444", width=320, height=240,
+                totalMediaFrames=150, mediaOutFrame=149, duration=150,
+                audio={"gain": 0.5, "mute": False, "solo": False})
+    SHOW.joinpath("content").mkdir(parents=True)
+    shutil.copy(SOURCE, MEDIA)
+    shutil.copy(ROOT / "test_media" / "blend_bg" / "frame_000.png", SHOW / "content" / "still.png")
+    PROJECT.write_text(json.dumps(project, indent=1), encoding="utf-8")
+
+
+def run(editor: Path, name: str, commands: list) -> None:
+    script = WORK / f"{name}.json"
+    script.write_text(json.dumps({"version": 1, "description": name, "commands": [
+        {"type": "LoadProject", "filepath": PROJECT.as_posix()},
+        {"type": "WaitSeconds", "count": 0.5},
+        *commands, {"type": "Exit"}]}), encoding="utf-8")
+    env = dict(os.environ, ENTITY_FORCE_WARP="1", APPDATA=str(WORK / "appdata"))
+    proc = subprocess.run([str(editor), "--headless", "--script", str(script)], cwd=ROOT, env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=60)
+    if proc.returncode != 0:
+        print("\n".join((proc.stdout + proc.stderr).splitlines()[-80:]))
+        sys.exit(f"FAIL: {name}: the editor returned {proc.returncode}")
+    print(f"ok: {name}")
+
+
+def check(condition: bool, what: str) -> None:
+    if not condition:
+        sys.exit(f"FAIL: {what}")
+    print(f"ok: {what}")
+
+
+def is_original(path: Path) -> bool:
+    return path.exists() and path.read_bytes() == SOURCE.read_bytes()
+
+
+def saved_clip() -> dict:
+    return json.loads(PROJECT.read_text(encoding="utf-8"))["tracks"][0]["layers"][0]
+
+
+def saved_opacity() -> float:
+    return saved_clip()["layer"]["opacity"]
+
+
+EDIT = {"type": "SetClipOpacity", "trackIndex": 0, "clipIndex": 0, "opacity": 0.5}
+UNSAVED = {"type": "AssertUnsavedChanges", "expected": True}
+SAVED = {"type": "AssertUnsavedChanges", "expected": False}
+# The picture and the sound both come from the file that is there now.
+PLAYS = [
+    {"type": "SeekToFrame", "frame": 40},
+    {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 40,
+     "tolerance": 1, "timeoutSeconds": 15},
+    {"type": "ClearAudioCapture"},
+    {"type": "Play"},
+    {"type": "WaitSeconds", "count": 1.0},
+    {"type": "Pause"},
+    {"type": "AssertAudioCaptureGoertzel", "targetHz": 1000.0, "referenceHz": 500.0,
+     "minRatio": 3.0},
+]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("editor", type=Path)
+    editor = parser.parse_args().editor.resolve()
+    if not SOURCE.exists():
+        sys.exit(f"FAIL: {SOURCE} is missing; run scripts/perf/setup-audio-fixtures.ps1")
+    shutil.rmtree(WORK, ignore_errors=True)
+    write_project()
+    before = PROJECT.read_bytes()
+
+    run(editor, "cancelled transcode", [
+        *PLAYS, SAVED, {"type": "CancelTranscodeMedia", "path": "content/tone.mov"}, *PLAYS, SAVED])
+    check(is_original(MEDIA), "a cancelled transcode leaves the original in place")
+    check(not ARCHIVE.exists() and not any(CACHE.glob("*")), "and no files behind")
+
+    run(editor, "transcode", [
+        *PLAYS, EDIT, UNSAVED, {"type": "TranscodeMedia", "path": "content/tone.mov"},
+        *PLAYS, UNSAVED, {"type": "Undo"}])
+    check(b"Hap" in MEDIA.read_bytes(), "the transcode is in place")
+    check(is_original(ARCHIVE), "the original is in the archive")
+    check(not any(CACHE.glob("*")), "nothing is left in the cache")
+    check(PROJECT.read_bytes() == before, "the project file was not touched")
+
+    # The run above ended without saving, so the file doesn't mention the archive.
+    run(editor, "restore original", [
+        *PLAYS, SAVED, EDIT, {"type": "RestoreOriginalMedia", "path": "content/tone.mov"},
+        *PLAYS, UNSAVED, {"type": "SaveProject"}, SAVED])
+    check(is_original(MEDIA) and not ARCHIVE.exists(), "the original is back")
+    check(saved_opacity() == 0.5, "the unsaved edit survived the restore")
+
+    elsewhere = WORK / "elsewhere"
+    elsewhere.mkdir()
+    MEDIA.rename(elsewhere / "tone.mov")
+    run(editor, "find missing media", [
+        SAVED, {**EDIT, "opacity": 0.25},
+        {"type": "FindMissingMedia", "path": elsewhere.as_posix()},
+        *PLAYS, UNSAVED, {"type": "SaveProject"}])
+    check(is_original(MEDIA), "the missing file was copied in")
+    check(saved_opacity() == 0.25, "the unsaved edit survived the search")
+    check(saved_clip()["audio"]["gain"] == 0.5, "the clip's audio gain is still saved")
+
+    # Always Transcode on load: the video is done, the still is left alone.
+    project = json.loads(PROJECT.read_text(encoding="utf-8"))
+    project["nonHapImportPolicy"] = 1
+    PROJECT.write_text(json.dumps(project), encoding="utf-8")
+    run(editor, "always transcode", [{"type": "WaitSeconds", "count": 5.0}, *PLAYS])
+    check(b"Hap" in MEDIA.read_bytes() and is_original(ARCHIVE), "the video was transcoded")
+    still = (ROOT / "test_media" / "blend_bg" / "frame_000.png").read_bytes()
+    check((SHOW / "content" / "still.png").read_bytes() == still, "the still is untouched")
+    check(not (ARCHIVE.parent / "still.png").exists(), "and was not archived")
+
+
+if __name__ == "__main__":
+    main()

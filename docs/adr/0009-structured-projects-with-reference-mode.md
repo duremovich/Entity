@@ -200,6 +200,23 @@ their content automatically — file-browser drag-drop just works.
   paths. But the longer this waits, the more code accretes free-path
   assumptions. Doing it first is cheaper than retrofitting.
 
+## Amendment (2026-12): the transcode takes the place last (#126)
+
+The worker used to write over the canonical file after copying the original to
+`.archive/`, and the archive was recorded before the transcode had succeeded. A
+cancel or failure left a truncated file where the show expects its media.
+
+Now the worker reads the original where it is and writes to `.cache/hap/`,
+under a `.partial` name until the file is complete. The editor thread then
+closes the file on the clips that use it, moves the original to `.archive/` and
+the transcode to the canonical path, and reopens the clips. If a move fails,
+both files stay or go back where they were. The original is never copied.
+
+The files change at once but the project file only on the next save, so loading
+a project makes the archive fields match what is on disk
+(`ProjectManager::reconcileArchives`). For that to work, `.archive/<name>` always
+holds the latest original; an older one is renamed to `<name> (n)` first.
+
 ## References
 
 - ADR-0003 (Director/Renderer in-process split) — the project file

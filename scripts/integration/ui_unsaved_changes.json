@@ -1,0 +1,36 @@
+{
+    "version": 1,
+    "description": "File > Close Project asks when there are unsaved changes (#125): Cancel keeps the project open. An error notice that comes up meanwhile is shown first, then the question again. File > Exit asks too: Save writes the project and exits, so the last command never runs. ui_unsaved_changes_saved checks the file.",
+    "commands": [
+        {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 0, "duration": 60},
+        {"type": "SaveProject", "filepath": "test_output/ui_unsaved/show.entity"},
+        {"type": "AssertUnsavedChanges", "expected": false},
+        {"type": "WaitSeconds", "count": 1.0},
+
+        {"type": "CreateSolidLayer", "trackIndex": 1, "startFrame": 0, "duration": 60},
+        {"type": "AssertUnsavedChanges", "expected": true},
+        {"type": "UiMenuClick", "ref": "//DockSpace Window/File/Close Project"},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "CaptureScreenshot", "filepath": "test_output/ui_unsaved/prompt.png", "region": "fullWindow"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "UiClick", "ref": "//Unsaved changes/Cancel"},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "AssertProjectPath", "endsWith": "ui_unsaved/show.entity"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 1},
+
+        {"type": "UiMenuClick", "ref": "//DockSpace Window/File/Close Project"},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "SaveProject", "filepath": "test_output/ui_unsaved/bad|name/show.entity", "expectFailure": true},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "UiClick", "ref": "//###entity_notice_modal/OK"},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "UiClick", "ref": "//Unsaved changes/Cancel"},
+        {"type": "WaitFrames", "count": 5},
+
+        {"type": "UiMenuClick", "ref": "//DockSpace Window/File/Exit"},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "UiClick", "ref": "//Unsaved changes/Save"},
+        {"type": "WaitSeconds", "count": 5.0},
+        {"type": "AssertProjectPath", "endsWith": "the editor should have exited by now"}
+    ]
+}

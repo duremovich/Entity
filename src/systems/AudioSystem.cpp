@@ -122,6 +122,15 @@ void AudioSystem::destroyWorker(entt::entity e) {
     }
 }
 
+void AudioSystem::destroyClipWorker(entt::entity e) {
+    destroyWorker(e);
+    std::erase_if(m_retiredWorkers, [e](auto& retired) {
+        if (retired.first != e) return false;
+        if (retired.second && retired.second->thread.joinable()) retired.second->thread.join();
+        return true;
+    });
+}
+
 void AudioSystem::retireWorker(entt::entity e) {
     std::shared_ptr<AudioDecodeWorker> worker;
     {

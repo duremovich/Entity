@@ -42,6 +42,7 @@ add_executable(EntityMediaTests
     unit/ProjectFileIntegrityTests.cpp
     unit/RecentProjectsTests.cpp
     unit/Utf8PathAndCrashGuardTests.cpp
+    unit/MediaProbeWorkerTests.cpp
     unit/MediaVersioningTests.cpp
     unit/ContentScannerTests.cpp
     unit/OcioOdtTests.cpp
@@ -447,6 +448,12 @@ if(ENTITY_ENABLE_UI_TESTS)
     # the next script command (runtime/script queue split).
     entity_add_integration_test(ui_stopwatch_clear ui_stopwatch_clear.json)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
+    entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
+    entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)
+    set_tests_properties(integration_ui_unsaved_changes PROPERTIES
+        FIXTURES_SETUP ui_unsaved_data)
+    set_tests_properties(integration_ui_unsaved_changes_saved PROPERTIES
+        FIXTURES_REQUIRED ui_unsaved_data)
 endif()
 
 # #90 — cross-tick stale-cached-snapshot guard. A show tick built from a
@@ -782,6 +789,19 @@ if(Python3_FOUND)
         TIMEOUT 60
         ENVIRONMENT "ENTITY_FORCE_WARP=1"
     )
+
+    # Transcode, Restore Original and Find Missing Media under a playing clip.
+    add_test(
+        NAME integration_managed_media_swap
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/scripts/integration/managed_media_swap_test.py
+                $<TARGET_FILE:EntityMediaEditor>
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(integration_managed_media_swap PROPERTIES
+        LABELS "integration"
+        TIMEOUT 240
+    )
 endif()
 
 # ============================================================================
@@ -808,6 +828,10 @@ endif()
 # golden-hash tests is harmless).
 # ============================================================================
 get_directory_property(_entity_all_tests TESTS)
+set(_entity_test_profiles ${CMAKE_BINARY_DIR}/test-profiles)
+add_test(NAME clean_test_profiles
+         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_entity_test_profiles})
+set_tests_properties(clean_test_profiles PROPERTIES FIXTURES_SETUP clean_profiles)
 foreach(_entity_test IN LISTS _entity_all_tests)
     if(_entity_test MATCHES "^integration_")
         set_tests_properties(${_entity_test} PROPERTIES RESOURCE_LOCK "d3d12_warp")
@@ -821,5 +845,11 @@ foreach(_entity_test IN LISTS _entity_all_tests)
         # genuine wedge detectable well inside each test's TIMEOUT.
         set_property(TEST ${_entity_test} APPEND PROPERTY
                      ENVIRONMENT "ENTITY_FORCE_WARP=1;ENTITY_FENCE_TIMEOUT_MS=10000")
+        # Settings and window layout: a clean profile for each test, so that
+        # neither the developer's own nor another test's has any effect.
+        set_property(TEST ${_entity_test} APPEND PROPERTY
+                     ENVIRONMENT "APPDATA=${_entity_test_profiles}/${_entity_test}")
+        set_property(TEST ${_entity_test} APPEND PROPERTY
+                     FIXTURES_REQUIRED clean_profiles)
     endif()
 endforeach()

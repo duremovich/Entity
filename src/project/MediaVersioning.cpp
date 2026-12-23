@@ -123,11 +123,14 @@ int compareVersionTags(std::string_view a, std::string_view b) {
 std::string groupKeyOf(std::string_view storedPath) {
     PathParts parts = splitPath(storedPath);
     ParsedVersion v = parseVersion(parts.stem);
-    // groupKey = parent + base (no extension, no version tag).
+    // groupKey = parent + base + lower-case extension (no version tag).
     std::string out;
-    out.reserve(parts.parent.size() + v.base.size());
+    out.reserve(parts.parent.size() + v.base.size() + parts.ext.size());
     out.append(parts.parent);
     out.append(v.base);
+    for (const char c : parts.ext) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
     return out;
 }
 

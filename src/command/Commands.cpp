@@ -880,6 +880,66 @@ CommandPtr AssertProjectPathCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertProjectPathCommand>(j.value("endsWith", std::string{}));
 }
 
+bool AssertUnsavedChangesCommand::execute(Engine& engine) {
+    const bool actual = engine.hasUnsavedChanges();
+    const bool ok = actual == m_expected;
+    (ok ? std::cout : std::cerr) << "[AssertUnsavedChanges] " << (ok ? "OK" : "FAIL")
+                                 << ": expected " << m_expected << ", got " << actual << std::endl;
+    return ok;
+}
+
+nlohmann::json AssertUnsavedChangesCommand::toJson() const {
+    return {{"type", "AssertUnsavedChanges"}, {"expected", m_expected}};
+}
+
+CommandPtr AssertUnsavedChangesCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<AssertUnsavedChangesCommand>(j.value("expected", true));
+}
+
+bool MediaActionCommand::execute(Engine& engine) {
+    if (m_action == "RestoreOriginalMedia") return engine.restoreOriginalMedia(m_path);
+    if (m_action == "FindMissingMedia") {
+        return engine.findMissingMedia(entity::utf8ToPath(m_path)) > 0;
+    }
+
+    auto* jobs = engine.getTranscodeManager();
+    auto* dispatcher = engine.getCommandDispatcher();
+    if (!jobs || !dispatcher || !engine.scheduleTranscode(m_path)) {
+        std::cerr << "[" << m_action << "] FAIL: nothing to transcode at " << m_path << std::endl;
+        return false;
+    }
+    if (m_action == "CancelTranscodeMedia") {
+        jobs->cancel(m_path);
+        dispatcher->setWaitPredicate(
+            "transcode of " + m_path + " cancelled",
+            [path = m_path](Engine& e, std::string& observed) {
+                const auto st = e.getTranscodeManager()->statusOf(path);
+                observed = st ? std::to_string(static_cast<int>(st->state)) : "no job";
+                return st && st->state == TranscodeState::Failed;
+            },
+            10.0);
+        return true;
+    }
+    // The job is removed once the result is in use; a failed one stays.
+    dispatcher->setWaitPredicate(
+        "transcode of " + m_path + " in place",
+        [path = m_path](Engine& e, std::string& observed) {
+            const auto st = e.getTranscodeManager()->statusOf(path);
+            observed = st ? std::to_string(static_cast<int>(st->state)) : "no job";
+            return !st;
+        },
+        30.0);
+    return true;
+}
+
+nlohmann::json MediaActionCommand::toJson() const {
+    return {{"type", m_action}, {"path", m_path}};
+}
+
+CommandPtr MediaActionCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<MediaActionCommand>(j.value("type", ""), j.value("path", ""));
+}
+
 // ============================================================================
 // Script Control Commands
 // ============================================================================
@@ -7959,7 +8019,10 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     // fields so subsequent ops see a coherent state — the user is the
     // one who has to fix the missing file.
     const std::string openPath = engine.resolveMediaPath(m_prevFilepath);
-    auto newDecoder = createDecoder(m_prevMediaType);
+    // Look at the file: it may have been transcoded or restored since.
+    const MediaType onDisk = detectMediaType(openPath);
+    const MediaType prevMediaType = onDisk != MediaType::Unknown ? onDisk : m_prevMediaType;
+    auto newDecoder = createDecoder(prevMediaType);
     bool reopenOk = false;
     if (newDecoder && newDecoder->open(openPath) == Result::Success) {
         reopenOk = true;
@@ -7970,7 +8033,7 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     engine.destroyClipWorker(clipEnt);
     clip->loaded   = false;
     clip->filepath = m_prevFilepath;
-    clip->mediaType = m_prevMediaType;
+    clip->mediaType = prevMediaType;
     clip->width  = m_prevWidth;
     clip->height = m_prevHeight;
     clip->framerate        = m_prevFramerate;

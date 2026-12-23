@@ -645,6 +645,909 @@ static std::vector<entt::entity> matchEntitiesByName(entt::registry& registry,
     return result;
 }
 
+// The whole project as JSON. Throws on data that can't be represented.
+static json buildProjectJson(const Timeline& timeline, const ProjectManager* projectMgr) {
+    json project;
+
+    // v29 — effect kind catalog for stableId writing + param-name
+    // resolution. Null when saving without a ProjectManager (tests);
+    // the serializer degrades to hash-keyed, nameless entries.
+    const effects::EffectKindRegistry* kindReg =
+        projectMgr ? projectMgr->getEffectKindRegistry() : nullptr;
+
+    // Project metadata
+    project["version"] = ProjectSerializer::PROJECT_VERSION;
+    project["format"] = "entity_project";
+
+    // Timeline settings
+    project["timeline"]["duration"] = timeline.getDuration();
+    project["timeline"]["framerate"] = timeline.getFrameRate();
+    project["timeline"]["currentTime"] = timeline.getCurrentTime();
+    // v28: global "hide shy tracks" editor view-state (Phase 9). Additive —
+    // legacy files lack the key and load as false.
+    project["timeline"]["hideShyTracks"] = timeline.getHideShyTracks();
+
+    // Tracks
+    json tracksJson = json::array();
+    const auto& registry = timeline.getRegistry();
+
+    for (entt::entity trackEntity : timeline.getTracks()) {
+        const auto* track = registry.try_get<TimelineTrack>(trackEntity);
+        if (!track) continue;
+
+        json trackJson;
+        trackJson["index"] = track->trackIndex;
+
+        // v28: per-track name and shy fields (TrackUiState).
+        // Missing on load = empty name ("Track N" fallback) + shy=false.
+        if (const auto* ui = registry.try_get<TrackUiState>(trackEntity)) {
+            trackJson["name"] = ui->name;
+            trackJson["shy"]  = ui->shy;
+        }
+
+        // Layers in this track (v15: unified "layers[]" replacing "clips[]").
+        // Each entry has a "kind" discriminator: "clip" or "object_animation".
+        json layersJson = json::array();
+        for (entt::entity layerEntity : track->layers) {
+            const auto* oal = registry.try_get<ObjectAnimationLayer>(layerEntity);
+            const auto* clip = registry.try_get<Clip>(layerEntity);
+
+            if (clip && !oal) {
+                // --- kind: "clip" ---
+                json clipJson;
+                clipJson["kind"] = "clip";
+
+                clipJson["filepath"] = clip->filepath;
+                clipJson["mediaType"] = mediaTypeToJson(clip->mediaType);
+                clipJson["startFrame"] = clip->startFrame;
+                clipJson["duration"] = clip->duration;
+                clipJson["mediaStartFrame"] = clip->mediaStartFrame;
+                clipJson["mediaOutFrame"] = clip->mediaOutFrame;
+                clipJson["totalMediaFrames"] = clip->totalMediaFrames;
+                clipJson["playbackMode"] = static_cast<int>(clip->playbackMode);
+                clipJson["sectionBehavior"] =
+                    (clip->sectionBehavior == SectionBehavior::Locked) ? "Locked" : "Normal";
+                clipJson["framerate"] = clip->framerate;
+                clipJson["width"] = clip->width;
+                clipJson["height"] = clip->height;
+                clipJson["hasAlpha"] = clip->hasAlpha;
+                clipJson["frameBlending"] = clip->frameBlending;
+
+                // Plane A content routing (ADR-0022). v20+ stores the
+                // routing as a *named reference* into the top-level
+                // `contentRoutingAssets` library; the asset itself
+                // carries kind/targets. The legacy v19 `contentRouting`
+                // inline JSON is still emitted for one project-format
+                // version so older readers degrade gracefully (snapshot
+                // bake on this build reads ContentRoutingRef, but a
+                // hypothetical reverse-compat v19 reader would pick up
+                // the inline data). The legacy `targetScreenName` key
+                // is no longer written.
+                if (const auto* ref = registry.try_get<ContentRoutingRef>(layerEntity)) {
+                    if (ref->asset != entt::null &&
+                        registry.valid(ref->asset)) {
+                        if (const auto* a =
+                                registry.try_get<ContentRoutingAsset>(ref->asset)) {
+                            clipJson["contentRoutingAssetName"] = a->name;
+                        }
+                    }
+                }
+                // Emit the v19 inline `contentRouting` JSON for one
+                // more project-format version. Prefer the ref→asset
+                // path; fall back to a still-registered inline
+                // ContentRouting (test fixtures, hand-built entities
+                // that haven't migrated yet) so legacy data survives
+                // the save-then-reload round-trip until L2 finalizes
+                // the cutover.
+                auto writeInlineRouting =
+                    [&](RouteMode mode, const std::vector<RouteTarget>& targets) {
+                    json crJson;
+                    crJson["mode"] = (mode == RouteMode::Tiled) ? "Tiled" : "Direct";
+                    json targetsArr = json::array();
+                    for (const auto& t : targets) {
+                        json tJson;
+                        std::string screenName;
+                        if (t.screen != entt::null &&
+                            registry.valid(t.screen) &&
+                            registry.all_of<Screen>(t.screen)) {
+                            screenName = registry.get<Screen>(t.screen).name;
+                        }
+                        tJson["screenName"] = screenName;
+                        tJson["uvRect"] = { t.uvRect[0], t.uvRect[1], t.uvRect[2], t.uvRect[3] };
+                        targetsArr.push_back(tJson);
+                    }
+                    crJson["targets"] = std::move(targetsArr);
+                    clipJson["contentRouting"] = std::move(crJson);
+                };
+
+                if (const auto* asset = routing::tryGetAsset(registry, layerEntity)) {
+                    writeInlineRouting(asset->kind, asset->targets);
+                } else if (const auto* cr =
+                            registry.try_get<ContentRouting>(layerEntity)) {
+                    writeInlineRouting(cr->mode, cr->targets);
+                }
+
+                // Transform component (if exists)
+                const auto* transform = registry.try_get<Transform>(layerEntity);
+                if (transform) {
+                    clipJson["transform"]["position"] = {
+                        transform->position.x,
+                        transform->position.y,
+                        transform->position.z
+                    };
+                    clipJson["transform"]["rotation"] = {
+                        transform->rotation.x,
+                        transform->rotation.y,
+                        transform->rotation.z
+                    };
+                    clipJson["transform"]["scale"] = {
+                        transform->scale.x,
+                        transform->scale.y,
+                        transform->scale.z
+                    };
+                    // Uniform-scale lock. Only written when unlocked — absent
+                    // means locked, which is the default and what every project
+                    // saved before this component existed implies.
+                    if (const auto* lock = registry.try_get<ScaleLock>(layerEntity)) {
+                        if (!lock->uniform) clipJson["transform"]["scaleLock"] = false;
+                    }
+                }
+
+                // MediaLayer component (if exists)
+                const auto* mediaLayer = registry.try_get<MediaLayer>(layerEntity);
+                if (mediaLayer) {
+                    clipJson["layer"]["zOrder"] = mediaLayer->zOrder;
+                    clipJson["layer"]["opacity"] = mediaLayer->opacity;
+                    clipJson["layer"]["blendMode"] = blendModeToJson(mediaLayer->blendMode);
+                    clipJson["layer"]["visible"] = mediaLayer->visible;
+                }
+
+                // AnimatedProperties (if any keyframes exist)
+                const auto* ap = registry.try_get<AnimatedProperties>(layerEntity);
+                clipJson["animatedProperties"] = serializeAnimatedProperties(ap);
+
+                // Effect chain (issue #54, v16+; v29 adds animated
+                // tracks + topology). Empty array when the layer has
+                // no EffectChain component — forward/backward compat
+                // free.
+                serializeEffectChainInto(clipJson, registry, layerEntity, kindReg);
+
+                // v23 — AudioSource. Written whether or not the file's sound has
+                // been found yet: that takes until the clip first gets near the
+                // playhead, and a save before then must keep the user's gain.
+                const auto* audioSrc = registry.try_get<AudioSource>(layerEntity);
+                if (audioSrc) {
+                    json audioJson;
+                    audioJson["gain"] = audioSrc->gain;
+                    audioJson["mute"] = audioSrc->mute;
+                    audioJson["solo"] = audioSrc->solo;
+                    clipJson["audio"] = std::move(audioJson);
+                }
+
+                // v27 — RemotePatch (optional; only when layer is patched).
+                if (const auto* rp = registry.try_get<RemotePatch>(layerEntity)) {
+                    json rpJson;
+                    rpJson["id"]    = rp->patchId;
+                    rpJson["armed"] = rp->armedByDefault;
+                    clipJson["remotePatch"] = std::move(rpJson);
+                }
+
+                // v25 — twirl-down collapsed group paths.
+                emitCollapsedGroupsJson(registry, layerEntity, clipJson);
+
+                layersJson.push_back(clipJson);
+
+            } else if (oal) {
+                // --- kind: "object_animation" ---
+                json oaJson;
+                oaJson["kind"] = "object_animation";
+
+                // Layer placement fields. ObjectAnimationLayer doesn't own
+                // startFrame/duration — those live on the Layer component.
+                const auto* lay = registry.try_get<Layer>(layerEntity);
+                oaJson["startFrame"] = lay ? lay->startFrame : 0;
+                oaJson["duration"]   = lay ? lay->duration   : 0;
+                oaJson["name"]       = lay ? lay->name       : "";
+                if (lay) {
+                    oaJson["color"] = { lay->color[0], lay->color[1],
+                                        lay->color[2], lay->color[3] };
+                }
+
+                oaJson["sectionBehavior"] =
+                    (oal->sectionBehavior == SectionBehavior::Locked) ? "Locked" : "Normal";
+
+                // ADR-0020 / v17: what happens to the target Screen/Prop
+                // when the playhead leaves the layer window. Default Hold
+                // (last evaluated values keep applying); operator can
+                // opt-in to Reset (snap back to Stage-configured base).
+                oaJson["endBehavior"] =
+                    (oal->endBehavior == ObjectAnimationLayer::EndBehavior::Reset)
+                        ? "Reset" : "Hold";
+
+                // target: persist by Screen name (or Prop name if the
+                // target entity has a Prop component). entt::entity
+                // values are not stable across sessions.
+                std::string targetName;
+                if (oal->target != entt::null && registry.valid(oal->target)) {
+                    if (registry.all_of<Screen>(oal->target)) {
+                        targetName = registry.get<Screen>(oal->target).name;
+                    } else if (registry.all_of<Prop>(oal->target)) {
+                        targetName = registry.get<Prop>(oal->target).name;
+                    }
+                }
+                oaJson["targetName"] = targetName;
+
+                // AnimatedProperties keyframe tracks
+                const auto* ap = registry.try_get<AnimatedProperties>(layerEntity);
+                oaJson["animatedProperties"] = serializeAnimatedProperties(ap);
+
+                // v25 — twirl-down collapsed group paths.
+                emitCollapsedGroupsJson(registry, layerEntity, oaJson);
+
+                layersJson.push_back(oaJson);
+
+            } else if (const auto* genLayer = registry.try_get<GenerativeLayer>(layerEntity)) {
+                // --- kind: "generative" (v21+) ---
+                json genJson;
+                genJson["kind"] = "generative";
+
+                const auto* lay = registry.try_get<Layer>(layerEntity);
+                genJson["startFrame"] = lay ? lay->startFrame : 0;
+                genJson["duration"]   = lay ? lay->duration   : 0;
+                genJson["name"]       = lay ? lay->name       : "";
+                if (lay) {
+                    genJson["color"] = { lay->color[0], lay->color[1],
+                                         lay->color[2], lay->color[3] };
+                }
+
+                // targetScreen by name (entity IDs are not stable across sessions)
+                std::string tgtName;
+                if (genLayer->targetScreen != entt::null
+                    && registry.valid(genLayer->targetScreen)
+                    && registry.all_of<Screen>(genLayer->targetScreen)) {
+                    tgtName = registry.get<Screen>(genLayer->targetScreen).name;
+                }
+                genJson["targetScreenName"] = tgtName;
+                genJson["renderWidth"]  = genLayer->renderWidth;
+                genJson["renderHeight"] = genLayer->renderHeight;
+
+                // ContentRoutingRef (v20+)
+                if (const auto* ref = registry.try_get<ContentRoutingRef>(layerEntity)) {
+                    if (ref->asset != entt::null && registry.valid(ref->asset)) {
+                        if (const auto* a = registry.try_get<ContentRoutingAsset>(ref->asset))
+                            genJson["contentRoutingAssetName"] = a->name;
+                    }
+                }
+
+                // Transform
+                if (const auto* t = registry.try_get<Transform>(layerEntity)) {
+                    genJson["transform"]["position"] = { t->position.x, t->position.y, t->position.z };
+                    genJson["transform"]["rotation"] = { t->rotation.x, t->rotation.y, t->rotation.z };
+                    genJson["transform"]["scale"]    = { t->scale.x,    t->scale.y,    t->scale.z    };
+                    if (const auto* lock = registry.try_get<ScaleLock>(layerEntity)) {
+                        if (!lock->uniform) genJson["transform"]["scaleLock"] = false;
+                    }
+                }
+
+                // MediaLayer
+                if (const auto* ml = registry.try_get<MediaLayer>(layerEntity)) {
+                    genJson["layer"]["zOrder"]    = ml->zOrder;
+                    genJson["layer"]["opacity"]   = ml->opacity;
+                    genJson["layer"]["blendMode"] = blendModeToJson(ml->blendMode);
+                    genJson["layer"]["visible"]   = ml->visible;
+                }
+
+                // sub-kind discriminator + kind-specific persistent state
+                if (registry.all_of<TextLayerState>(layerEntity)) {
+                    genJson["sub_kind"] = "text";
+                    const auto& tls = registry.get<TextLayerState>(layerEntity);
+                    json tsJson;
+                    tsJson["text"]       = tls.text;
+                    tsJson["fontFamily"] = tls.fontFamily;
+                    tsJson["fontSize"]   = tls.fontSize;
+                    tsJson["color"]      = { tls.color.r, tls.color.g,
+                                             tls.color.b, tls.color.a };
+                    tsJson["alignment"]  = static_cast<int>(tls.alignment);
+                    tsJson["bold"]       = tls.bold;
+                    tsJson["italic"]     = tls.italic;
+                    genJson["text_state"] = tsJson;
+                } else if (registry.all_of<SolidLayerState>(layerEntity)) {
+                    // v29 — Solid sub-kind: flat fill color.
+                    genJson["sub_kind"] = "solid";
+                    const auto& sls = registry.get<SolidLayerState>(layerEntity);
+                    genJson["solid_state"] = {
+                        {"color", { sls.color[0], sls.color[1],
+                                    sls.color[2], sls.color[3] }}
+                    };
+                } else {
+                    genJson["sub_kind"] = "muncher";
+                    // MunchersGameState resets each session — no persistent fields.
+                }
+
+                // AnimatedProperties keyframe tracks (additive, optional —
+                // empty array when the generative layer has no keyframes).
+                {
+                    const auto* ap =
+                        registry.try_get<AnimatedProperties>(layerEntity);
+                    genJson["animatedProperties"] = serializeAnimatedProperties(ap);
+                }
+
+                // v29 — effect chain. Generative layers can carry
+                // EffectChain (ADR-0019) but pre-v29 only clip layers
+                // persisted it; chains on generatives were silently
+                // dropped on save.
+                serializeEffectChainInto(genJson, registry, layerEntity, kindReg);
+
+                // v27 — RemotePatch (optional; only when layer is patched).
+                if (const auto* rp = registry.try_get<RemotePatch>(layerEntity)) {
+                    json rpJson;
+                    rpJson["id"]    = rp->patchId;
+                    rpJson["armed"] = rp->armedByDefault;
+                    genJson["remotePatch"] = std::move(rpJson);
+                }
+
+                // v25 — twirl-down collapsed group paths.
+                emitCollapsedGroupsJson(registry, layerEntity, genJson);
+
+                layersJson.push_back(genJson);
+            } else if (const auto* sigLayer = registry.try_get<SignalLayer>(layerEntity)) {
+                // --- kind: "signal" (v26+) ---
+                json sigJson;
+                sigJson["kind"] = "signal";
+
+                const auto* lay = registry.try_get<Layer>(layerEntity);
+                sigJson["startFrame"] = lay ? lay->startFrame : 0;
+                sigJson["duration"]   = lay ? lay->duration   : 0;
+                sigJson["name"]       = lay ? lay->name       : "";
+                if (lay) {
+                    sigJson["color"] = { lay->color[0], lay->color[1],
+                                         lay->color[2], lay->color[3] };
+                }
+
+                sigJson["mode"]        = static_cast<int>(sigLayer->mode);
+                sigJson["transport"]   = static_cast<int>(sigLayer->transport);
+                sigJson["valueSource"] = static_cast<int>(sigLayer->valueSource);
+                sigJson["address"]     = sigLayer->address;
+                sigJson["srcMin"]      = sigLayer->srcMin;
+                sigJson["srcMax"]      = sigLayer->srcMax;
+                sigJson["outMin"]      = sigLayer->outMin;
+                sigJson["outMax"]      = sigLayer->outMax;
+                sigJson["outType"]     = static_cast<int>(sigLayer->outType);
+
+                json argsArr = json::array();
+                for (const auto& a : sigLayer->args) {
+                    json aj;
+                    aj["type"]         = static_cast<int>(a.type);
+                    aj["i"]            = a.i;
+                    aj["f"]            = a.f;
+                    aj["s"]            = a.s;
+                    aj["isValueBound"] = a.isValueBound;
+                    argsArr.push_back(aj);
+                }
+                sigJson["args"] = argsArr;
+
+                // AnimatedProperties (Keyframe value source).
+                {
+                    const auto* ap = registry.try_get<AnimatedProperties>(layerEntity);
+                    sigJson["animatedProperties"] = serializeAnimatedProperties(ap);
+                }
+
+                layersJson.push_back(sigJson);
+            }
+            // Entities with neither Clip, ObjectAnimationLayer, GenerativeLayer, nor SignalLayer
+            // are unrecognized and skipped — forward-compat guard.
+        }
+
+        trackJson["layers"] = layersJson;
+        tracksJson.push_back(trackJson);
+    }
+
+    project["tracks"] = tracksJson;
+
+    // Project-wide media library + import prefs (v4+). Optional —
+    // callers that only care about timeline content can pass nullptr.
+    if (projectMgr) {
+        json libJson = json::array();
+        for (const auto& entry : projectMgr->loadedMediaFiles()) {
+            json ej;
+            ej["originalPath"] = entry.originalPath;
+            ej["transcodedPath"] = entry.transcodedPath;
+            ej["variant"] = entry.variant;
+            // Phase C.12 #9 — emit only when set so older loaders that
+            // don't know the key keep working unchanged.
+            if (!entry.inputColorSpaceOverride.empty()) {
+                ej["inputColorSpaceOverride"] = entry.inputColorSpaceOverride;
+            }
+            // ADR-0009 / v7. pathKind is always emitted; archive
+            // fields are optional and only present when populated.
+            ej["pathKind"] = pathKindToJson(entry.pathKind);
+            if (!entry.archivedOriginal.empty()) {
+                ej["archivedOriginal"] = entry.archivedOriginal;
+            }
+            if (!entry.originalCodec.empty()) {
+                ej["originalCodec"] = entry.originalCodec;
+            }
+            // v12 — probe cache. Emit only when we've actually probed
+            // the file (size > 0); pre-v12 / never-probed entries
+            // serialize without the keys and re-probe on next open.
+            if (entry.lastProbeSizeBytes > 0) {
+                ej["lastProbeSizeBytes"] = entry.lastProbeSizeBytes;
+                ej["lastProbeMtimeUnix"] = entry.lastProbeMtimeUnix;
+                if (entry.cachedProbe.valid) {
+                    json pj;
+                    pj["valid"]            = entry.cachedProbe.valid;
+                    pj["isHap"]            = entry.cachedProbe.isHap;
+                    pj["width"]            = entry.cachedProbe.width;
+                    pj["height"]           = entry.cachedProbe.height;
+                    pj["framerate"]        = entry.cachedProbe.framerate;
+                    pj["totalFrames"]      = entry.cachedProbe.totalFrames;
+                    pj["hasAlpha"]         = entry.cachedProbe.hasAlpha;
+                    pj["sourceCodecName"]  = entry.cachedProbe.sourceCodecName;
+                    pj["displayCodecName"] = entry.cachedProbe.displayCodecName;
+                    pj["tier"]             = static_cast<int>(entry.cachedProbe.tier);
+                    ej["probe"] = pj;
+                }
+            }
+            libJson.push_back(ej);
+        }
+        project["mediaLibrary"] = libJson;
+        project["nonHapImportPolicy"] = static_cast<int>(projectMgr->nonHapImportPolicy());
+
+        // v22 — per-project DMX channel mapping table (#13 / #59).
+        // Round-tripped as a raw JSON string; the typed struct
+        // lives in the dmx-artnet plugin (Apache-2.0) so the GPL
+        // serializer keeps the boundary clean. Empty -> plugin
+        // uses its baked default mapping table.
+        project["dmxMappingsJson"] = projectMgr->getDmxMappingsJson();
+
+        // Freeform (no schema bump) — per-project OSC mapping tables.
+        // Same boundary rationale as dmxMappingsJson: raw JSON string,
+        // typed structs live in the Apache-2.0 plugin boundary.
+        // Empty string -> plugin falls back to hardcoded defaults.
+        // Missing on older project files -> stays empty on load.
+        project["oscInboundMappingsJson"]  = projectMgr->getOscInboundMappingsJson();
+        project["oscOutboundMappingsJson"] = projectMgr->getOscOutboundMappingsJson();
+
+        // v23 — project-level audio master state.
+        project["audioMasterGain"] = projectMgr->getAudioMasterGain();
+        project["audioMasterMute"] = projectMgr->getAudioMasterMute();
+
+        // v28 (additive) — editor layout embed (item 3). Opaque JSON blob
+        // built by Engine from WindowManager (imguiIni + hiddenWindows +
+        // layoutLocked + focusedTabs). Parse + embed as a structured
+        // sub-object so the file is human-inspectable; omit the key
+        // entirely when empty (headless saves / no layout captured) so
+        // legacy readers and headless round-trips are unaffected.
+        {
+            const std::string layoutBlob = projectMgr->getEditorLayoutJson();
+            if (!layoutBlob.empty()) {
+                try {
+                    project["editorLayout"] = json::parse(layoutBlob);
+                } catch (const json::parse_error& e) {
+                    std::cerr << "[ProjectSerializer] editorLayout blob is not "
+                                 "valid JSON; skipping embed: " << e.what() << std::endl;
+                }
+            }
+        }
+
+        // v18 — object library (parallel of mediaLibrary for 3D models).
+        // Same pathKind + size-validity convention; no transcode /
+        // archive fields because models don't have those flows.
+        json objLibJson = json::array();
+        for (const auto& entry : projectMgr->loadedObjectFiles()) {
+            json ej;
+            ej["originalPath"] = entry.originalPath;
+            ej["pathKind"]     = pathKindToJson(entry.pathKind);
+            if (entry.lastProbeSizeBytes > 0) {
+                ej["lastProbeSizeBytes"] = entry.lastProbeSizeBytes;
+                ej["lastProbeMtimeUnix"] = entry.lastProbeMtimeUnix;
+            }
+            objLibJson.push_back(ej);
+        }
+        project["objectLibrary"] = objLibJson;
+    }
+
+    // Serialize mapping surfaces
+    json surfacesJson = json::array();
+    auto surfaceView = registry.view<OutputSurface>();
+    for (auto [entity, surface] : surfaceView.each()) {
+        json surfaceJson;
+        surfaceJson["name"] = surface.name;
+        surfaceJson["surfaceIndex"] = surface.surfaceIndex;
+        surfaceJson["visible"] = surface.visible;
+        surfaceJson["brightness"] = surface.brightness;
+        surfaceJson["gamma"] = surface.gamma;
+        surfaceJson["gridSubdivisions"] = surface.gridSubdivisions;
+        surfaceJson["outputIndex"] = surface.outputIndex;
+
+        // Save corners
+        json cornersJson = json::array();
+        for (int i = 0; i < 4; ++i) {
+            cornersJson.push_back({surface.corners[i].x, surface.corners[i].y});
+        }
+        surfaceJson["corners"] = cornersJson;
+
+        // Save source UVs
+        json uvsJson = json::array();
+        for (int i = 0; i < 4; ++i) {
+            uvsJson.push_back({surface.sourceUVs[i].x, surface.sourceUVs[i].y});
+        }
+        surfaceJson["sourceUVs"] = uvsJson;
+
+        // Save soft edges
+        surfaceJson["softEdge"]["left"] = surface.softEdge.left;
+        surfaceJson["softEdge"]["right"] = surface.softEdge.right;
+        surfaceJson["softEdge"]["top"] = surface.softEdge.top;
+        surfaceJson["softEdge"]["bottom"] = surface.softEdge.bottom;
+
+        surfacesJson.push_back(surfaceJson);
+    }
+    project["mappingSurfaces"] = surfacesJson;
+
+    // Serialize Models. Mesh data is not persisted; on load, file-backed
+    // models reload from their OBJ, and models with an empty filepath are
+    // treated as the built-in default 16:9 plane (createDefaultScreenMesh).
+    // GPU slot fields (vertexBufferSlot/indexBufferSlot) are runtime-only.
+    json modelsJson = json::array();
+    auto modelView = registry.view<Model>();
+    for (auto [entity, model] : modelView.each()) {
+        json mj;
+        mj["name"] = model.name;
+        mj["filepath"] = model.filepath;
+        modelsJson.push_back(mj);
+    }
+    project["models"] = modelsJson;
+
+    // Serialize Screens. modelEntity is resolved by Model name on load
+    // since entt::entity values aren't stable across sessions.
+    // renderTargetSlot/renderTargetValid are runtime-only.
+    json screensJson = json::array();
+    auto screenView = registry.view<Screen>();
+    for (auto [entity, screen] : screenView.each()) {
+        json sj;
+        sj["name"] = screen.name;
+        sj["width"] = screen.width;
+        sj["height"] = screen.height;
+        sj["position"] = {screen.position[0], screen.position[1], screen.position[2]};
+        sj["rotation"] = {screen.rotation[0], screen.rotation[1], screen.rotation[2]};
+        sj["size"]     = {screen.size[0],     screen.size[1],     screen.size[2]};
+        sj["visible"] = screen.visible;
+        sj["opacity"] = screen.opacity;
+        sj["zOrder"]  = screen.zOrder;
+        // v31: LED wall vs projection surface (PropertyWindow "Type").
+        sj["type"] = (screen.type == ScreenType::ProjectionSurface)
+                         ? "ProjectionSurface" : "LEDWall";
+
+        std::string modelName;
+        if (screen.modelEntity != entt::null &&
+            registry.valid(screen.modelEntity) &&
+            registry.all_of<Model>(screen.modelEntity)) {
+            modelName = registry.get<Model>(screen.modelEntity).name;
+        }
+        sj["modelName"] = modelName;
+
+        screensJson.push_back(sj);
+    }
+    project["screens"] = screensJson;
+
+    // Serialize ContentRoutingAsset library (ADR-0022, v20+). Auto-direct
+    // assets that haven't been customized are skipped — RoutingLibrarySystem
+    // regenerates them on load from the Screen set. Customized auto-direct
+    // assets (renamed, edited uvRect, kind promoted to Tiled) and all
+    // user-created assets are serialized so the link survives reload.
+    {
+        json assetsArr = json::array();
+        const std::array<float, 4> identityUV{0.0f, 0.0f, 1.0f, 1.0f};
+        for (auto [aEntity, asset] : registry.view<ContentRoutingAsset>().each()) {
+            if (asset.autoBoundScreen != entt::null) {
+                const bool pristine =
+                    asset.kind == RouteMode::Direct &&
+                    asset.targets.size() == 1 &&
+                    asset.targets[0].screen == asset.autoBoundScreen &&
+                    asset.targets[0].uvRect == identityUV &&
+                    asset.name == asset.lastSyncedScreenName;
+                if (pristine) continue;  // regenerated on load
+            }
+            json aJson;
+            aJson["name"] = asset.name;
+            switch (asset.kind) {
+                case RouteMode::Direct:  aJson["kind"] = "Direct";  break;
+                case RouteMode::Tiled:   aJson["kind"] = "Tiled";   break;
+                case RouteMode::FeedMap: aJson["kind"] = "FeedMap"; break;
+            }
+            if (asset.kind == RouteMode::Tiled) {
+                aJson["tiledCount"] = asset.tiledCount;
+                aJson["tiledAxis"]  = asset.tiledAxis;
+            }
+            if (asset.kind == RouteMode::FeedMap) {
+                aJson["sourceWidth"]  = asset.sourceWidth;
+                aJson["sourceHeight"] = asset.sourceHeight;
+            }
+            if (asset.autoBoundScreen != entt::null &&
+                registry.valid(asset.autoBoundScreen) &&
+                registry.all_of<Screen>(asset.autoBoundScreen)) {
+                aJson["autoBoundScreenName"] =
+                    registry.get<Screen>(asset.autoBoundScreen).name;
+            }
+            if (!asset.lastSyncedScreenName.empty()) {
+                aJson["lastSyncedScreenName"] = asset.lastSyncedScreenName;
+            }
+            json targetsArr = json::array();
+            for (const auto& t : asset.targets) {
+                json tj;
+                std::string sn;
+                if (t.screen != entt::null && registry.valid(t.screen) &&
+                    registry.all_of<Screen>(t.screen)) {
+                    sn = registry.get<Screen>(t.screen).name;
+                }
+                tj["screenName"] = sn;
+                tj["uvRect"] = { t.uvRect[0], t.uvRect[1], t.uvRect[2], t.uvRect[3] };
+                if (!t.name.empty()) tj["name"] = t.name;
+                targetsArr.push_back(tj);
+            }
+            aJson["targets"] = std::move(targetsArr);
+            assetsArr.push_back(std::move(aJson));
+        }
+        project["contentRoutingAssets"] = std::move(assetsArr);
+    }
+
+    // Serialize Props (v13). Pre-vis-only stage geometry — see Prop.hpp.
+    // Same modelName-by-string convention as Screens since entt::entity
+    // values aren't stable across sessions.
+    json propsJson = json::array();
+    auto propView = registry.view<Prop>();
+    for (auto [entity, prop] : propView.each()) {
+        json pj;
+        pj["name"]     = prop.name;
+        pj["position"] = {prop.position[0], prop.position[1], prop.position[2]};
+        pj["rotation"] = {prop.rotation[0], prop.rotation[1], prop.rotation[2]};
+        pj["size"]     = {prop.size[0],     prop.size[1],     prop.size[2]};
+        pj["visible"]  = prop.visible;
+        pj["opacity"]  = prop.opacity;  // v19+, stage-view-only fade
+        pj["displayColor"] = {prop.displayColor[0], prop.displayColor[1],
+                              prop.displayColor[2], prop.displayColor[3]};
+
+        std::string modelName;
+        if (prop.modelEntity != entt::null &&
+            registry.valid(prop.modelEntity) &&
+            registry.all_of<Model>(prop.modelEntity)) {
+            modelName = registry.get<Model>(prop.modelEntity).name;
+        }
+        pj["modelName"] = modelName;
+
+        propsJson.push_back(pj);
+    }
+    project["props"] = propsJson;
+
+    // Serialize output displays (Phase C #1)
+    // outputWindowSlot is runtime-only and deliberately skipped — it's a
+    // renderer slot ID reassigned every session. sourceScreen is an
+    // entt::entity which isn't stable across sessions, so persist the
+    // referenced Screen's name and re-resolve on load.
+    json outputsJson = json::array();
+    auto outputView = registry.view<OutputDisplay>();
+    for (auto [entity, out] : outputView.each()) {
+        json oj;
+        oj["name"] = out.name;
+        oj["outputIndex"] = out.outputIndex;
+        oj["type"] = static_cast<int>(out.type);
+        oj["enabled"] = out.enabled;
+        oj["width"] = out.width;
+        oj["height"] = out.height;
+        oj["refreshRate"] = out.refreshRate;
+        oj["physicalDisplayIndex"] = out.physicalDisplayIndex;
+        oj["deviceName"] = out.deviceName;
+        oj["displayName"] = out.displayName;
+        oj["brightness"] = out.brightness;
+        oj["gamma"] = out.gamma;
+        oj["ocioDisplay"] = out.ocioDisplay;
+        oj["ocioView"] = out.ocioView;
+        oj["fullscreen"] = out.fullscreen;
+        oj["windowX"] = out.windowX;
+        oj["windowY"] = out.windowY;
+        oj["windowWidth"] = out.windowWidth;
+        oj["windowHeight"] = out.windowHeight;
+
+        json ir;
+        ir["x"] = out.inputRegion.x;
+        ir["y"] = out.inputRegion.y;
+        ir["width"] = out.inputRegion.width;
+        ir["height"] = out.inputRegion.height;
+        oj["inputRegion"] = ir;
+
+        // While the calibration window has this output temporarily
+        // routed to its projector, the user's own routing lives in the
+        // backup; save that, not the temporary route.
+        const entt::entity srcScreen    = userSourceScreen(out);
+        const entt::entity srcProjector = userSourceProjector(out);
+
+        // Persist sourceScreen by name (entt::entity values aren't stable
+        // across save/load). Empty string = "first visible screen" fallback.
+        std::string sourceName;
+        if (srcScreen != entt::null &&
+            registry.valid(srcScreen) &&
+            registry.all_of<Screen>(srcScreen)) {
+            sourceName = registry.get<Screen>(srcScreen).name;
+        }
+        oj["sourceScreenName"] = sourceName;
+
+        // v30: sourceProjector by Projector name (same indirection as
+        // Projector.linkedOutputName). Empty = not projector-driven.
+        std::string sourceProjectorName;
+        if (srcProjector != entt::null &&
+            registry.valid(srcProjector) &&
+            registry.all_of<Projector>(srcProjector)) {
+            sourceProjectorName = registry.get<Projector>(srcProjector).name;
+        }
+        oj["sourceProjectorName"] = sourceProjectorName;
+
+        outputsJson.push_back(oj);
+    }
+    project["outputs"] = outputsJson;
+
+    // Serialize Projectors (v8). Pose, FOV, lens distortion, calibration
+    // points, and warp opt-in all persist so the user's calibration work
+    // survives close-and-reopen — the whole point of the feature is the
+    // user spending time placing crosshairs against physical features.
+    // Entity refs (linkedOutput → OutputDisplay, targetSurfaces → Screens)
+    // persist by name string, same pattern as Clip→Screen + Output→Screen.
+    json projectorsJson = json::array();
+    auto projView = registry.view<Projector>();
+    for (auto [entity, proj] : projView.each()) {
+        json pj;
+        pj["name"]            = proj.name;
+        pj["position"]        = { proj.position[0], proj.position[1], proj.position[2] };
+        pj["rotation"]        = { proj.rotation[0], proj.rotation[1], proj.rotation[2] };
+        pj["fovDegrees"]      = proj.fovDegrees;
+        pj["nearClip"]        = proj.nearClip;
+        pj["farClip"]         = proj.farClip;
+        pj["enabled"]         = proj.enabled;
+        pj["isCalibrated"]    = proj.isCalibrated;
+        pj["distortionK1"]    = proj.distortionK1;
+        pj["distortionK2"]    = proj.distortionK2;
+        pj["useResidualWarp"] = proj.useResidualWarp;
+
+        // linkedOutput → OutputDisplay name. Empty string = unlinked.
+        std::string linkedOutputName;
+        if (proj.linkedOutput != entt::null &&
+            registry.valid(proj.linkedOutput) &&
+            registry.all_of<OutputDisplay>(proj.linkedOutput)) {
+            linkedOutputName = registry.get<OutputDisplay>(proj.linkedOutput).name;
+        }
+        pj["linkedOutputName"] = linkedOutputName;
+
+        // targetSurfaces → array of Screen names. Empty array (or missing
+        // key on load) = "project onto all visible Screens" — see
+        // Projector::targetSurfaceCount semantics.
+        json targetNames = json::array();
+        for (int i = 0; i < proj.targetSurfaceCount && i < Projector::MAX_TARGETS; ++i) {
+            entt::entity te = proj.targetSurfaces[i];
+            if (te != entt::null && registry.valid(te) && registry.all_of<Screen>(te)) {
+                targetNames.push_back(registry.get<Screen>(te).name);
+            }
+        }
+        pj["targetSurfaceNames"] = targetNames;
+
+        // Calibration points — the load-bearing payload. Each entry
+        // carries enough to re-run the solver from scratch.
+        json cpsJson = json::array();
+        for (const auto& cp : proj.calibrationPoints) {
+            json cpj;
+            cpj["worldPos"]    = { cp.worldPos[0], cp.worldPos[1], cp.worldPos[2] };
+            cpj["projectorUV"] = { cp.projectorUV[0], cp.projectorUV[1] };
+            cpj["isAligned"]   = cp.isAligned;
+            // sourceScreen → Screen name (same indirection targetSurfaces uses).
+            // Empty string = legacy / untagged point.
+            std::string sourceScreenName;
+            if (cp.sourceScreen != entt::null &&
+                registry.valid(cp.sourceScreen) &&
+                registry.all_of<Screen>(cp.sourceScreen)) {
+                sourceScreenName = registry.get<Screen>(cp.sourceScreen).name;
+            }
+            cpj["sourceScreenName"] = sourceScreenName;
+            cpsJson.push_back(cpj);
+        }
+        pj["calibrationPoints"] = cpsJson;
+
+        projectorsJson.push_back(pj);
+    }
+    project["projectors"] = projectorsJson;
+
+    // Serialize timeline sections. breakFrame is an integer timeline
+    // frame (v24+). The loader migrates pre-v24 microsecond values and
+    // pre-Phase-B `{start, end}` regional entries.
+    json sectionsJson = json::array();
+    for (const auto& sec : timeline.getSections()) {
+        json sj;
+        sj["breakFrame"]  = sec.breakFrame;
+        sj["color"]       = sec.color;
+        sj["fadeSeconds"] = sec.fadeSeconds;
+        sectionsJson.push_back(sj);
+    }
+    project["sections"] = sectionsJson;
+
+    // Serialize cue tags (Phase A — numbered timeline markers, v9).
+    // v24+: cue position is an integer timeline frame under "frame".
+    json cuesJson = json::array();
+    for (const auto& cue : timeline.getCueTags()) {
+        json cj;
+        cj["number"] = cue.number;
+        cj["frame"]  = cue.frame;
+        cj["label"]  = cue.label;
+        cuesJson.push_back(cj);
+    }
+    project["cues"] = cuesJson;
+
+    return project;
+}
+
+// AnimationSystem writes the current value of every animated property back into
+// the component that is saved, so those values follow the playhead.
+static void dropAnimatedValues(json& layer) {
+    static const std::unordered_map<std::string, std::pair<const char*, int>> kTransformSlots = {
+        {"PositionX", {"position", 0}}, {"PositionY", {"position", 1}},
+        {"Rotation", {"rotation", 2}},
+        {"ScaleX", {"scale", 0}}, {"ScaleY", {"scale", 1}},
+    };
+    const auto drives = [](const json& track) {
+        return track.value("enabled", false) && !track["keyframes"].empty();
+    };
+    if (layer.contains("animatedProperties")) {
+        for (const auto& track : layer["animatedProperties"]) {
+            if (!drives(track)) continue;
+            const std::string property = track["property"];
+            if (property == "Opacity") {
+                if (layer.contains("layer")) layer["layer"].erase("opacity");
+            } else if (const auto slot = kTransformSlots.find(property);
+                       slot != kTransformSlots.end() && layer.contains("transform")) {
+                layer["transform"][slot->second.first][slot->second.second] = nullptr;
+            }
+        }
+    }
+    if (!layer.contains("effects")) return;
+    for (auto& fx : layer["effects"]) {
+        if (!fx.contains("animatedParams")) continue;
+        for (const auto& track : fx["animatedParams"]) {
+            if (!drives(track) || !track.contains("param")) continue;
+            for (auto& param : fx["params"]) {
+                if (param.contains("name") && param["name"] == track["param"]) param.erase("value");
+            }
+        }
+    }
+}
+
+std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
+                                                  const ProjectManager* projectMgr) {
+    try {
+        const AudioSource audioDefaults;
+        const json defaultAudio = {{"gain", audioDefaults.gain},
+                                    {"mute", audioDefaults.mute},
+                                    {"solo", audioDefaults.solo}};
+        json project = buildProjectJson(timeline, projectMgr);
+        project["timeline"].erase("currentTime");
+        project.erase("editorLayout");
+        for (const char* library : {"mediaLibrary", "objectLibrary"}) {
+            if (!project.contains(library)) continue;
+            for (auto& entry : project[library]) {
+                entry.erase("lastProbeSizeBytes");
+                entry.erase("lastProbeMtimeUnix");
+                entry.erase("probe");
+            }
+        }
+        for (auto& track : project["tracks"]) {
+            for (auto& layer : track["layers"]) {
+                dropAnimatedValues(layer);
+                // Appears when the file is opened, not only when edited.
+                if (layer.contains("audio") && layer["audio"] == defaultAudio) layer.erase("audio");
+            }
+        }
+        return project.dump();
+    } catch (const std::exception& e) {
+        std::cerr << "[ProjectSerializer] contentFingerprint: " << e.what() << std::endl;
+        return {};
+    }
+}
+
 bool ProjectSerializer::save(const Timeline& timeline, const std::filesystem::path& filepath,
                               const ProjectManager* projectMgr) {
     try {
@@ -654,834 +1557,7 @@ bool ProjectSerializer::save(const Timeline& timeline, const std::filesystem::pa
             savePath += FILE_EXTENSION;
         }
 
-        json project;
-
-        // v29 — effect kind catalog for stableId writing + param-name
-        // resolution. Null when saving without a ProjectManager (tests);
-        // the serializer degrades to hash-keyed, nameless entries.
-        const effects::EffectKindRegistry* kindReg =
-            projectMgr ? projectMgr->getEffectKindRegistry() : nullptr;
-
-        // Project metadata
-        project["version"] = PROJECT_VERSION;
-        project["format"] = "entity_project";
-
-        // Timeline settings
-        project["timeline"]["duration"] = timeline.getDuration();
-        project["timeline"]["framerate"] = timeline.getFrameRate();
-        project["timeline"]["currentTime"] = timeline.getCurrentTime();
-        // v28: global "hide shy tracks" editor view-state (Phase 9). Additive —
-        // legacy files lack the key and load as false.
-        project["timeline"]["hideShyTracks"] = timeline.getHideShyTracks();
-
-        // Tracks
-        json tracksJson = json::array();
-        const auto& registry = timeline.getRegistry();
-
-        for (entt::entity trackEntity : timeline.getTracks()) {
-            const auto* track = registry.try_get<TimelineTrack>(trackEntity);
-            if (!track) continue;
-
-            json trackJson;
-            trackJson["index"] = track->trackIndex;
-
-            // v28: per-track name and shy fields (TrackUiState).
-            // Missing on load = empty name ("Track N" fallback) + shy=false.
-            if (const auto* ui = registry.try_get<TrackUiState>(trackEntity)) {
-                trackJson["name"] = ui->name;
-                trackJson["shy"]  = ui->shy;
-            }
-
-            // Layers in this track (v15: unified "layers[]" replacing "clips[]").
-            // Each entry has a "kind" discriminator: "clip" or "object_animation".
-            json layersJson = json::array();
-            for (entt::entity layerEntity : track->layers) {
-                const auto* oal = registry.try_get<ObjectAnimationLayer>(layerEntity);
-                const auto* clip = registry.try_get<Clip>(layerEntity);
-
-                if (clip && !oal) {
-                    // --- kind: "clip" ---
-                    json clipJson;
-                    clipJson["kind"] = "clip";
-
-                    clipJson["filepath"] = clip->filepath;
-                    clipJson["mediaType"] = mediaTypeToJson(clip->mediaType);
-                    clipJson["startFrame"] = clip->startFrame;
-                    clipJson["duration"] = clip->duration;
-                    clipJson["mediaStartFrame"] = clip->mediaStartFrame;
-                    clipJson["mediaOutFrame"] = clip->mediaOutFrame;
-                    clipJson["totalMediaFrames"] = clip->totalMediaFrames;
-                    clipJson["playbackMode"] = static_cast<int>(clip->playbackMode);
-                    clipJson["sectionBehavior"] =
-                        (clip->sectionBehavior == SectionBehavior::Locked) ? "Locked" : "Normal";
-                    clipJson["framerate"] = clip->framerate;
-                    clipJson["width"] = clip->width;
-                    clipJson["height"] = clip->height;
-                    clipJson["hasAlpha"] = clip->hasAlpha;
-                    clipJson["frameBlending"] = clip->frameBlending;
-
-                    // Plane A content routing (ADR-0022). v20+ stores the
-                    // routing as a *named reference* into the top-level
-                    // `contentRoutingAssets` library; the asset itself
-                    // carries kind/targets. The legacy v19 `contentRouting`
-                    // inline JSON is still emitted for one project-format
-                    // version so older readers degrade gracefully (snapshot
-                    // bake on this build reads ContentRoutingRef, but a
-                    // hypothetical reverse-compat v19 reader would pick up
-                    // the inline data). The legacy `targetScreenName` key
-                    // is no longer written.
-                    if (const auto* ref = registry.try_get<ContentRoutingRef>(layerEntity)) {
-                        if (ref->asset != entt::null &&
-                            registry.valid(ref->asset)) {
-                            if (const auto* a =
-                                    registry.try_get<ContentRoutingAsset>(ref->asset)) {
-                                clipJson["contentRoutingAssetName"] = a->name;
-                            }
-                        }
-                    }
-                    // Emit the v19 inline `contentRouting` JSON for one
-                    // more project-format version. Prefer the ref→asset
-                    // path; fall back to a still-registered inline
-                    // ContentRouting (test fixtures, hand-built entities
-                    // that haven't migrated yet) so legacy data survives
-                    // the save-then-reload round-trip until L2 finalizes
-                    // the cutover.
-                    auto writeInlineRouting =
-                        [&](RouteMode mode, const std::vector<RouteTarget>& targets) {
-                        json crJson;
-                        crJson["mode"] = (mode == RouteMode::Tiled) ? "Tiled" : "Direct";
-                        json targetsArr = json::array();
-                        for (const auto& t : targets) {
-                            json tJson;
-                            std::string screenName;
-                            if (t.screen != entt::null &&
-                                registry.valid(t.screen) &&
-                                registry.all_of<Screen>(t.screen)) {
-                                screenName = registry.get<Screen>(t.screen).name;
-                            }
-                            tJson["screenName"] = screenName;
-                            tJson["uvRect"] = { t.uvRect[0], t.uvRect[1], t.uvRect[2], t.uvRect[3] };
-                            targetsArr.push_back(tJson);
-                        }
-                        crJson["targets"] = std::move(targetsArr);
-                        clipJson["contentRouting"] = std::move(crJson);
-                    };
-
-                    if (const auto* asset = routing::tryGetAsset(registry, layerEntity)) {
-                        writeInlineRouting(asset->kind, asset->targets);
-                    } else if (const auto* cr =
-                                registry.try_get<ContentRouting>(layerEntity)) {
-                        writeInlineRouting(cr->mode, cr->targets);
-                    }
-
-                    // Transform component (if exists)
-                    const auto* transform = registry.try_get<Transform>(layerEntity);
-                    if (transform) {
-                        clipJson["transform"]["position"] = {
-                            transform->position.x,
-                            transform->position.y,
-                            transform->position.z
-                        };
-                        clipJson["transform"]["rotation"] = {
-                            transform->rotation.x,
-                            transform->rotation.y,
-                            transform->rotation.z
-                        };
-                        clipJson["transform"]["scale"] = {
-                            transform->scale.x,
-                            transform->scale.y,
-                            transform->scale.z
-                        };
-                        // Uniform-scale lock. Only written when unlocked — absent
-                        // means locked, which is the default and what every project
-                        // saved before this component existed implies.
-                        if (const auto* lock = registry.try_get<ScaleLock>(layerEntity)) {
-                            if (!lock->uniform) clipJson["transform"]["scaleLock"] = false;
-                        }
-                    }
-
-                    // MediaLayer component (if exists)
-                    const auto* mediaLayer = registry.try_get<MediaLayer>(layerEntity);
-                    if (mediaLayer) {
-                        clipJson["layer"]["zOrder"] = mediaLayer->zOrder;
-                        clipJson["layer"]["opacity"] = mediaLayer->opacity;
-                        clipJson["layer"]["blendMode"] = blendModeToJson(mediaLayer->blendMode);
-                        clipJson["layer"]["visible"] = mediaLayer->visible;
-                    }
-
-                    // AnimatedProperties (if any keyframes exist)
-                    const auto* ap = registry.try_get<AnimatedProperties>(layerEntity);
-                    clipJson["animatedProperties"] = serializeAnimatedProperties(ap);
-
-                    // Effect chain (issue #54, v16+; v29 adds animated
-                    // tracks + topology). Empty array when the layer has
-                    // no EffectChain component — forward/backward compat
-                    // free.
-                    serializeEffectChainInto(clipJson, registry, layerEntity, kindReg);
-
-                    // v23 — AudioSource (optional; only written when clip has audio).
-                    const auto* audioSrc = registry.try_get<AudioSource>(layerEntity);
-                    if (audioSrc && audioSrc->hasAudioStream) {
-                        json audioJson;
-                        audioJson["gain"] = audioSrc->gain;
-                        audioJson["mute"] = audioSrc->mute;
-                        audioJson["solo"] = audioSrc->solo;
-                        clipJson["audio"] = std::move(audioJson);
-                    }
-
-                    // v27 — RemotePatch (optional; only when layer is patched).
-                    if (const auto* rp = registry.try_get<RemotePatch>(layerEntity)) {
-                        json rpJson;
-                        rpJson["id"]    = rp->patchId;
-                        rpJson["armed"] = rp->armedByDefault;
-                        clipJson["remotePatch"] = std::move(rpJson);
-                    }
-
-                    // v25 — twirl-down collapsed group paths.
-                    emitCollapsedGroupsJson(registry, layerEntity, clipJson);
-
-                    layersJson.push_back(clipJson);
-
-                } else if (oal) {
-                    // --- kind: "object_animation" ---
-                    json oaJson;
-                    oaJson["kind"] = "object_animation";
-
-                    // Layer placement fields. ObjectAnimationLayer doesn't own
-                    // startFrame/duration — those live on the Layer component.
-                    const auto* lay = registry.try_get<Layer>(layerEntity);
-                    oaJson["startFrame"] = lay ? lay->startFrame : 0;
-                    oaJson["duration"]   = lay ? lay->duration   : 0;
-                    oaJson["name"]       = lay ? lay->name       : "";
-                    if (lay) {
-                        oaJson["color"] = { lay->color[0], lay->color[1],
-                                            lay->color[2], lay->color[3] };
-                    }
-
-                    oaJson["sectionBehavior"] =
-                        (oal->sectionBehavior == SectionBehavior::Locked) ? "Locked" : "Normal";
-
-                    // ADR-0020 / v17: what happens to the target Screen/Prop
-                    // when the playhead leaves the layer window. Default Hold
-                    // (last evaluated values keep applying); operator can
-                    // opt-in to Reset (snap back to Stage-configured base).
-                    oaJson["endBehavior"] =
-                        (oal->endBehavior == ObjectAnimationLayer::EndBehavior::Reset)
-                            ? "Reset" : "Hold";
-
-                    // target: persist by Screen name (or Prop name if the
-                    // target entity has a Prop component). entt::entity
-                    // values are not stable across sessions.
-                    std::string targetName;
-                    if (oal->target != entt::null && registry.valid(oal->target)) {
-                        if (registry.all_of<Screen>(oal->target)) {
-                            targetName = registry.get<Screen>(oal->target).name;
-                        } else if (registry.all_of<Prop>(oal->target)) {
-                            targetName = registry.get<Prop>(oal->target).name;
-                        }
-                    }
-                    oaJson["targetName"] = targetName;
-
-                    // AnimatedProperties keyframe tracks
-                    const auto* ap = registry.try_get<AnimatedProperties>(layerEntity);
-                    oaJson["animatedProperties"] = serializeAnimatedProperties(ap);
-
-                    // v25 — twirl-down collapsed group paths.
-                    emitCollapsedGroupsJson(registry, layerEntity, oaJson);
-
-                    layersJson.push_back(oaJson);
-
-                } else if (const auto* genLayer = registry.try_get<GenerativeLayer>(layerEntity)) {
-                    // --- kind: "generative" (v21+) ---
-                    json genJson;
-                    genJson["kind"] = "generative";
-
-                    const auto* lay = registry.try_get<Layer>(layerEntity);
-                    genJson["startFrame"] = lay ? lay->startFrame : 0;
-                    genJson["duration"]   = lay ? lay->duration   : 0;
-                    genJson["name"]       = lay ? lay->name       : "";
-                    if (lay) {
-                        genJson["color"] = { lay->color[0], lay->color[1],
-                                             lay->color[2], lay->color[3] };
-                    }
-
-                    // targetScreen by name (entity IDs are not stable across sessions)
-                    std::string tgtName;
-                    if (genLayer->targetScreen != entt::null
-                        && registry.valid(genLayer->targetScreen)
-                        && registry.all_of<Screen>(genLayer->targetScreen)) {
-                        tgtName = registry.get<Screen>(genLayer->targetScreen).name;
-                    }
-                    genJson["targetScreenName"] = tgtName;
-                    genJson["renderWidth"]  = genLayer->renderWidth;
-                    genJson["renderHeight"] = genLayer->renderHeight;
-
-                    // ContentRoutingRef (v20+)
-                    if (const auto* ref = registry.try_get<ContentRoutingRef>(layerEntity)) {
-                        if (ref->asset != entt::null && registry.valid(ref->asset)) {
-                            if (const auto* a = registry.try_get<ContentRoutingAsset>(ref->asset))
-                                genJson["contentRoutingAssetName"] = a->name;
-                        }
-                    }
-
-                    // Transform
-                    if (const auto* t = registry.try_get<Transform>(layerEntity)) {
-                        genJson["transform"]["position"] = { t->position.x, t->position.y, t->position.z };
-                        genJson["transform"]["rotation"] = { t->rotation.x, t->rotation.y, t->rotation.z };
-                        genJson["transform"]["scale"]    = { t->scale.x,    t->scale.y,    t->scale.z    };
-                        if (const auto* lock = registry.try_get<ScaleLock>(layerEntity)) {
-                            if (!lock->uniform) genJson["transform"]["scaleLock"] = false;
-                        }
-                    }
-
-                    // MediaLayer
-                    if (const auto* ml = registry.try_get<MediaLayer>(layerEntity)) {
-                        genJson["layer"]["zOrder"]    = ml->zOrder;
-                        genJson["layer"]["opacity"]   = ml->opacity;
-                        genJson["layer"]["blendMode"] = blendModeToJson(ml->blendMode);
-                        genJson["layer"]["visible"]   = ml->visible;
-                    }
-
-                    // sub-kind discriminator + kind-specific persistent state
-                    if (registry.all_of<TextLayerState>(layerEntity)) {
-                        genJson["sub_kind"] = "text";
-                        const auto& tls = registry.get<TextLayerState>(layerEntity);
-                        json tsJson;
-                        tsJson["text"]       = tls.text;
-                        tsJson["fontFamily"] = tls.fontFamily;
-                        tsJson["fontSize"]   = tls.fontSize;
-                        tsJson["color"]      = { tls.color.r, tls.color.g,
-                                                 tls.color.b, tls.color.a };
-                        tsJson["alignment"]  = static_cast<int>(tls.alignment);
-                        tsJson["bold"]       = tls.bold;
-                        tsJson["italic"]     = tls.italic;
-                        genJson["text_state"] = tsJson;
-                    } else if (registry.all_of<SolidLayerState>(layerEntity)) {
-                        // v29 — Solid sub-kind: flat fill color.
-                        genJson["sub_kind"] = "solid";
-                        const auto& sls = registry.get<SolidLayerState>(layerEntity);
-                        genJson["solid_state"] = {
-                            {"color", { sls.color[0], sls.color[1],
-                                        sls.color[2], sls.color[3] }}
-                        };
-                    } else {
-                        genJson["sub_kind"] = "muncher";
-                        // MunchersGameState resets each session — no persistent fields.
-                    }
-
-                    // AnimatedProperties keyframe tracks (additive, optional —
-                    // empty array when the generative layer has no keyframes).
-                    {
-                        const auto* ap =
-                            registry.try_get<AnimatedProperties>(layerEntity);
-                        genJson["animatedProperties"] = serializeAnimatedProperties(ap);
-                    }
-
-                    // v29 — effect chain. Generative layers can carry
-                    // EffectChain (ADR-0019) but pre-v29 only clip layers
-                    // persisted it; chains on generatives were silently
-                    // dropped on save.
-                    serializeEffectChainInto(genJson, registry, layerEntity, kindReg);
-
-                    // v27 — RemotePatch (optional; only when layer is patched).
-                    if (const auto* rp = registry.try_get<RemotePatch>(layerEntity)) {
-                        json rpJson;
-                        rpJson["id"]    = rp->patchId;
-                        rpJson["armed"] = rp->armedByDefault;
-                        genJson["remotePatch"] = std::move(rpJson);
-                    }
-
-                    // v25 — twirl-down collapsed group paths.
-                    emitCollapsedGroupsJson(registry, layerEntity, genJson);
-
-                    layersJson.push_back(genJson);
-                } else if (const auto* sigLayer = registry.try_get<SignalLayer>(layerEntity)) {
-                    // --- kind: "signal" (v26+) ---
-                    json sigJson;
-                    sigJson["kind"] = "signal";
-
-                    const auto* lay = registry.try_get<Layer>(layerEntity);
-                    sigJson["startFrame"] = lay ? lay->startFrame : 0;
-                    sigJson["duration"]   = lay ? lay->duration   : 0;
-                    sigJson["name"]       = lay ? lay->name       : "";
-                    if (lay) {
-                        sigJson["color"] = { lay->color[0], lay->color[1],
-                                             lay->color[2], lay->color[3] };
-                    }
-
-                    sigJson["mode"]        = static_cast<int>(sigLayer->mode);
-                    sigJson["transport"]   = static_cast<int>(sigLayer->transport);
-                    sigJson["valueSource"] = static_cast<int>(sigLayer->valueSource);
-                    sigJson["address"]     = sigLayer->address;
-                    sigJson["srcMin"]      = sigLayer->srcMin;
-                    sigJson["srcMax"]      = sigLayer->srcMax;
-                    sigJson["outMin"]      = sigLayer->outMin;
-                    sigJson["outMax"]      = sigLayer->outMax;
-                    sigJson["outType"]     = static_cast<int>(sigLayer->outType);
-
-                    json argsArr = json::array();
-                    for (const auto& a : sigLayer->args) {
-                        json aj;
-                        aj["type"]         = static_cast<int>(a.type);
-                        aj["i"]            = a.i;
-                        aj["f"]            = a.f;
-                        aj["s"]            = a.s;
-                        aj["isValueBound"] = a.isValueBound;
-                        argsArr.push_back(aj);
-                    }
-                    sigJson["args"] = argsArr;
-
-                    // AnimatedProperties (Keyframe value source).
-                    {
-                        const auto* ap = registry.try_get<AnimatedProperties>(layerEntity);
-                        sigJson["animatedProperties"] = serializeAnimatedProperties(ap);
-                    }
-
-                    layersJson.push_back(sigJson);
-                }
-                // Entities with neither Clip, ObjectAnimationLayer, GenerativeLayer, nor SignalLayer
-                // are unrecognized and skipped — forward-compat guard.
-            }
-
-            trackJson["layers"] = layersJson;
-            tracksJson.push_back(trackJson);
-        }
-
-        project["tracks"] = tracksJson;
-
-        // Project-wide media library + import prefs (v4+). Optional —
-        // callers that only care about timeline content can pass nullptr.
-        if (projectMgr) {
-            json libJson = json::array();
-            for (const auto& entry : projectMgr->loadedMediaFiles()) {
-                json ej;
-                ej["originalPath"] = entry.originalPath;
-                ej["transcodedPath"] = entry.transcodedPath;
-                ej["variant"] = entry.variant;
-                // Phase C.12 #9 — emit only when set so older loaders that
-                // don't know the key keep working unchanged.
-                if (!entry.inputColorSpaceOverride.empty()) {
-                    ej["inputColorSpaceOverride"] = entry.inputColorSpaceOverride;
-                }
-                // ADR-0009 / v7. pathKind is always emitted; archive
-                // fields are optional and only present when populated.
-                ej["pathKind"] = pathKindToJson(entry.pathKind);
-                if (!entry.archivedOriginal.empty()) {
-                    ej["archivedOriginal"] = entry.archivedOriginal;
-                }
-                if (!entry.originalCodec.empty()) {
-                    ej["originalCodec"] = entry.originalCodec;
-                }
-                // v12 — probe cache. Emit only when we've actually probed
-                // the file (size > 0); pre-v12 / never-probed entries
-                // serialize without the keys and re-probe on next open.
-                if (entry.lastProbeSizeBytes > 0) {
-                    ej["lastProbeSizeBytes"] = entry.lastProbeSizeBytes;
-                    ej["lastProbeMtimeUnix"] = entry.lastProbeMtimeUnix;
-                    if (entry.cachedProbe.valid) {
-                        json pj;
-                        pj["valid"]            = entry.cachedProbe.valid;
-                        pj["isHap"]            = entry.cachedProbe.isHap;
-                        pj["width"]            = entry.cachedProbe.width;
-                        pj["height"]           = entry.cachedProbe.height;
-                        pj["framerate"]        = entry.cachedProbe.framerate;
-                        pj["totalFrames"]      = entry.cachedProbe.totalFrames;
-                        pj["hasAlpha"]         = entry.cachedProbe.hasAlpha;
-                        pj["sourceCodecName"]  = entry.cachedProbe.sourceCodecName;
-                        pj["displayCodecName"] = entry.cachedProbe.displayCodecName;
-                        pj["tier"]             = static_cast<int>(entry.cachedProbe.tier);
-                        ej["probe"] = pj;
-                    }
-                }
-                libJson.push_back(ej);
-            }
-            project["mediaLibrary"] = libJson;
-            project["nonHapImportPolicy"] = static_cast<int>(projectMgr->nonHapImportPolicy());
-
-            // v22 — per-project DMX channel mapping table (#13 / #59).
-            // Round-tripped as a raw JSON string; the typed struct
-            // lives in the dmx-artnet plugin (Apache-2.0) so the GPL
-            // serializer keeps the boundary clean. Empty -> plugin
-            // uses its baked default mapping table.
-            project["dmxMappingsJson"] = projectMgr->getDmxMappingsJson();
-
-            // Freeform (no schema bump) — per-project OSC mapping tables.
-            // Same boundary rationale as dmxMappingsJson: raw JSON string,
-            // typed structs live in the Apache-2.0 plugin boundary.
-            // Empty string -> plugin falls back to hardcoded defaults.
-            // Missing on older project files -> stays empty on load.
-            project["oscInboundMappingsJson"]  = projectMgr->getOscInboundMappingsJson();
-            project["oscOutboundMappingsJson"] = projectMgr->getOscOutboundMappingsJson();
-
-            // v23 — project-level audio master state.
-            project["audioMasterGain"] = projectMgr->getAudioMasterGain();
-            project["audioMasterMute"] = projectMgr->getAudioMasterMute();
-
-            // v28 (additive) — editor layout embed (item 3). Opaque JSON blob
-            // built by Engine from WindowManager (imguiIni + hiddenWindows +
-            // layoutLocked + focusedTabs). Parse + embed as a structured
-            // sub-object so the file is human-inspectable; omit the key
-            // entirely when empty (headless saves / no layout captured) so
-            // legacy readers and headless round-trips are unaffected.
-            {
-                const std::string layoutBlob = projectMgr->getEditorLayoutJson();
-                if (!layoutBlob.empty()) {
-                    try {
-                        project["editorLayout"] = json::parse(layoutBlob);
-                    } catch (const json::parse_error& e) {
-                        std::cerr << "[ProjectSerializer] editorLayout blob is not "
-                                     "valid JSON; skipping embed: " << e.what() << std::endl;
-                    }
-                }
-            }
-
-            // v18 — object library (parallel of mediaLibrary for 3D models).
-            // Same pathKind + size-validity convention; no transcode /
-            // archive fields because models don't have those flows.
-            json objLibJson = json::array();
-            for (const auto& entry : projectMgr->loadedObjectFiles()) {
-                json ej;
-                ej["originalPath"] = entry.originalPath;
-                ej["pathKind"]     = pathKindToJson(entry.pathKind);
-                if (entry.lastProbeSizeBytes > 0) {
-                    ej["lastProbeSizeBytes"] = entry.lastProbeSizeBytes;
-                    ej["lastProbeMtimeUnix"] = entry.lastProbeMtimeUnix;
-                }
-                objLibJson.push_back(ej);
-            }
-            project["objectLibrary"] = objLibJson;
-        }
-
-        // Serialize mapping surfaces
-        json surfacesJson = json::array();
-        auto surfaceView = registry.view<OutputSurface>();
-        for (auto [entity, surface] : surfaceView.each()) {
-            json surfaceJson;
-            surfaceJson["name"] = surface.name;
-            surfaceJson["surfaceIndex"] = surface.surfaceIndex;
-            surfaceJson["visible"] = surface.visible;
-            surfaceJson["brightness"] = surface.brightness;
-            surfaceJson["gamma"] = surface.gamma;
-            surfaceJson["gridSubdivisions"] = surface.gridSubdivisions;
-            surfaceJson["outputIndex"] = surface.outputIndex;
-
-            // Save corners
-            json cornersJson = json::array();
-            for (int i = 0; i < 4; ++i) {
-                cornersJson.push_back({surface.corners[i].x, surface.corners[i].y});
-            }
-            surfaceJson["corners"] = cornersJson;
-
-            // Save source UVs
-            json uvsJson = json::array();
-            for (int i = 0; i < 4; ++i) {
-                uvsJson.push_back({surface.sourceUVs[i].x, surface.sourceUVs[i].y});
-            }
-            surfaceJson["sourceUVs"] = uvsJson;
-
-            // Save soft edges
-            surfaceJson["softEdge"]["left"] = surface.softEdge.left;
-            surfaceJson["softEdge"]["right"] = surface.softEdge.right;
-            surfaceJson["softEdge"]["top"] = surface.softEdge.top;
-            surfaceJson["softEdge"]["bottom"] = surface.softEdge.bottom;
-
-            surfacesJson.push_back(surfaceJson);
-        }
-        project["mappingSurfaces"] = surfacesJson;
-
-        // Serialize Models. Mesh data is not persisted; on load, file-backed
-        // models reload from their OBJ, and models with an empty filepath are
-        // treated as the built-in default 16:9 plane (createDefaultScreenMesh).
-        // GPU slot fields (vertexBufferSlot/indexBufferSlot) are runtime-only.
-        json modelsJson = json::array();
-        auto modelView = registry.view<Model>();
-        for (auto [entity, model] : modelView.each()) {
-            json mj;
-            mj["name"] = model.name;
-            mj["filepath"] = model.filepath;
-            modelsJson.push_back(mj);
-        }
-        project["models"] = modelsJson;
-
-        // Serialize Screens. modelEntity is resolved by Model name on load
-        // since entt::entity values aren't stable across sessions.
-        // renderTargetSlot/renderTargetValid are runtime-only.
-        json screensJson = json::array();
-        auto screenView = registry.view<Screen>();
-        for (auto [entity, screen] : screenView.each()) {
-            json sj;
-            sj["name"] = screen.name;
-            sj["width"] = screen.width;
-            sj["height"] = screen.height;
-            sj["position"] = {screen.position[0], screen.position[1], screen.position[2]};
-            sj["rotation"] = {screen.rotation[0], screen.rotation[1], screen.rotation[2]};
-            sj["size"]     = {screen.size[0],     screen.size[1],     screen.size[2]};
-            sj["visible"] = screen.visible;
-            sj["opacity"] = screen.opacity;
-            sj["zOrder"]  = screen.zOrder;
-            // v31: LED wall vs projection surface (PropertyWindow "Type").
-            sj["type"] = (screen.type == ScreenType::ProjectionSurface)
-                             ? "ProjectionSurface" : "LEDWall";
-
-            std::string modelName;
-            if (screen.modelEntity != entt::null &&
-                registry.valid(screen.modelEntity) &&
-                registry.all_of<Model>(screen.modelEntity)) {
-                modelName = registry.get<Model>(screen.modelEntity).name;
-            }
-            sj["modelName"] = modelName;
-
-            screensJson.push_back(sj);
-        }
-        project["screens"] = screensJson;
-
-        // Serialize ContentRoutingAsset library (ADR-0022, v20+). Auto-direct
-        // assets that haven't been customized are skipped — RoutingLibrarySystem
-        // regenerates them on load from the Screen set. Customized auto-direct
-        // assets (renamed, edited uvRect, kind promoted to Tiled) and all
-        // user-created assets are serialized so the link survives reload.
-        {
-            json assetsArr = json::array();
-            const std::array<float, 4> identityUV{0.0f, 0.0f, 1.0f, 1.0f};
-            for (auto [aEntity, asset] : registry.view<ContentRoutingAsset>().each()) {
-                if (asset.autoBoundScreen != entt::null) {
-                    const bool pristine =
-                        asset.kind == RouteMode::Direct &&
-                        asset.targets.size() == 1 &&
-                        asset.targets[0].screen == asset.autoBoundScreen &&
-                        asset.targets[0].uvRect == identityUV &&
-                        asset.name == asset.lastSyncedScreenName;
-                    if (pristine) continue;  // regenerated on load
-                }
-                json aJson;
-                aJson["name"] = asset.name;
-                switch (asset.kind) {
-                    case RouteMode::Direct:  aJson["kind"] = "Direct";  break;
-                    case RouteMode::Tiled:   aJson["kind"] = "Tiled";   break;
-                    case RouteMode::FeedMap: aJson["kind"] = "FeedMap"; break;
-                }
-                if (asset.kind == RouteMode::Tiled) {
-                    aJson["tiledCount"] = asset.tiledCount;
-                    aJson["tiledAxis"]  = asset.tiledAxis;
-                }
-                if (asset.kind == RouteMode::FeedMap) {
-                    aJson["sourceWidth"]  = asset.sourceWidth;
-                    aJson["sourceHeight"] = asset.sourceHeight;
-                }
-                if (asset.autoBoundScreen != entt::null &&
-                    registry.valid(asset.autoBoundScreen) &&
-                    registry.all_of<Screen>(asset.autoBoundScreen)) {
-                    aJson["autoBoundScreenName"] =
-                        registry.get<Screen>(asset.autoBoundScreen).name;
-                }
-                if (!asset.lastSyncedScreenName.empty()) {
-                    aJson["lastSyncedScreenName"] = asset.lastSyncedScreenName;
-                }
-                json targetsArr = json::array();
-                for (const auto& t : asset.targets) {
-                    json tj;
-                    std::string sn;
-                    if (t.screen != entt::null && registry.valid(t.screen) &&
-                        registry.all_of<Screen>(t.screen)) {
-                        sn = registry.get<Screen>(t.screen).name;
-                    }
-                    tj["screenName"] = sn;
-                    tj["uvRect"] = { t.uvRect[0], t.uvRect[1], t.uvRect[2], t.uvRect[3] };
-                    if (!t.name.empty()) tj["name"] = t.name;
-                    targetsArr.push_back(tj);
-                }
-                aJson["targets"] = std::move(targetsArr);
-                assetsArr.push_back(std::move(aJson));
-            }
-            project["contentRoutingAssets"] = std::move(assetsArr);
-        }
-
-        // Serialize Props (v13). Pre-vis-only stage geometry — see Prop.hpp.
-        // Same modelName-by-string convention as Screens since entt::entity
-        // values aren't stable across sessions.
-        json propsJson = json::array();
-        auto propView = registry.view<Prop>();
-        for (auto [entity, prop] : propView.each()) {
-            json pj;
-            pj["name"]     = prop.name;
-            pj["position"] = {prop.position[0], prop.position[1], prop.position[2]};
-            pj["rotation"] = {prop.rotation[0], prop.rotation[1], prop.rotation[2]};
-            pj["size"]     = {prop.size[0],     prop.size[1],     prop.size[2]};
-            pj["visible"]  = prop.visible;
-            pj["opacity"]  = prop.opacity;  // v19+, stage-view-only fade
-            pj["displayColor"] = {prop.displayColor[0], prop.displayColor[1],
-                                  prop.displayColor[2], prop.displayColor[3]};
-
-            std::string modelName;
-            if (prop.modelEntity != entt::null &&
-                registry.valid(prop.modelEntity) &&
-                registry.all_of<Model>(prop.modelEntity)) {
-                modelName = registry.get<Model>(prop.modelEntity).name;
-            }
-            pj["modelName"] = modelName;
-
-            propsJson.push_back(pj);
-        }
-        project["props"] = propsJson;
-
-        // Serialize output displays (Phase C #1)
-        // outputWindowSlot is runtime-only and deliberately skipped — it's a
-        // renderer slot ID reassigned every session. sourceScreen is an
-        // entt::entity which isn't stable across sessions, so persist the
-        // referenced Screen's name and re-resolve on load.
-        json outputsJson = json::array();
-        auto outputView = registry.view<OutputDisplay>();
-        for (auto [entity, out] : outputView.each()) {
-            json oj;
-            oj["name"] = out.name;
-            oj["outputIndex"] = out.outputIndex;
-            oj["type"] = static_cast<int>(out.type);
-            oj["enabled"] = out.enabled;
-            oj["width"] = out.width;
-            oj["height"] = out.height;
-            oj["refreshRate"] = out.refreshRate;
-            oj["physicalDisplayIndex"] = out.physicalDisplayIndex;
-            oj["deviceName"] = out.deviceName;
-            oj["displayName"] = out.displayName;
-            oj["brightness"] = out.brightness;
-            oj["gamma"] = out.gamma;
-            oj["ocioDisplay"] = out.ocioDisplay;
-            oj["ocioView"] = out.ocioView;
-            oj["fullscreen"] = out.fullscreen;
-            oj["windowX"] = out.windowX;
-            oj["windowY"] = out.windowY;
-            oj["windowWidth"] = out.windowWidth;
-            oj["windowHeight"] = out.windowHeight;
-
-            json ir;
-            ir["x"] = out.inputRegion.x;
-            ir["y"] = out.inputRegion.y;
-            ir["width"] = out.inputRegion.width;
-            ir["height"] = out.inputRegion.height;
-            oj["inputRegion"] = ir;
-
-            // While the calibration window has this output temporarily
-            // routed to its projector, the user's own routing lives in the
-            // backup; save that, not the temporary route.
-            const entt::entity srcScreen    = userSourceScreen(out);
-            const entt::entity srcProjector = userSourceProjector(out);
-
-            // Persist sourceScreen by name (entt::entity values aren't stable
-            // across save/load). Empty string = "first visible screen" fallback.
-            std::string sourceName;
-            if (srcScreen != entt::null &&
-                registry.valid(srcScreen) &&
-                registry.all_of<Screen>(srcScreen)) {
-                sourceName = registry.get<Screen>(srcScreen).name;
-            }
-            oj["sourceScreenName"] = sourceName;
-
-            // v30: sourceProjector by Projector name (same indirection as
-            // Projector.linkedOutputName). Empty = not projector-driven.
-            std::string sourceProjectorName;
-            if (srcProjector != entt::null &&
-                registry.valid(srcProjector) &&
-                registry.all_of<Projector>(srcProjector)) {
-                sourceProjectorName = registry.get<Projector>(srcProjector).name;
-            }
-            oj["sourceProjectorName"] = sourceProjectorName;
-
-            outputsJson.push_back(oj);
-        }
-        project["outputs"] = outputsJson;
-
-        // Serialize Projectors (v8). Pose, FOV, lens distortion, calibration
-        // points, and warp opt-in all persist so the user's calibration work
-        // survives close-and-reopen — the whole point of the feature is the
-        // user spending time placing crosshairs against physical features.
-        // Entity refs (linkedOutput → OutputDisplay, targetSurfaces → Screens)
-        // persist by name string, same pattern as Clip→Screen + Output→Screen.
-        json projectorsJson = json::array();
-        auto projView = registry.view<Projector>();
-        for (auto [entity, proj] : projView.each()) {
-            json pj;
-            pj["name"]            = proj.name;
-            pj["position"]        = { proj.position[0], proj.position[1], proj.position[2] };
-            pj["rotation"]        = { proj.rotation[0], proj.rotation[1], proj.rotation[2] };
-            pj["fovDegrees"]      = proj.fovDegrees;
-            pj["nearClip"]        = proj.nearClip;
-            pj["farClip"]         = proj.farClip;
-            pj["enabled"]         = proj.enabled;
-            pj["isCalibrated"]    = proj.isCalibrated;
-            pj["distortionK1"]    = proj.distortionK1;
-            pj["distortionK2"]    = proj.distortionK2;
-            pj["useResidualWarp"] = proj.useResidualWarp;
-
-            // linkedOutput → OutputDisplay name. Empty string = unlinked.
-            std::string linkedOutputName;
-            if (proj.linkedOutput != entt::null &&
-                registry.valid(proj.linkedOutput) &&
-                registry.all_of<OutputDisplay>(proj.linkedOutput)) {
-                linkedOutputName = registry.get<OutputDisplay>(proj.linkedOutput).name;
-            }
-            pj["linkedOutputName"] = linkedOutputName;
-
-            // targetSurfaces → array of Screen names. Empty array (or missing
-            // key on load) = "project onto all visible Screens" — see
-            // Projector::targetSurfaceCount semantics.
-            json targetNames = json::array();
-            for (int i = 0; i < proj.targetSurfaceCount && i < Projector::MAX_TARGETS; ++i) {
-                entt::entity te = proj.targetSurfaces[i];
-                if (te != entt::null && registry.valid(te) && registry.all_of<Screen>(te)) {
-                    targetNames.push_back(registry.get<Screen>(te).name);
-                }
-            }
-            pj["targetSurfaceNames"] = targetNames;
-
-            // Calibration points — the load-bearing payload. Each entry
-            // carries enough to re-run the solver from scratch.
-            json cpsJson = json::array();
-            for (const auto& cp : proj.calibrationPoints) {
-                json cpj;
-                cpj["worldPos"]    = { cp.worldPos[0], cp.worldPos[1], cp.worldPos[2] };
-                cpj["projectorUV"] = { cp.projectorUV[0], cp.projectorUV[1] };
-                cpj["isAligned"]   = cp.isAligned;
-                // sourceScreen → Screen name (same indirection targetSurfaces uses).
-                // Empty string = legacy / untagged point.
-                std::string sourceScreenName;
-                if (cp.sourceScreen != entt::null &&
-                    registry.valid(cp.sourceScreen) &&
-                    registry.all_of<Screen>(cp.sourceScreen)) {
-                    sourceScreenName = registry.get<Screen>(cp.sourceScreen).name;
-                }
-                cpj["sourceScreenName"] = sourceScreenName;
-                cpsJson.push_back(cpj);
-            }
-            pj["calibrationPoints"] = cpsJson;
-
-            projectorsJson.push_back(pj);
-        }
-        project["projectors"] = projectorsJson;
-
-        // Serialize timeline sections. breakFrame is an integer timeline
-        // frame (v24+). The loader migrates pre-v24 microsecond values and
-        // pre-Phase-B `{start, end}` regional entries.
-        json sectionsJson = json::array();
-        for (const auto& sec : timeline.getSections()) {
-            json sj;
-            sj["breakFrame"]  = sec.breakFrame;
-            sj["color"]       = sec.color;
-            sj["fadeSeconds"] = sec.fadeSeconds;
-            sectionsJson.push_back(sj);
-        }
-        project["sections"] = sectionsJson;
-
-        // Serialize cue tags (Phase A — numbered timeline markers, v9).
-        // v24+: cue position is an integer timeline frame under "frame".
-        json cuesJson = json::array();
-        for (const auto& cue : timeline.getCueTags()) {
-            json cj;
-            cj["number"] = cue.number;
-            cj["frame"]  = cue.frame;
-            cj["label"]  = cue.label;
-            cuesJson.push_back(cj);
-        }
-        project["cues"] = cuesJson;
+        const json project = buildProjectJson(timeline, projectMgr);
 
         // Write-temp-then-rename so a crash mid-save can never destroy the
         // previous good project file. See entity/core/AtomicFile.hpp.

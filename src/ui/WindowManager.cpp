@@ -974,8 +974,8 @@ void WindowManager::renderMenuBar() {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 ImGui::SetTooltip(
                     "Closes the current project and returns to the\n"
-                    "Project Launcher (Recent / New / Open). Unsaved\n"
-                    "changes are lost — save first if you want to keep them.");
+                    "Project Launcher (Recent / New / Open). Asks first\n"
+                    "if there are unsaved changes.");
             }
 
             ImGui::Separator();

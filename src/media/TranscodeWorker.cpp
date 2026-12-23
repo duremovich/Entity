@@ -1,8 +1,11 @@
 #include "entity/media/TranscodeWorker.hpp"
 #include "entity/media/HapTranscoder.hpp"
+#include "entity/core/PathUtf8.hpp"
 #include "entity/profile/Tracy.hpp"
 
+#include <filesystem>
 #include <iostream>
+#include <system_error>
 #include <utility>
 
 namespace entity {
@@ -53,9 +56,22 @@ void TranscodeWorker::threadFunc() {
         return !m_cancelRequested.load(std::memory_order_relaxed);
     };
 
+    // The real name only ever holds a finished file: a cancelled or failed
+    // transcode must not be mistaken for a short clip.
+    const std::string partial = m_dstPath + ".partial";
     Result r = Result::Failure;
     try {
-        r = transcodeToHap(m_srcPath, m_dstPath, m_variant, progressCb, m_srcFps);
+        r = transcodeToHap(m_srcPath, partial, m_variant, progressCb, m_srcFps);
+        if (m_cancelRequested.load(std::memory_order_relaxed)) r = Result::Failure;
+        std::error_code ec;
+        if (r == Result::Success) {
+            std::filesystem::rename(utf8ToPath(partial), utf8ToPath(m_dstPath), ec);
+            if (ec) {
+                std::cerr << "TranscodeWorker: could not move the result to " << m_dstPath
+                          << ": " << ec.message() << std::endl;
+                r = Result::Failure;
+            }
+        }
     } catch (const std::exception& e) {
         std::cerr << "TranscodeWorker: exception: " << e.what() << std::endl;
         r = Result::Failure;
@@ -64,12 +80,14 @@ void TranscodeWorker::threadFunc() {
         r = Result::Failure;
     }
 
+    if (r != Result::Success) {
+        std::error_code ec;
+        std::filesystem::remove(utf8ToPath(partial), ec);
+    }
+
     m_result.store(r, std::memory_order_release);
-    const bool cancelled = m_cancelRequested.load(std::memory_order_relaxed);
-    m_state.store(
-        (r == Result::Success && !cancelled) ? TranscodeState::Done
-                                             : TranscodeState::Failed,
-        std::memory_order_release);
+    m_state.store(r == Result::Success ? TranscodeState::Done : TranscodeState::Failed,
+                  std::memory_order_release);
 }
 
 } // namespace entity

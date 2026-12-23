@@ -18,7 +18,9 @@
 #include <thread>
 #include <vector>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <unordered_map>
 
 // Forward declarations
 struct GLFWwindow;
@@ -383,10 +385,8 @@ public:
      * `findMissingMedia(searchDir)` — recursively walks `searchDir`,
      * matches by filename against Managed mediaLibrary entries whose
      * canonical path is missing on disk, and copies the matches into
-     * their canonical content paths. After a successful run that
-     * restored at least one file, the project is reloaded so clip
-     * decode state attaches to the freshly-restored media. Returns
-     * the number of entries successfully restored.
+     * their canonical content paths, then opens them on the clips that
+     * use them. Returns the number of entries restored.
      */
     int rebuildProjectStructure();
     int findMissingMedia(const std::filesystem::path& searchDir);
@@ -395,36 +395,29 @@ public:
      * ADR-0009 — Restore the pre-transcode original for a Managed
      * mediaLibrary entry that has an archive on disk. Wraps
      * ProjectManager::restoreOriginal: cancels any in-flight
-     * TranscodeManager worker keyed by canonicalPath, runs the
-     * archive→canonical swap, reloads the project so the decoder
-     * picks up the new codec.
+     * TranscodeManager worker keyed by canonicalPath, closes the file on
+     * the clips that use it, runs the archive→canonical swap and reopens
+     * them. Unsaved edits stay.
      *
      * Returns true on success.
      */
     bool restoreOriginalMedia(const std::string& canonicalPath);
 
     /**
-     * ADR-0009 — orchestrate a HAP transcode for a registered media
-     * library entry. Branches on `pathKind`:
+     * ADR-0009 — queue a HAP transcode for a registered media library entry.
+     * The worker reads the original where it is and writes into the cache
+     * dir. When it is done (pollTranscodes):
      *
-     *  - Managed: copy `<root>/<canonicalPath>` to
-     *    `<root>/content/<sub>/.archive/<filename>`, then enqueue the
-     *    transcode reading from the (about-to-be-overwritten) source
-     *    and writing to the canonical content path. The original lives
-     *    in `.archive/` after success; archivedOriginal + originalCodec
-     *    are written when the worker reports Done (in pollTranscodes).
-     *  - Linked: legacy behavior — enqueue with the cache dir as
-     *    output. Fields stay on `transcodedPath`.
+     *  - Managed: the original moves to `content/<sub>/.archive/` and the
+     *    transcode takes its place. A cancel, failure or crash before that
+     *    leaves the original untouched.
+     *  - Linked: the cache file is recorded as `transcodedPath`.
      *
-     * No-op (returns false) if no entry is registered for canonicalPath
-     * or if any filesystem step fails. Already-transcoded entries
-     * (Managed: archivedOriginal set; Linked: transcodedPath set) are
-     * also no-ops.
+     * Also the retry for a failed one. Returns false if there is nothing to
+     * do: not in the library, already transcoded, or not a non-HAP video.
      */
     bool scheduleTranscode(const std::string& canonicalPath,
-                           MediaType sourceMediaType,
-                           const std::string& variant = "hap_alpha",
-                           double srcFps = 0.0);
+                           const std::string& variant = "hap_alpha");
 
     /**
      * How to resolve a name collision when Copy-importing into a
@@ -861,9 +854,9 @@ public:
     /**
      * Save flow bound to Ctrl+S / "File > Save Project". Writes to the
      * current project path if one is set; otherwise prompts the user via
-     * Save-As dialog.
+     * Save-As dialog. `onSaved` runs only if the project was written.
      */
-    void saveProjectInteractive();
+    void saveProjectInteractive(std::function<void()> onSaved = {});
 
     /**
      * Save flow bound to Ctrl+Shift+S / "File > Save Project As...". Always
@@ -876,7 +869,7 @@ public:
      * Dialog is async (Issue #21); returns immediately after launching it.
      * The actual save lands on a subsequent frame when the picker completes.
      */
-    void saveProjectAsInteractive();
+    void saveProjectAsInteractive(std::function<void()> onSaved = {});
 
     /**
      * Open flow bound to Ctrl+O / "File > Open Project...". Prompts the
@@ -884,6 +877,21 @@ public:
      * after launching the dialog.
      */
     void openProjectInteractive();
+
+    /**
+     * True if the project differs from what was last loaded or saved. Compares
+     * the whole project, so it costs about as much as a save: ask on a user
+     * action, not every frame.
+     */
+    bool hasUnsavedChanges();
+
+    /**
+     * Run `proceed`, which leaves the current project. With unsaved changes the
+     * user is asked first (Save / Don't Save / Cancel) and it runs after the
+     * answer, or never. For user actions only; scripts and recovery call
+     * loadProject / closeProject / requestExit directly.
+     */
+    void confirmUnsavedChanges(std::function<void()> proceed);
 
     /**
      * Get the current project file path.
@@ -1111,6 +1119,33 @@ private:
 
     // User-facing failure notices (open/save/autosave). Editor thread renders.
     NoticeCenter m_notices;
+
+    // Unsaved-changes prompt. The fingerprint is the project as last loaded or
+    // saved; unset while there is none, "" when it is known to differ.
+    std::optional<std::string> m_savedFingerprint;
+    std::function<void()>      m_unsavedPromptProceed;  // set = prompt is open
+    std::function<void()>      m_afterFrame;            // runs once, between frames
+    void        syncAudioMasterForSave();
+    std::string projectFingerprint();
+    void        markProjectSaved();
+    void        onProjectMoved();  // after a save, which may be to another folder
+    void        renderUnsavedChangesPrompt();
+
+    // Replacing a media file that clips may have open: close it on every clip
+    // that resolves to it, move the files, reopen the same clips.
+    std::vector<entt::entity> closeMediaFile(const std::filesystem::path& absPath);
+    void reopenClips(const std::vector<entt::entity>& clips);
+    void reprobeMedia(const std::string& storedPath);
+
+    // Finished Managed transcodes that could not be moved into place yet.
+    struct TranscodeInstall {
+        int tries{0};
+        std::chrono::steady_clock::time_point nextTry{};
+    };
+    std::unordered_map<std::string, TranscodeInstall> m_transcodeInstalls;
+    // True when the job is finished with, whether it worked or was given up.
+    bool installManagedTranscode(const std::string& canonicalPath,
+                                 const std::string& transcodedPath);
     // Written on the editor thread (launcher enter/exit, project open),
     // read every tick by the show loop — which since issue #76 gates
     // output-window teardown on it (the launcher-idle branch destroys all

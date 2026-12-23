@@ -1,0 +1,12 @@
+{
+    "version": 1,
+    "description": "Runs after ui_unsaved_changes: the layer added last was saved by the prompt, and File > Exit doesn't ask when nothing has changed since loading.",
+    "commands": [
+        {"type": "LoadProject", "filepath": "test_output/ui_unsaved/show.entity"},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 1},
+        {"type": "UiMenuClick", "ref": "//DockSpace Window/File/Exit"},
+        {"type": "WaitSeconds", "count": 5.0},
+        {"type": "AssertProjectPath", "endsWith": "the editor should have exited by now"}
+    ]
+}

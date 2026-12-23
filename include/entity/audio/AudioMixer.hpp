@@ -2,6 +2,7 @@
 #include "entity/audio/AudioRingBuffer.hpp"
 #include <atomic>
 #include <array>
+#include <cstdint>
 #include <vector>
 
 namespace entity {
@@ -24,7 +25,8 @@ public:
     static constexpr size_t MAX_SOURCES = 64;
 
     // Editor-thread: claim/release a slot. registerSource returns false
-    // if all slots are full.
+    // if all slots are full. Once unregisterSource returns, mix() no longer
+    // touches the source and it can be freed.
     bool registerSource(MixSource* src);
     void unregisterSource(MixSource* src);
 
@@ -33,6 +35,7 @@ public:
 
 private:
     std::array<std::atomic<MixSource*>, MAX_SOURCES> m_slots{};
+    std::atomic<uint32_t> m_mixCount{0};  // odd while mix() runs
     // Realtime mix scratch buffer. Owned by the device's realtime thread
     // (mix() is its sole accessor). Preallocated rather than allocated
     // per callback — a heap allocation inside the realtime callback can

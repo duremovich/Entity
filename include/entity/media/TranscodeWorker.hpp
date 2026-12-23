@@ -63,8 +63,8 @@ public:
     const std::string& variant() const    { return m_variant; }
 
     // Control (thread-safe). Cancel is best-effort: the worker will exit at
-    // its next frame boundary, the partial output file is left on disk
-    // (caller is responsible for cleanup) and state flips to Failed.
+    // its next frame boundary, the partial file is deleted and the state
+    // flips to Failed. `dstPath` only ever holds a finished transcode.
     void requestCancel() { m_cancelRequested.store(true, std::memory_order_release); }
     bool cancelRequested() const { return m_cancelRequested.load(std::memory_order_relaxed); }
 

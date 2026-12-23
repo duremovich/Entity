@@ -215,7 +215,7 @@ TEST(ProjectManagerRestoreOriginal, SwapsArchiveIntoCanonicalAndClearsFields) {
     writeFile(projectFile, "{}");
 
     // Set up a Managed entry that's been transcode-replaced: canonical
-    // path holds (fake) HAP bytes; archive holds the original ProRes bytes.
+    // path holds something else by now; archive holds the original ProRes bytes.
     const fs::path canonical = projectFile.parent_path()
                               / "content" / "act1" / "intro.mov";
     const fs::path archive   = projectFile.parent_path()
@@ -239,6 +239,9 @@ TEST(ProjectManagerRestoreOriginal, SwapsArchiveIntoCanonicalAndClearsFields) {
     // Archive is gone (renamed into canonical).
     EXPECT_FALSE(fs::exists(archive));
 
+    // What was there isn't a HAP file, so it is someone's new version: kept.
+    EXPECT_EQ(readFile(archive.parent_path() / "intro (1).mov"), "HAP transcode bytes");
+
     // Entry fields cleared.
     const auto* fresh = pm.findEntry("content/act1/intro.mov");
     ASSERT_NE(fresh, nullptr);
@@ -246,6 +249,34 @@ TEST(ProjectManagerRestoreOriginal, SwapsArchiveIntoCanonicalAndClearsFields) {
     EXPECT_TRUE(fresh->originalCodec.empty());
     EXPECT_TRUE(fresh->transcodedPath.empty());
     EXPECT_EQ(fresh->pathKind, entity::ProjectManager::PathKind::Managed);
+}
+
+// The newest original has the plain archive name, which is the one that a
+// project closed without saving finds again.
+TEST(ProjectManagerInstallTranscode, OlderArchiveMakesRoom) {
+    TempScratch scratch("install");
+    const fs::path projectFile = scratch.root / "project" / "Show.entity";
+    const fs::path content     = projectFile.parent_path() / "content";
+    writeFile(projectFile, "{}");
+    writeFile(content / "a.mov", "new original");
+    writeFile(content / ".archive" / "a.mov", "old original");
+    writeFile(scratch.root / "out.mov", "transcode");
+
+    entity::ProjectManager pm;
+    pm.setProjectPath(projectFile);
+    pm.addMediaFile("content/a.mov", entity::ProjectManager::PathKind::Managed);
+    ASSERT_TRUE(pm.installTranscode("content/a.mov", scratch.root / "out.mov"));
+    EXPECT_EQ(readFile(content / "a.mov"), "transcode");
+    EXPECT_EQ(readFile(content / ".archive" / "a.mov"), "new original");
+    EXPECT_EQ(readFile(content / ".archive" / "a (1).mov"), "old original");
+    EXPECT_EQ(pm.findEntry("content/a.mov")->archivedOriginal, "content/.archive/a.mov");
+
+    // Nothing to install: the original goes back.
+    writeFile(content / "b.mov", "b original");
+    pm.addMediaFile("content/b.mov", entity::ProjectManager::PathKind::Managed);
+    EXPECT_FALSE(pm.installTranscode("content/b.mov", scratch.root / "gone.mov"));
+    EXPECT_EQ(readFile(content / "b.mov"), "b original");
+    EXPECT_TRUE(pm.findEntry("content/b.mov")->archivedOriginal.empty());
 }
 
 TEST(ProjectManagerRestoreOriginal, RefusesIfNoArchiveSet) {

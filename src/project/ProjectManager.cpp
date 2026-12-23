@@ -14,6 +14,7 @@
 #include "entity/components/FrameBuffer.hpp"
 #include "entity/components/AudioSource.hpp"
 #include "entity/media/Decoder.hpp"
+#include "entity/media/TranscodeManager.hpp"  // isHapMediaType
 #include "entity/media/DecodedFrame.hpp"
 #include <algorithm>
 #include <iostream>
@@ -606,6 +607,40 @@ std::string ProjectManager::resolveMediaPath(const std::string& storedPath) cons
     return entity::pathToUtf8(m_projectPath.parent_path() / entity::utf8ToPath(storedPath));
 }
 
+namespace {
+
+// `.archive/<name>` always holds the latest original of `content/<name>`.
+// Earlier ones become `<name> (1)`, `<name> (2)` and so on.
+std::filesystem::path olderArchiveName(const std::filesystem::path& root, const std::filesystem::path& canonicalRel) {
+    const std::filesystem::path dir = canonicalRel.parent_path() / ProjectManager::kArchiveDir;
+    std::error_code ec;
+    for (int i = 1;; ++i) {
+        std::filesystem::path name = canonicalRel.stem();
+        name += " (" + std::to_string(i) + ")";
+        name += canonicalRel.extension();
+        if (!std::filesystem::exists(root / dir / name, ec)) return dir / name;
+    }
+}
+
+}  // namespace
+
+bool ProjectManager::shelveArchive(const std::string& canonicalPath) {
+    namespace fs = std::filesystem;
+    const fs::path root = m_projectPath.parent_path();
+    const fs::path rel  = entity::utf8ToPath(canonicalPath);
+    const fs::path current = root / rel.parent_path() / kArchiveDir / rel.filename();
+    std::error_code ec;
+    if (fs::exists(current, ec)) {
+        fs::rename(current, root / olderArchiveName(root, rel), ec);
+        if (ec) return false;
+    }
+    if (auto* entry = findEntry(canonicalPath)) {
+        entry->archivedOriginal.clear();
+        entry->originalCodec.clear();
+    }
+    return true;
+}
+
 bool ProjectManager::restoreOriginal(const std::string& canonicalPath) {
     namespace fs = std::filesystem;
 
@@ -641,33 +676,35 @@ bool ProjectManager::restoreOriginal(const std::string& canonicalPath) {
         return false;
     }
 
-    // Drop the HAP at the canonical path. The archive (the original) is
-    // about to take its place; HAP is regenerable via re-transcode.
-    if (fs::exists(canonicalAbs, ec)) {
-        fs::remove(canonicalAbs, ec);
+    // Move the HAP aside, put the original in its place, then delete the HAP.
+    // Any step that fails (a file still open, usually) leaves both files.
+    // Anything else at that path was put there since the transcode, and is kept.
+    const bool disposable = isHapMediaType(detectMediaType(entity::pathToUtf8(canonicalAbs)));
+    fs::path asideAbs = canonicalAbs;
+    asideAbs += ".tmp";
+    const bool hadHap = fs::exists(canonicalAbs, ec);
+    if (hadHap) {
+        fs::rename(canonicalAbs, asideAbs, ec);
         if (ec) {
-            std::cerr << "[ProjectManager] restoreOriginal: failed to remove "
+            std::cerr << "[ProjectManager] restoreOriginal: failed to move "
                       << entity::pathToUtf8(canonicalAbs) << ": " << ec.message() << std::endl;
             return false;
         }
     }
-
-    // Move the archive into the canonical location. Same-volume rename is
-    // atomic; cross-volume falls back to copy + remove. (Per-folder
-    // .archive/ is always a sibling under the same root so cross-volume
-    // shouldn't happen in practice — the fallback is paranoia.)
-    std::error_code renameEc;
-    fs::rename(archiveAbs, canonicalAbs, renameEc);
-    if (renameEc) {
-        fs::copy_file(archiveAbs, canonicalAbs,
-                      fs::copy_options::overwrite_existing, ec);
-        if (ec) {
-            std::cerr << "[ProjectManager] restoreOriginal: failed to relocate archive "
-                      << entity::pathToUtf8(archiveAbs) << " -> " << entity::pathToUtf8(canonicalAbs)
-                      << ": " << ec.message() << std::endl;
-            return false;
-        }
-        fs::remove(archiveAbs, ec);  // best-effort
+    fs::rename(archiveAbs, canonicalAbs, ec);
+    if (ec) {
+        std::cerr << "[ProjectManager] restoreOriginal: failed to move archive "
+                  << entity::pathToUtf8(archiveAbs) << " -> " << entity::pathToUtf8(canonicalAbs)
+                  << ": " << ec.message() << std::endl;
+        if (hadHap) fs::rename(asideAbs, canonicalAbs, ec);
+        return false;
+    }
+    if (hadHap && disposable) {
+        fs::remove(asideAbs, ec);
+    } else if (hadHap) {
+        const fs::path rel = entity::utf8ToPath(canonicalPath);
+        fs::create_directories(projectRoot / rel.parent_path() / kArchiveDir, ec);
+        fs::rename(asideAbs, projectRoot / olderArchiveName(projectRoot, rel), ec);
     }
 
     // Reset the entry. transcodedPath / variant are Linked-side fields but
@@ -680,6 +717,68 @@ bool ProjectManager::restoreOriginal(const std::string& canonicalPath) {
     std::cout << "[ProjectManager] Restored original at " << canonicalPath
               << " from archive" << std::endl;
     return true;
+}
+
+bool ProjectManager::installTranscode(const std::string& canonicalPath,
+                                      const std::filesystem::path& transcoded) {
+    namespace fs = std::filesystem;
+    auto* entry = findEntry(canonicalPath);
+    if (!entry || entry->pathKind != PathKind::Managed || m_projectPath.empty()) return false;
+
+    const fs::path root         = m_projectPath.parent_path();
+    const fs::path canonicalRel = entity::utf8ToPath(canonicalPath);
+    const fs::path canonicalAbs = root / canonicalRel;
+    const fs::path archiveDir   = canonicalRel.parent_path() / kArchiveDir;
+    const std::string codec = MediaTypeToString(detectMediaType(entity::pathToUtf8(canonicalAbs)));
+
+    std::error_code ec;
+    fs::create_directories(root / archiveDir, ec);
+    const fs::path archiveRel = archiveDir / canonicalRel.filename();
+    if (!shelveArchive(canonicalPath)) return false;
+
+    fs::rename(canonicalAbs, root / archiveRel, ec);
+    if (ec) {
+        std::cerr << "[ProjectManager] installTranscode: could not archive " << canonicalPath
+                  << ": " << ec.message() << std::endl;
+        return false;
+    }
+    fs::rename(transcoded, canonicalAbs, ec);
+    if (ec) {
+        std::cerr << "[ProjectManager] installTranscode: could not move the transcode to "
+                  << canonicalPath << ": " << ec.message() << std::endl;
+        fs::rename(root / archiveRel, canonicalAbs, ec);
+        return false;
+    }
+    entry->archivedOriginal = entity::pathToUtf8Generic(archiveRel);
+    entry->originalCodec    = codec;
+    return true;
+}
+
+void ProjectManager::reconcileArchives() {
+    namespace fs = std::filesystem;
+    if (m_projectPath.empty()) return;
+    const fs::path root = m_projectPath.parent_path();
+    std::error_code ec;
+    for (auto& entry : m_loadedMediaFiles) {
+        if (entry.pathKind != PathKind::Managed) continue;
+        const fs::path canonicalRel = entity::utf8ToPath(entry.originalPath);
+        if (!fs::exists(root / canonicalRel, ec)) continue;
+
+        if (!entry.archivedOriginal.empty()) {
+            if (!fs::exists(root / entity::utf8ToPath(entry.archivedOriginal), ec)) {
+                entry.archivedOriginal.clear();
+                entry.originalCodec.clear();
+            }
+            continue;
+        }
+        const fs::path archiveRel =
+            canonicalRel.parent_path() / kArchiveDir / canonicalRel.filename();
+        if (!fs::exists(root / archiveRel, ec)) continue;
+        if (!isHapMediaType(detectMediaType(entity::pathToUtf8(root / canonicalRel)))) continue;
+        entry.archivedOriginal = entity::pathToUtf8Generic(archiveRel);
+        entry.originalCodec =
+            MediaTypeToString(detectMediaType(entity::pathToUtf8(root / archiveRel)));
+    }
 }
 
 int ProjectManager::rebuildStructure() {
@@ -814,9 +913,11 @@ ProjectManager::findMissingManagedMedia(const std::filesystem::path& searchDir) 
             std::cerr << "[ProjectManager] findMissingMedia: copy failed "
                       << entity::pathToUtf8(hit->second) << " -> " << entity::pathToUtf8(target)
                       << ": " << ec.message() << std::endl;
+            fs::remove(target, ec);  // a partial copy would pass for the real file
             ++result.stillMissing;
             continue;
         }
+        result.restored.push_back(m.canonical);
         std::cout << "[ProjectManager] findMissingMedia: restored "
                   << m.canonical << " from "
                   << entity::pathToUtf8(hit->second) << std::endl;

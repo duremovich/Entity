@@ -60,10 +60,10 @@ int compareVersionTags(std::string_view a, std::string_view b);
 
 /**
  * Compute the group key for a stored media path (project-relative for
- * Managed entries, absolute for Linked). The key is the directory plus
- * the version-stripped stem; extension is intentionally excluded so
- * `intro_v01.mov` and `intro_v01.mp4` group together (rare but
- * deliberate — same logical media in two containers).
+ * Managed entries, absolute for Linked). The key is the directory, the
+ * version-stripped stem and the extension (case ignored). `logo.png` and
+ * `logo.mov` are different media, and so are `intro_v01.mov` and
+ * `intro_v02.mp4`.
  *
  * Linked and Managed entries with the same base name do NOT cross-group;
  * the caller is expected to scope group enumeration by pathKind. (This

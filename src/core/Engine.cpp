@@ -95,6 +95,7 @@
 #include <cstdio>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <nlohmann/json.hpp>
 
 namespace entity {
@@ -437,7 +438,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         this->saveProjectAsInteractive();
     });
     m_windowManager->setOpenProjectCallback([this](const std::string& filePath) {
-        this->loadProject(filePath);
+        this->confirmUnsavedChanges([this, filePath] { loadProject(filePath); });
     });
 
     // ADR-0009 — File > Close Project. Disabled when no project is open
@@ -446,12 +447,12 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         return m_projectManager && !m_projectManager->projectPath().empty();
     });
     m_windowManager->setCloseProjectCallback([this]() {
-        this->closeProject();
+        this->confirmUnsavedChanges([this] { closeProject(); });
     });
 
     // Set up exit callback
     m_windowManager->setExitCallback([this]() {
-        this->requestExit();
+        this->confirmUnsavedChanges([this] { requestExit(); });
     });
 
     // Set up run script callback
@@ -485,6 +486,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
                 if (errorOut) *errorOut = "Project subsystem not initialized.";
                 return false;
             }
+            syncAudioMasterForSave();
             if (!m_projectManager->saveAsBundle(parentDir, name)) {
                 if (errorOut) {
                     const std::string& why = m_projectManager->lastSaveError();
@@ -494,6 +496,8 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
                 }
                 return false;
             }
+            markProjectSaved();
+            onProjectMoved();
             // Touch Recent so the bundled copy shows up in the launcher's
             // Recent panel — it's the new "current project" the editor is
             // working in.
@@ -1140,6 +1144,7 @@ bool Engine::loadRecoveredProject(const std::filesystem::path& autosavePath,
     const bool ok = loadProject(autosavePath);
     m_loadAdoptPath.clear();
     if (ok) {
+        m_savedFingerprint = "";  // the show file doesn't have this state yet
         m_notices.post(NoticeCenter::Severity::Info,
                        NoticeCenter::Presentation::Toast,
                        "Recovered after a graphics device loss",
@@ -1276,8 +1281,16 @@ void Engine::run() {
     auto lastEditorTick = EditorClock::now();
     m_editorDeltaTime = 0.0;
 
-    while (m_running && !glfwWindowShouldClose(m_window)) {
+    while (m_running) {
         ZoneScopedN("Engine::run iter");
+
+        // The window's close button. Exits right away unless there is
+        // something to save, in which case the prompt decides.
+        if (glfwWindowShouldClose(m_window)) {
+            glfwSetWindowShouldClose(m_window, GLFW_FALSE);
+            confirmUnsavedChanges([this] { m_running = false; });
+            if (!m_running) break;
+        }
 
         // Per-iteration editor delta. Clamped to 50ms so a Win32 modal-loop
         // wake-up (resize, title-bar drag) doesn't dump multiple seconds of
@@ -1500,6 +1513,7 @@ void Engine::run() {
         autoSaveTick(m_timeAuthority ? m_timeAuthority->getDeltaTime() : 0.0);
         pollTranscodes();
         pollProbeCompletions();
+        if (m_afterFrame) std::exchange(m_afterFrame, nullptr)();
 
         FrameMarkNamed("Editor");
     }
@@ -2085,51 +2099,62 @@ void Engine::updateTranscodeCacheDir() {
 void Engine::pollTranscodes() {
     if (!m_transcodeManager || !m_projectManager) return;
 
-    // Snapshot the canonical paths whose Linked-style transcode hasn't
-    // been recorded yet. We re-fetch the entry inside the loop so updates
-    // land on the live entry; the snapshot just avoids iterator
-    // invalidation if setTranscodedPath grows the vector. Managed entries
-    // stay in the snapshot regardless of archivedOriginal — we still want
-    // to observe Done transitions for logging + worker reap.
-    std::vector<std::string> pendingCanonical;
-    pendingCanonical.reserve(m_projectManager->loadedMediaFiles().size());
-    for (const auto& e : m_projectManager->loadedMediaFiles()) {
-        const bool linkedDone = (e.pathKind == ProjectManager::PathKind::Linked
-                                 && !e.transcodedPath.empty());
-        if (linkedDone) continue;
-        pendingCanonical.push_back(e.originalPath);
-    }
+    std::vector<std::string> paths;
+    for (const auto& e : m_projectManager->loadedMediaFiles()) paths.push_back(e.originalPath);
 
-    for (const auto& canonical : pendingCanonical) {
-        auto st = m_transcodeManager->statusOf(canonical);
-        if (!st) continue;
-        if (st->state != TranscodeState::Done) continue;
+    // Failed jobs stay listed: the MediaBin shows them in red with Retry.
+    for (const auto& path : paths) {
+        const auto st = m_transcodeManager->statusOf(path);
+        if (!st || st->state != TranscodeState::Done) continue;
 
-        auto* entry = m_projectManager->findEntry(canonical);
-        if (!entry) continue;
-
-        if (entry->pathKind == ProjectManager::PathKind::Managed) {
-            // Source at canonical content path is now HAP. archivedOriginal
-            // + originalCodec were set in scheduleTranscode pre-flight.
-            // transcodedPath stays empty — for Managed the canonical
-            // path IS the playable file. Just log + reap.
-            std::cout << "[Engine] Transcode done (Managed): " << canonical
-                      << "  archive=" << entry->archivedOriginal << std::endl;
+        if (m_projectManager->findEntry(path)->pathKind == ProjectManager::PathKind::Managed) {
+            if (!installManagedTranscode(path, st->outputPath)) continue;  // try again later
         } else {
-            // Linked: cache-dir output recorded on the entry the way the
-            // legacy code expects.
-            m_projectManager->setTranscodedPath(canonical, st->outputPath,
-                                                st->variant);
-            std::cout << "[Engine] Transcode done (Linked): " << canonical
+            m_projectManager->setTranscodedPath(path, st->outputPath, st->variant);
+            std::cout << "[Engine] Transcode done (Linked): " << path
                       << " -> " << st->outputPath << std::endl;
         }
+        m_transcodeManager->remove(path);
     }
+}
 
-    // Reap Done workers so the manager doesn't grow unbounded across
-    // long sessions. Failed workers stay — the MediaBin shows them in
-    // red + offers Retry, which uses remove(src) to wipe the entry
-    // before enqueuing a fresh attempt.
-    m_transcodeManager->clearDone();
+bool Engine::installManagedTranscode(const std::string& canonicalPath,
+                                     const std::string& transcodedPath) {
+    // Something else may have the file open for a moment: the metadata probe, a
+    // virus scanner, a sync client. Each try interrupts the clips that play it,
+    // so the wait doubles: about four minutes in all.
+    static constexpr int  kMaxTries   = 9;
+    static constexpr auto kFirstRetry = std::chrono::seconds(1);
+
+    auto& install = m_transcodeInstalls[canonicalPath];
+    const auto now = std::chrono::steady_clock::now();
+    if (now < install.nextTry) return false;
+
+    const auto clips = closeMediaFile(
+        entity::utf8ToPath(m_projectManager->resolveMediaPath(canonicalPath)));
+    const std::filesystem::path transcoded = entity::utf8ToPath(transcodedPath);
+    const bool ok = m_projectManager->installTranscode(canonicalPath, transcoded);
+    reopenClips(clips);
+
+    if (ok) {
+        reprobeMedia(canonicalPath);
+        std::cout << "[Engine] Transcode done (Managed): " << canonicalPath
+                  << "  archive=" << m_projectManager->findEntry(canonicalPath)->archivedOriginal
+                  << std::endl;
+    } else if (++install.tries < kMaxTries) {
+        install.nextTry = now + kFirstRetry * (1 << (install.tries - 1));
+        return false;
+    } else {
+        std::error_code ec;
+        std::filesystem::remove(transcoded, ec);
+        m_notices.post(NoticeCenter::Severity::Warning, NoticeCenter::Presentation::Toast,
+                       "Transcode not used",
+                       "\"" + canonicalPath + "\" could not be replaced by its HAP version. "
+                       "Another program may have it open. The original is unchanged.",
+                       "transcode-install");
+    }
+    m_transcodeInstalls.erase(canonicalPath);
+    return true;
 }
 
 const std::vector<ProjectManager::MediaLibraryEntry>& Engine::getLoadedMediaFiles() const {
@@ -2279,10 +2304,10 @@ void Engine::resolvePendingImport(ImportMode mode,
     if (m_projectManager) {
         m_projectManager->addMediaFile(canonicalPath, importedKind);
     }
-    if (m_probeWorker) m_probeWorker->enqueue(canonicalPath);
+    reprobeMedia(canonicalPath);
 
     if (p.transcodeEligible && transcode) {
-        scheduleTranscode(canonicalPath, p.mediaType);
+        scheduleTranscode(canonicalPath);
     } else {
         ingestVideoClip(canonicalPath, p.mediaType);
     }
@@ -2310,10 +2335,10 @@ void Engine::resolvePendingMediaDuplicate(DuplicateResolution resolution) {
     if (m_projectManager) {
         m_projectManager->addMediaFile(canonicalPath, importedKind);
     }
-    if (m_probeWorker) m_probeWorker->enqueue(canonicalPath);
+    reprobeMedia(canonicalPath);
 
     if (p.transcodeEligible && p.transcode) {
-        scheduleTranscode(canonicalPath, p.mediaType);
+        scheduleTranscode(canonicalPath);
     } else {
         ingestVideoClip(canonicalPath, p.mediaType);
     }
@@ -2738,6 +2763,7 @@ void Engine::render() {
 
         // Open/save/autosave failure notices (modal or toast).
         m_notices.render();
+        renderUnsavedChangesPrompt();
 
         // End ImGui frame and render UI
         m_renderer->endImGuiFrame();
@@ -3431,37 +3457,41 @@ bool Engine::restoreOriginalMedia(const std::string& canonicalPath) {
         m_transcodeManager->remove(canonicalPath);
     }
 
-    if (!m_projectManager->restoreOriginal(canonicalPath)) {
-        return false;
-    }
+    m_transcodeInstalls.erase(canonicalPath);
 
-    // Reload the project so DecodeSystem opens the now-original-codec
-    // file with the right decoder. Same pattern as findMissingMedia.
-    if (!m_projectManager->projectPath().empty()) {
-        const auto path = m_projectManager->projectPath();
-        std::cout << "[Engine] Reloading project after restoring " << canonicalPath
-                  << std::endl;
-        loadProject(path);
+    // Swap the file under the clips that use it. The rest of the project, and
+    // any unsaved edits, stay as they are.
+    const auto clips = closeMediaFile(
+        entity::utf8ToPath(m_projectManager->resolveMediaPath(canonicalPath)));
+    const bool ok = m_projectManager->restoreOriginal(canonicalPath);
+    reopenClips(clips);
+    if (ok) {
+        reprobeMedia(canonicalPath);
+    } else {
+        m_notices.post(NoticeCenter::Severity::Error, NoticeCenter::Presentation::Modal,
+                       "Could not restore the original",
+                       "\"" + canonicalPath + "\" was not changed. The archived original is "
+                       "missing, or another program has one of the files open.");
     }
-    return true;
+    return ok;
 }
 
 int Engine::findMissingMedia(const std::filesystem::path& searchDir) {
     if (!m_projectManager) return 0;
-    auto result = m_projectManager->findMissingManagedMedia(searchDir);
+    const auto result = m_projectManager->findMissingManagedMedia(searchDir);
+    if (result.copied == 0) return 0;
 
-    // If we restored at least one file, reload the project so the per-clip
-    // decode state attaches to the now-resolvable media. Without this,
-    // ClipDecodeState was never emplaced (loadProject's media callback
-    // returns early when the file doesn't exist), so the freshly-restored
-    // file wouldn't actually decode until a manual reload.
-    if (result.copied > 0 && !m_projectManager->projectPath().empty()) {
-        const auto path = m_projectManager->projectPath();
-        std::cout << "[Engine] Reloading project after restoring "
-                  << result.copied << " files." << std::endl;
-        loadProject(path);
+    // A clip whose file was missing never got a decoder. Open the ones that
+    // can be opened now; the rest of the project stays as it is.
+    for (const auto& path : result.restored) reprobeMedia(path);
+    std::vector<entt::entity> clips;
+    for (auto [e, clip] : m_registry.view<Clip>(entt::exclude<ClipDecodeState>).each()) {
+        std::error_code ec;
+        if (std::filesystem::exists(entity::utf8ToPath(resolveMediaPath(clip.filepath)), ec)) {
+            clips.push_back(e);
+        }
     }
-
+    reopenClips(clips);
     return result.copied;
 }
 
@@ -3500,92 +3530,34 @@ int Engine::collectLinkedIntoProject(const std::string& subfolder) {
     return result.collected;
 }
 
-bool Engine::scheduleTranscode(const std::string& canonicalPath,
-                                MediaType sourceMediaType,
-                                const std::string& variant,
-                                double srcFps) {
-    namespace fs = std::filesystem;
-
+bool Engine::scheduleTranscode(const std::string& canonicalPath, const std::string& variant) {
     if (!m_projectManager || !m_transcodeManager) return false;
-    auto* entry = m_projectManager->findEntry(canonicalPath);
+    const auto* entry = m_projectManager->findEntry(canonicalPath);
     if (!entry) {
         std::cerr << "[Engine] scheduleTranscode: " << canonicalPath
                   << " is not in the media library" << std::endl;
         return false;
     }
-
-    // Skip if already transcoded. Two indicators per pathKind:
-    if (entry->pathKind == ProjectManager::PathKind::Managed &&
-        !entry->archivedOriginal.empty()) {
-        return false;  // Managed: source replaced; archive present.
+    if (entry->pathKind == ProjectManager::PathKind::Linked && !entry->transcodedPath.empty()) {
+        return false;  // already has one
     }
-    if (entry->pathKind == ProjectManager::PathKind::Linked &&
-        !entry->transcodedPath.empty()) {
-        return false;  // Linked: cache-dir transcode recorded.
-    }
-
     const std::string srcAbs = m_projectManager->resolveMediaPath(canonicalPath);
-    if (srcAbs.empty()) return false;
-
-    if (entry->pathKind == ProjectManager::PathKind::Linked) {
-        // Legacy path — output goes into the project (or temp) cache dir.
-        // Worker reads source, writes hashed-name HAP file. setTranscodedPath
-        // fires from pollTranscodes when the worker finishes.
-        m_transcodeManager->enqueue(srcAbs, variant, srcFps);
-        std::cout << "[Engine] Queued Linked transcode for " << canonicalPath
-                  << " (cache dir output)" << std::endl;
-        return true;
-    }
-
-    // Managed: archive original, transcode replaces source at canonical path.
-    const fs::path projectRoot = m_projectManager->projectPath().parent_path();
-    const fs::path canonicalRel = entity::utf8ToPath(canonicalPath);
-    const fs::path srcAbsPath = entity::utf8ToPath(srcAbs);
-
-    const fs::path archiveDirRel =
-        canonicalRel.parent_path() / ProjectManager::kArchiveDir;
-    const fs::path archiveDirAbs = projectRoot / archiveDirRel;
-    const fs::path archiveAbs = archiveDirAbs / canonicalRel.filename();
-
     std::error_code ec;
-    fs::create_directories(archiveDirAbs, ec);
-    if (ec) {
-        std::cerr << "[Engine] scheduleTranscode: failed to create archive dir "
-                  << entity::pathToUtf8(archiveDirAbs) << ": " << ec.message() << std::endl;
+    if (!std::filesystem::exists(entity::utf8ToPath(srcAbs), ec) ||
+        !isTranscodable(detectMediaType(srcAbs))) {
         return false;
     }
 
-    // Copy (don't move) so a transcode failure leaves both source and archive
-    // intact. The transcode then overwrites the source at the canonical path.
-    // overwrite_existing covers the rare case of a re-import or retry.
-    fs::copy_file(srcAbsPath, archiveAbs, fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-        std::cerr << "[Engine] scheduleTranscode: failed to archive "
-                  << entity::pathToUtf8(srcAbsPath) << " -> " << entity::pathToUtf8(archiveAbs)
-                  << ": " << ec.message() << std::endl;
-        return false;
+    // A failed job stays listed so the MediaBin can show it; this is a retry.
+    if (const auto st = m_transcodeManager->statusOf(canonicalPath);
+        st && st->state == TranscodeState::Failed) {
+        m_transcodeManager->remove(canonicalPath);
     }
 
-    // Stash the archive metadata on the entry now (relative to project root)
-    // so a crash mid-transcode leaves a project file that still knows where
-    // the original is. originalCodec records the pre-transcode media type.
-    fs::path archiveRel = fs::relative(archiveAbs, projectRoot, ec);
-    entry->archivedOriginal =
-        ec ? entity::pathToUtf8Generic(archiveAbs) : entity::pathToUtf8Generic(archiveRel);
-    entry->originalCodec = MediaTypeToString(sourceMediaType);
-
-    // Worker reads from the archive copy and writes to the canonical
-    // content path, overwriting the source. The TranscodeManager is
-    // keyed by canonicalPath (the user-meaningful identity) rather
-    // than archiveAbs — that keeps statusOf / remove / pollTranscodes
-    // calls in MediaBin and Engine working off entry.originalPath the
-    // same way they do for Linked entries.
-    m_transcodeManager->enqueue(entity::pathToUtf8(archiveAbs), variant, srcFps,
-                                /*explicitDstPath=*/srcAbs,
-                                /*explicitKey=*/canonicalPath);
-    std::cout << "[Engine] Queued Managed transcode for " << canonicalPath
-              << " (archived original to " << entry->archivedOriginal << ")"
-              << std::endl;
+    // The source is only read, for both kinds of media. pollTranscodes puts a
+    // Managed file's transcode in its place once it is complete.
+    m_transcodeManager->enqueue(srcAbs, variant, /*srcFps=*/0.0, /*explicitKey=*/canonicalPath);
+    std::cout << "[Engine] Queued transcode for " << canonicalPath << std::endl;
     return true;
 }
 
@@ -3658,12 +3630,29 @@ std::string Engine::applyImportMode(const std::string& sourceAbsolutePath,
         if (resolution == DuplicateResolution::KeepBoth) {
             target = nextNonCollidingPath(targetDir, source);
         }
-        // Replace: leave `target` pointing at the existing file; the
-        // copy below uses overwrite_existing.
     }
 
-    fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+    // Copied under another name first: a copy that fails halfway must not cost
+    // the file that is there now.
+    fs::path incoming = target;
+    incoming += ".tmp";
+    fs::copy_file(source, incoming, fs::copy_options::overwrite_existing, ec);
+    if (!ec && fs::exists(target)) {
+        // Replace. A job for the old file would later overwrite the new one,
+        // and the old archive is not this file's original.
+        const std::string key = entity::pathToUtf8Generic(fs::relative(target, projectRoot));
+        if (m_transcodeManager) m_transcodeManager->remove(key);
+        m_transcodeInstalls.erase(key);
+        const auto clips = closeMediaFile(target);
+        fs::rename(incoming, target, ec);
+        if (!ec) m_projectManager->shelveArchive(key);
+        reopenClips(clips);
+    } else if (!ec) {
+        fs::rename(incoming, target, ec);
+    }
     if (ec) {
+        std::error_code ignored;
+        fs::remove(incoming, ignored);
         std::cerr << "[Engine] Failed to copy " << entity::pathToUtf8(source) << " -> "
                   << entity::pathToUtf8(target) << ": " << ec.message()
                   << "; falling back to Link." << std::endl;
@@ -4056,8 +4045,7 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
     // Transcode decision (only meaningful for non-HAP video that we have
     // a transcoder for; PNG sequences stay on the CPU path).
     const bool transcodeEligible =
-        !isHapMediaType(mediaType) &&
-        mediaType == MediaType::VideoProRes4444 &&
+        isTranscodable(mediaType) &&
         m_projectManager && m_transcodeManager;
     bool transcodeDecided = !transcodeEligible;
     bool resolvedTranscode = false;
@@ -4109,9 +4097,9 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
     if (m_projectManager) {
         m_projectManager->addMediaFile(canonicalPath, importedKind);
     }
-    if (m_probeWorker) m_probeWorker->enqueue(canonicalPath);
+    reprobeMedia(canonicalPath);
     if (transcodeEligible && resolvedTranscode) {
-        scheduleTranscode(canonicalPath, mediaType);
+        scheduleTranscode(canonicalPath);
     } else {
         ingestVideoClip(canonicalPath, mediaType);
     }
@@ -4831,14 +4819,106 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
     std::cout << "========================================\n" << std::endl;
 }
 
+void Engine::syncAudioMasterForSave() {
+    // ProjectSerializer writes these without an Engine* parameter.
+    if (!m_audioEngine || !m_projectManager) return;
+    m_projectManager->setAudioMasterGain(m_audioEngine->masterGain());
+    m_projectManager->setAudioMasterMute(m_audioEngine->masterMute());
+}
+
+std::string Engine::projectFingerprint() {
+    if (!m_timeline || !m_projectManager) return {};
+    syncAudioMasterForSave();
+    return ProjectSerializer::contentFingerprint(*m_timeline, m_projectManager);
+}
+
+void Engine::onProjectMoved() {
+    if (!m_transcodeManager || !m_projectManager) return;
+    const std::filesystem::path root = m_projectManager->projectPath().parent_path();
+    if (m_transcodeManager->cacheDir().parent_path().parent_path() == root) return;
+
+    // Jobs write to the old project's cache, for the old project's files.
+    std::vector<std::string> unfinished;
+    for (const auto& e : m_projectManager->loadedMediaFiles()) {
+        const auto st = m_transcodeManager->statusOf(e.originalPath);
+        if (st && st->state != TranscodeState::Failed) unfinished.push_back(e.originalPath);
+    }
+    m_transcodeManager->joinAll();
+    m_transcodeInstalls.clear();
+    updateTranscodeCacheDir();
+    for (const auto& path : unfinished) scheduleTranscode(path);
+}
+
+void Engine::markProjectSaved() {
+    m_savedFingerprint = projectFingerprint();
+}
+
+bool Engine::hasUnsavedChanges() {
+    if (m_showLauncher || !m_timeline || !m_projectManager) return false;
+    if (m_savedFingerprint) {
+        const std::string now = projectFingerprint();
+        return now.empty() || now != *m_savedFingerprint;  // empty: could not be compared
+    }
+    // Never loaded or saved: worth asking about once there is a layer.
+    for (entt::entity track : m_timeline->getTracks()) {
+        const auto* tt = m_registry.try_get<TimelineTrack>(track);
+        if (tt && !tt->isEmpty()) return true;
+    }
+    return false;
+}
+
+void Engine::confirmUnsavedChanges(std::function<void()> proceed) {
+    if (!hasUnsavedChanges()) {
+        proceed();
+        return;
+    }
+    m_unsavedPromptProceed = std::move(proceed);
+}
+
+void Engine::renderUnsavedChangesPrompt() {
+    if (!m_unsavedPromptProceed) return;
+    // Two modals at the same level keep closing each other; these come first.
+    if (m_notices.hasModal() || m_showProjectLoadModal) return;
+    static constexpr const char* kTitle = "Unsaved changes";
+    if (!ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
+
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                            ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(kTitle, nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize |
+                                    ImGuiWindowFlags_NoSavedSettings)) {
+        return;
+    }
+    const std::string name = entity::pathToUtf8(getProjectPath().filename());
+    ImGui::Text("Save the changes to %s?", name.empty() ? "this project" : name.c_str());
+    ImGui::TextDisabled("They will be lost otherwise.");
+    ImGui::Spacing();
+
+    const ImVec2 size(110.0f, 0.0f);
+    const bool save = ImGui::Button("Save", size);
+    ImGui::SameLine();
+    const bool discard = ImGui::Button("Don't Save", size);
+    ImGui::SameLine();
+    const bool cancel = ImGui::Button("Cancel", size);
+    if (save || discard || cancel) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (!save && !discard && !cancel) return;
+
+    // Runs after this frame: closing or loading a project mid-frame would pull
+    // entities out from under the windows still to be drawn.
+    auto proceed = std::exchange(m_unsavedPromptProceed, nullptr);
+    if (save) {
+        saveProjectInteractive([this, proceed = std::move(proceed)] {
+            m_afterFrame = proceed;
+        });
+    } else if (discard) {
+        m_afterFrame = std::move(proceed);
+    }
+}
+
 bool Engine::saveProject(const std::filesystem::path& filepath) {
     if (!m_projectManager) return false;
-    // Snapshot master audio state into ProjectManager so ProjectSerializer
-    // can write it without an Engine* parameter.
-    if (m_audioEngine) {
-        m_projectManager->setAudioMasterGain(m_audioEngine->masterGain());
-        m_projectManager->setAudioMasterMute(m_audioEngine->masterMute());
-    }
+    syncAudioMasterForSave();
 
     // Phase 11: capture the editor layout (ImGui dock ini + visibility + lock +
     // focused tabs) into ProjectManager as an opaque JSON blob so the showfile
@@ -4848,7 +4928,8 @@ bool Engine::saveProject(const std::filesystem::path& filepath) {
 
     bool ok = m_projectManager->save(filepath);
     if (ok) {
-        updateTranscodeCacheDir();
+        markProjectSaved();
+        onProjectMoved();
     } else {
         // Every save entry point (Ctrl+S, Save As, scripts) lands here, and
         // most of them drop the return value, so tell the user directly.
@@ -4933,6 +5014,12 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     }
     const std::filesystem::path projectFile = m_projectManager->projectPath();
 
+    // Jobs are keyed by library path, which can name another file in this
+    // project. The policy below queues again what is still wanted.
+    if (m_transcodeManager) m_transcodeManager->joinAll();
+    m_transcodeInstalls.clear();
+    m_projectManager->reconcileArchives();
+
     // ADR-0028: rebind RemotePatch components to RemoteControlStore slots.
     // storeSlot is runtime-only and not persisted; the serializer leaves it
     // at -1 on load. This call resets the store and allocates fresh slots.
@@ -4981,26 +5068,18 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     // Re-queue library entries whose transcoded side is missing, IFF the
     // project's policy is AlwaysTranscode. Ask/NeverTranscode projects
     // don't get silent re-transcode kicks on load — respect the user's
-    // earlier decision. ADR-0009: skip Managed entries with archivedOriginal
-    // set (the source has already been transcode-replaced) AND probe
-    // through resolveMediaPath so detectMediaType reads the right file
-    // for Managed entries.
+    // earlier decision.
     if (m_transcodeManager &&
         m_projectManager->nonHapImportPolicy() ==
             ProjectManager::NonHapImportPolicy::AlwaysTranscode) {
         // Iterate by canonical path; scheduleTranscode does the rest of
-        // the policy work (skip-if-already-transcoded for both kinds).
+        // the policy work (skips images, HAP and what is already transcoded).
         std::vector<std::string> candidates;
         for (const auto& entry : m_projectManager->loadedMediaFiles()) {
             candidates.push_back(entry.originalPath);
         }
         for (const auto& canonical : candidates) {
-            const std::string srcAbs = m_projectManager->resolveMediaPath(canonical);
-            const MediaType mt = detectMediaType(srcAbs);
-            if (mt == MediaType::Unknown) continue;
-            if (isHapMediaType(mt)) continue;
-            const double srcFps = (mt == MediaType::PNGSequence) ? 30.0 : 0.0;
-            if (scheduleTranscode(canonical, mt, "hap_alpha", srcFps)) {
+            if (scheduleTranscode(canonical)) {
                 std::cout << "[Engine] Re-enqueued transcode for " << canonical << std::endl;
             }
         }
@@ -5031,13 +5110,11 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
 
     // Async metadata probe: every library entry feeds the
     // MediaProbeWorker so MediaBin can render rows immediately and
-    // fill in codec/resolution/framerate as the worker drains. Reset
-    // counters first so the modal's progress bar starts at 0/N for
-    // this load. Cached probes from a previous in-session load are
-    // preserved (resetCounters doesn't drop m_results), so already-
-    // probed paths return instantly via tryGet.
+    // fill in codec/resolution/framerate as the worker drains. Results
+    // from the previous project go first: the same relative path is
+    // another file here.
     if (m_probeWorker) {
-        m_probeWorker->resetCounters();
+        m_probeWorker->clear();
         for (const auto& entry : m_projectManager->loadedMediaFiles()) {
             // v12 — seed from cache when the on-disk file matches the
             // last-saved size+mtime; otherwise enqueue a fresh probe.
@@ -5191,6 +5268,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     if (m_contentScanner && !projectFile.empty()) {
         m_contentScanner->start(projectFile.parent_path());
     }
+    markProjectSaved();
     return true;
 }
 
@@ -5222,13 +5300,14 @@ void Engine::closeProject() {
     //    reconciliation sweep destroys the windows once the entities vanish
     //    from the snapshot.
 
-    // 2. Join any in-flight transcode workers. requestCancel() + join
-    //    via destructors. Partial outputs on disk are harmless — the
-    //    worker writes to a deterministic path and a future re-import
-    //    will overwrite or skip via the existing dedupe.
+    // 2. Cancel and join any in-flight transcode workers. They delete
+    //    their unfinished output.
     if (m_transcodeManager) {
         m_transcodeManager->joinAll();
     }
+    m_transcodeInstalls.clear();
+    if (m_probeWorker) m_probeWorker->clear();
+    m_savedFingerprint.reset();
 
     // 3. Wipe the timeline (clips + tracks + sections + selection +
     //    play/stop state).
@@ -5492,26 +5571,26 @@ void Engine::drainContentScannerDeltas() {
     }
 }
 
-void Engine::saveProjectInteractive() {
+void Engine::saveProjectInteractive(std::function<void()> onSaved) {
     if (!m_projectManager) return;
     const auto& currentPath = m_projectManager->projectPath();
     if (currentPath.empty()) {
-        saveProjectAsInteractive();
+        saveProjectAsInteractive(std::move(onSaved));
         return;
     }
-    saveProject(currentPath);
+    if (saveProject(currentPath) && onSaved) onSaved();
 }
 
-void Engine::saveProjectAsInteractive() {
+void Engine::saveProjectAsInteractive(std::function<void()> onSaved) {
     if (!m_windowManager || !m_projectManager) return;
     std::string suggested = m_projectManager->projectPath().empty()
                                 ? std::string{}
                                 : entity::pathToUtf8(m_projectManager->projectPath());
     m_windowManager->saveProjectFileDialog(
         suggested,
-        [this](const std::string& chosen) {
+        [this, onSaved = std::move(onSaved)](const std::string& chosen) {
             if (chosen.empty()) return;  // Cancelled
-            saveProject(chosen);
+            if (saveProject(chosen) && onSaved) onSaved();
         });
 }
 
@@ -5520,7 +5599,7 @@ void Engine::openProjectInteractive() {
     m_windowManager->openProjectFileDialog(
         [this](const std::string& chosen) {
             if (chosen.empty()) return;  // Cancelled
-            loadProject(chosen);
+            confirmUnsavedChanges([this, chosen] { loadProject(chosen); });
         });
 }
 
@@ -5547,12 +5626,23 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
         std::cerr << "[Engine] Clip component not found for entity" << std::endl;
         return;
     }
-    clip->loaded = true;
+    // Not always what the clip was made from: a transcode, a restored original
+    // or a newer version may be in its place now.
+    clip->loaded           = true;
+    clip->mediaType        = mediaType;
+    clip->width            = decoder->getWidth();
+    clip->height           = decoder->getHeight();
+    clip->hasAlpha         = decoder->hasAlpha();
+    clip->totalMediaFrames = decoder->getDuration();
+    if (clip->totalMediaFrames > 0 && clip->mediaOutFrame >= clip->totalMediaFrames) {
+        clip->mediaOutFrame = clip->totalMediaFrames - 1;
+    }
 
-    // The probe may have finished since the source clip was imported.
+    // As on project load: always there, and AudioSystem finds out whether the
+    // file has sound. The probe may have finished since the clip was made.
+    auto& audio = m_registry.get_or_emplace<AudioSource>(clipEntity);
     if (m_probeWorker) {
         if (auto probe = m_probeWorker->tryGet(filepath)) {
-            auto& audio = m_registry.get_or_emplace<AudioSource>(clipEntity);
             audio.hasAudioStream   = probe->hasAudio;
             audio.sourceSampleRate = probe->audioSampleRate;
             audio.sourceChannels   = probe->audioChannels;
@@ -5582,6 +5672,44 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
     state.lastDecodedFrame = UINT32_MAX;  // Force decode on first frame
 
     std::cout << "[Engine] New clip resources created successfully" << std::endl;
+}
+
+std::vector<entt::entity> Engine::closeMediaFile(const std::filesystem::path& absPath) {
+    std::vector<entt::entity> clips;
+    for (auto [e, clip] : m_registry.view<Clip>().each()) {
+        if (entity::utf8ToPath(resolveMediaPath(clip.filepath)) == absPath) clips.push_back(e);
+    }
+    for (entt::entity e : clips) {
+        destroyClipWorker(e);
+        if (m_audioSystem) m_audioSystem->destroyClipWorker(e);
+        m_registry.remove<ClipDecodeState>(e);
+        m_registry.get<Clip>(e).loaded = false;
+        if (auto* vt = m_registry.try_get<VideoTexture>(e)) {
+            vt->currentFrame = nullptr;
+            vt->needsUpload  = false;
+        }
+    }
+    return clips;
+}
+
+void Engine::reopenClips(const std::vector<entt::entity>& clips) {
+    for (entt::entity e : clips) {
+        // By value: onClipCreated adds components.
+        const std::string filepath = m_registry.get<Clip>(e).filepath;
+        onClipCreated(e, filepath);
+    }
+}
+
+void Engine::reprobeMedia(const std::string& storedPath) {
+    if (!m_probeWorker) return;
+    if (auto* entry = m_projectManager ? m_projectManager->findEntry(storedPath) : nullptr) {
+        entry->lastProbeSizeBytes = 0;
+        entry->lastProbeMtimeUnix = 0;
+        entry->cachedProbe        = {};
+        entry->missingOnDisk      = false;
+    }
+    m_probeWorker->forget(storedPath);
+    m_probeWorker->enqueue(storedPath);
 }
 
 void Engine::destroyClipWorker(entt::entity clipEntity) {

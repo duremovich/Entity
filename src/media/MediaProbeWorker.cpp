@@ -98,6 +98,12 @@ MediaProbeWorker::~MediaProbeWorker() {
     if (m_thread.joinable()) m_thread.join();
 }
 
+std::uint64_t MediaProbeWorker::claim(const std::string& storedPath) {
+    const auto [it, inserted] = m_known.try_emplace(storedPath, m_lastTicket + 1);
+    if (!inserted) return 0;
+    return ++m_lastTicket;
+}
+
 void MediaProbeWorker::enqueue(const std::string& storedPath) {
     if (storedPath.empty()) return;
 
@@ -110,9 +116,9 @@ void MediaProbeWorker::enqueue(const std::string& storedPath) {
 
     {
         std::lock_guard<std::mutex> lk(m_queueMutex);
-        if (m_known.count(storedPath)) return;  // already queued / done
-        m_known.insert(storedPath);
-        m_queue.push_back({storedPath, std::move(abs)});
+        const std::uint64_t ticket = claim(storedPath);
+        if (ticket == 0) return;  // already queued / done
+        m_queue.push_back({storedPath, std::move(abs), ticket});
     }
     m_pending.fetch_add(1, std::memory_order_relaxed);
     m_totalSinceReset.fetch_add(1, std::memory_order_relaxed);
@@ -162,8 +168,7 @@ bool MediaProbeWorker::enqueueOrSeed(const std::string& storedPath,
             }
             {
                 std::lock_guard<std::mutex> lk(m_queueMutex);
-                if (m_known.count(storedPath)) return true;  // already seeded / probed
-                m_known.insert(storedPath);
+                if (claim(storedPath) == 0) return true;  // already seeded / probed
             }
             {
                 std::unique_lock<std::shared_mutex> wlk(m_resultsMutex);
@@ -190,9 +195,9 @@ bool MediaProbeWorker::enqueueOrSeed(const std::string& storedPath,
     // Re-probe path. Mirrors enqueue() but re-uses the abs we resolved.
     {
         std::lock_guard<std::mutex> lk(m_queueMutex);
-        if (m_known.count(storedPath)) return false;
-        m_known.insert(storedPath);
-        m_queue.push_back({storedPath, std::move(abs)});
+        const std::uint64_t ticket = claim(storedPath);
+        if (ticket == 0) return false;
+        m_queue.push_back({storedPath, std::move(abs), ticket});
     }
     m_pending.fetch_add(1, std::memory_order_relaxed);
     m_totalSinceReset.fetch_add(1, std::memory_order_relaxed);
@@ -227,18 +232,33 @@ std::size_t MediaProbeWorker::totalEnqueuedSinceReset() const noexcept {
     return m_totalSinceReset.load(std::memory_order_relaxed);
 }
 
-void MediaProbeWorker::resetCounters() {
-    // Reset ONLY counters; m_results / m_known stay (cached probes are
-    // still correct). doneSinceReset and totalSinceReset are paired so
-    // the UI can render "X / Y" with X<=Y at all times.
+void MediaProbeWorker::clear() {
+    std::lock_guard<std::mutex> lk(m_queueMutex);
+    m_pending.fetch_sub(m_queue.size(), std::memory_order_relaxed);
+    m_queue.clear();
+    m_known.clear();
+    {
+        std::unique_lock<std::shared_mutex> wlk(m_resultsMutex);
+        m_results.clear();
+    }
+    {
+        std::lock_guard<std::mutex> flk(m_freshMutex);
+        m_freshlyCompleted.clear();
+    }
     m_doneSinceReset.store(0, std::memory_order_relaxed);
     m_totalSinceReset.store(0, std::memory_order_relaxed);
-    // m_pending is the live count of outstanding work and stays
-    // accurate across resets; if any items are still queued they keep
-    // counting toward both m_pending and the next batch's totals as
-    // they get re-counted via enqueue's fetch_add. (In practice
-    // resetCounters is called when m_pending == 0 — at the start of a
-    // fresh load.)
+}
+
+void MediaProbeWorker::forget(const std::string& storedPath) {
+    std::lock_guard<std::mutex> lk(m_queueMutex);
+    m_known.erase(storedPath);
+    {
+        std::unique_lock<std::shared_mutex> wlk(m_resultsMutex);
+        m_results.erase(storedPath);
+    }
+    std::lock_guard<std::mutex> flk(m_freshMutex);
+    std::erase_if(m_freshlyCompleted,
+                  [&](const CompletedProbe& p) { return p.storedPath == storedPath; });
 }
 
 void MediaProbeWorker::runLoop() {
@@ -267,16 +287,21 @@ void MediaProbeWorker::runLoop() {
         const std::int64_t mt = stat ? stat->mtimeUnix : 0;
 
         {
-            std::unique_lock<std::shared_mutex> wlk(m_resultsMutex);
-            m_results.emplace(entry.storedPath, info);  // copy (fresh queue below)
-        }
-        {
-            std::lock_guard<std::mutex> lk(m_freshMutex);
-            m_freshlyCompleted.push_back(
-                {entry.storedPath, std::move(info), sz, mt});
+            // Held across both writes so clear() / forget() can't fall between.
+            std::lock_guard<std::mutex> lk(m_queueMutex);
+            const auto known = m_known.find(entry.storedPath);
+            if (known != m_known.end() && known->second == entry.ticket) {
+                {
+                    std::unique_lock<std::shared_mutex> wlk(m_resultsMutex);
+                    m_results.insert_or_assign(entry.storedPath, info);
+                }
+                std::lock_guard<std::mutex> flk(m_freshMutex);
+                m_freshlyCompleted.push_back(
+                    {entry.storedPath, std::move(info), sz, mt});
+                m_doneSinceReset.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         m_pending.fetch_sub(1, std::memory_order_relaxed);
-        m_doneSinceReset.fetch_add(1, std::memory_order_relaxed);
     }
 }
 

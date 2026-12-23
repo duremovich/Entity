@@ -59,6 +59,7 @@ public:
     std::vector<Notice> snapshot() const;
     std::size_t count() const;
     bool hasKey(std::string_view key) const;
+    bool hasModal() const;
 
     /// Draw queued notices with ImGui. Must be called between an ImGui
     /// NewFrame/Render pair on the editor thread.
