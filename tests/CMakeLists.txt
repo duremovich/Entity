@@ -395,6 +395,11 @@ set_tests_properties(integration_show_thread_advances PROPERTIES
 # audio seek storm at stall entry. Requires tests/fixtures/audio/tone_1khz.mov.
 entity_add_integration_test(decode_stall_fallback decode_stall_fallback.json)
 
+# #121: remote transport works while the editor is stalled.
+# transport_during_stall requires tests/fixtures/audio/tone_1khz.mov.
+entity_add_integration_test(transport_during_stall  transport_during_stall.json)
+entity_add_integration_test(section_go_during_stall section_go_during_stall.json)
+
 # NEW-09 (issue #74): LoadProject during active playback — the pre-#74
 # CRITICAL crash class (show-thread fallback iterating registry views while
 # load cleared/destroyed them). Save half builds the project fixture.

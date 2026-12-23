@@ -75,6 +75,7 @@
 #include "entity/components/AudioSource.hpp"
 #include "entity/systems/AudioSystem.hpp"
 #include "entity/core/SeekSyncController.hpp"
+#include "entity/director/CatalogClipMath.hpp"
 #include "entity/components/AnimatedProperties.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/components/Screen.hpp"
@@ -862,6 +863,31 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
 
         m_seekSyncController = std::make_unique<SeekSyncController>(
             std::move(videoReady), std::move(audioReady));
+
+        // Clips without a worker are skipped: only the editor creates workers,
+        // so waiting for one here would just run into the timeout.
+        const auto allActiveClips = [this](auto ready) {
+            const FrameNumber frame = m_timeline->getCurrentFrame();
+            const double fps = m_timeline->getFrameRate();
+            const auto nowNs = static_cast<std::int64_t>(m_timeAuthority->rateNow() * 1e9);
+            for (const auto& ce : m_cachedSceneSnapshot.clipCatalog) {
+                if (!m_timeAuthority->isClipActiveAtFrame(clipFromCatalog(ce), frame)) continue;
+                const auto e = static_cast<entt::entity>(static_cast<std::uint32_t>(ce.entity));
+                if (!ready(e, mapToMediaFrameFromCatalog(ce, frame, fps, nowNs))) return false;
+            }
+            return true;
+        };
+        m_showSeekSyncController = std::make_unique<SeekSyncController>(
+            [this, allActiveClips] {
+                return !m_decodeSystem || allActiveClips([this](entt::entity e, FrameNumber f) {
+                    return !m_decodeSystem->getWorker(e) || m_decodeSystem->isClipReadyAt(e, f);
+                });
+            },
+            [this, allActiveClips] {
+                return !m_audioSystem || allActiveClips([this](entt::entity e, FrameNumber) {
+                    return !m_audioSystem->hasWorker(e) || m_audioSystem->isWorkerSeekReady(e);
+                });
+            });
     }
 
     // Initialize timing -- authority is Director-side; Engine just
@@ -1361,6 +1387,10 @@ void Engine::run() {
         // processEvents, long commands like LoadProject in processQueue)
         // still trip the fallback via the aged iteration-top stamp.
         stampEditorHeartbeat();
+        // Section breaks and GOs the show thread handled during a stall must
+        // reach the scheduler before its tick() sees the moved playhead;
+        // otherwise it reads as a scrub and the clips' resume points are lost.
+        drainRendererToDirector();
         // Editor-side simulation work: timeline, section scheduler, decode.
         update();
 
@@ -1469,6 +1499,55 @@ void Engine::run() {
     }
 
     std::cout << "Main loop exited." << std::endl;
+}
+
+void Engine::runTransportDuringStall() {
+    if (m_commandDispatcher) m_commandDispatcher->processTransportDuringStall(*this);
+
+    // What SectionScheduler::tick does on the editor: Play at a break ends the
+    // park, and once the playhead has left the break nothing keeps cycling.
+    if (m_timeline->sectionAtBreak() &&
+        m_timeline->getPlaybackState() == PlaybackState::Playing) {
+        m_timeline->setSectionAtBreak(false);
+    }
+    if (!m_timeline->sectionAtBreak()) {
+        clearCatalogContinuation(m_cachedSceneSnapshot.clipCatalog);
+    }
+}
+
+bool Engine::sectionGoOnShow() {
+    // Same as SectionScheduler::go(): a GO away from a break does nothing.
+    if (!m_timeline->sectionAtBreak()) return true;
+
+    // While the at-break flag is up the playhead is parked exactly on the
+    // break; any seek clears the flag.
+    const FrameNumber breakFrame = m_timeline->getCurrentFrame();
+    const auto nowNs = static_cast<std::int64_t>(m_timeAuthority->rateNow() * 1e9);
+    applySectionGoToCatalog(m_cachedSceneSnapshot.clipCatalog, breakFrame,
+                            m_timeline->getFrameRate(), nowNs);
+    if (m_transport) {
+        // Before the playhead moves, so a waking editor hears about the GO no
+        // later than it sees the result.
+        m_transport->send(bus::Direction::R2D, bus::serialize(bus::Message{
+            bus::SectionGoApplied{breakFrame, nowNs}}));
+    }
+    m_timeline->seekToFrame(breakFrame + 1);  // also clears the at-break flag
+    m_timeline->play();
+    std::cout << "[SectionGo] OK from break " << breakFrame << " (show thread)" << std::endl;
+    return true;
+}
+
+bool Engine::fireCueOnShow(double cueNumber) {
+    for (const auto& cue : m_cachedSceneSnapshot.cues) {
+        if (cue.number != cueNumber) continue;
+        m_timeline->seekToFrame(cue.frame);
+        m_timeline->play();
+        std::cout << "[FireCue] OK number=" << cueNumber << " frame=" << cue.frame
+                  << " (show thread)" << std::endl;
+        return true;
+    }
+    std::cerr << "[FireCue] WARN: no cue with number " << cueNumber << std::endl;
+    return false;
 }
 
 void Engine::showThreadMain() {
@@ -1728,6 +1807,8 @@ void Engine::showThreadMain() {
             constexpr int64_t kEditorStaleNs = 50'000'000; // 50 ms
             if (lastEditor != 0 && (nowNs - lastEditor) > kEditorStaleNs) {
                 ZoneScopedN("StallFallback");
+                // Before steering, so workers follow this tick's transport.
+                if (m_timeline) runTransportDuringStall();
                 // Same clock-domain derivation as buildRenderFrame: one
                 // rate-source read shared across both systems' catalogs so
                 // continuation re-derivation matches what the presenter
@@ -1738,12 +1819,14 @@ void Engine::showThreadMain() {
                     m_decodeSystem->tickFromSnapshot(m_cachedSceneSnapshot, rateNowNs);
                 if (m_audioSystem)
                     m_audioSystem->tickFromSnapshot(m_cachedSceneSnapshot, rateNowNs);
+                // Play holds the playhead until the decoders are ready, and
+                // the editor that normally releases it is asleep.
+                if (m_showSeekSyncController) m_showSeekSyncController->tick(m_timeline);
             }
         }
 
-        // Drain Show-affinity commands (transport, playback control).
-        // Editor-affinity commands are skipped here and remain in the queue
-        // for the editor thread to consume on its next tick.
+        // Drain Either-affinity commands. Transport commands normally run on
+        // the editor; the stall fallback above takes them when it is asleep.
         if (m_commandDispatcher) {
             m_commandDispatcher->processQueue(*this, Affinity::Show);
         }
@@ -6128,6 +6211,10 @@ void Engine::drainRendererToDirector() {
                 // raise the scheduler at-break latch) on the editor thread.
                 if (m_sectionScheduler) {
                     m_sectionScheduler->handleBreakAt(body.breakFrame);
+                }
+            } else if constexpr (std::is_same_v<T, bus::SectionGoApplied>) {
+                if (m_sectionScheduler) {
+                    m_sectionScheduler->handleGoAt(body.breakFrame, body.rateTimeNs);
                 }
             } else if constexpr (std::is_same_v<T, bus::DeviceLost>) {
                 // Autosave-on-device-loss. The Engine already observed

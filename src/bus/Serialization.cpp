@@ -1087,6 +1087,14 @@ ojson encode(const SceneSnapshot& s) {
     auto signalLayersArr = ojson::array();
     for (const auto& sl : s.signalLayers) signalLayersArr.push_back(encode(sl));
     j["signalLayers"] = std::move(signalLayersArr);
+    auto cues = ojson::array();
+    for (const auto& c : s.cues) {
+        ojson cj = ojson::object();
+        cj["number"] = c.number;
+        cj["frame"]  = c.frame;
+        cues.push_back(std::move(cj));
+    }
+    j["cues"] = std::move(cues);
     return j;
 }
 
@@ -1117,6 +1125,9 @@ SceneSnapshot decodeSceneSnapshot(const json& j) {
     if (j.contains("signalLayers"))
         for (const auto& sl : j.at("signalLayers"))
             s.signalLayers.push_back(decodeSignalLayerSnapshot(sl));
+    if (j.contains("cues"))
+        for (const auto& c : j.at("cues"))
+            s.cues.push_back({c.at("number").get<double>(), c.at("frame").get<FrameNumber>()});
     return s;
 }
 
@@ -1411,6 +1422,20 @@ SectionBreakDetected decodeSectionBreakDetected(const json& j) {
     return m;
 }
 
+ojson encode(const SectionGoApplied& m) {
+    ojson j = ojson::object();
+    j["breakFrame"] = m.breakFrame;
+    j["rateTimeNs"] = m.rateTimeNs;
+    return j;
+}
+
+SectionGoApplied decodeSectionGoApplied(const json& j) {
+    SectionGoApplied m;
+    m.breakFrame = j.at("breakFrame").get<FrameNumber>();
+    m.rateTimeNs = j.at("rateTimeNs").get<std::int64_t>();
+    return m;
+}
+
 ojson encode(const ProvisionMesh& m) {
     ojson j = ojson::object();
     j["meshId"]    = m.meshId;
@@ -1587,6 +1612,7 @@ const char* messageTypeName(const Message& msg) noexcept {
         else if constexpr (std::is_same_v<T, CreateOutputWindowRequest>)   return "CreateOutputWindowRequest";
         else if constexpr (std::is_same_v<T, OutputWindowReady>)           return "OutputWindowReady";
         else if constexpr (std::is_same_v<T, SectionBreakDetected>)        return "SectionBreakDetected";
+        else if constexpr (std::is_same_v<T, SectionGoApplied>)            return "SectionGoApplied";
         else if constexpr (std::is_same_v<T, SignalEmit>)                  return "SignalEmit";
         else if constexpr (std::is_same_v<T, ProvisionMesh>)               return "ProvisionMesh";
         else if constexpr (std::is_same_v<T, ReleaseMesh>)                 return "ReleaseMesh";
@@ -1634,6 +1660,7 @@ std::optional<Message> deserialize(std::span<const std::uint8_t> bytes) {
         if (type == "CreateOutputWindowRequest")     return Message{decodeCreateOutputWindowRequest(data)};
         if (type == "OutputWindowReady")             return Message{decodeOutputWindowReady(data)};
         if (type == "SectionBreakDetected")          return Message{decodeSectionBreakDetected(data)};
+        if (type == "SectionGoApplied")              return Message{decodeSectionGoApplied(data)};
         if (type == "SignalEmit")                    return Message{decodeSignalEmit(data)};
         if (type == "ProvisionMesh")                 return Message{decodeProvisionMesh(data)};
         if (type == "ReleaseMesh")                   return Message{decodeReleaseMesh(data)};

@@ -3,7 +3,6 @@
 #include "Command.hpp"
 #include "UndoableCommand.hpp"
 #include <atomic>
-#include <queue>
 #include <deque>
 #include <mutex>
 #include <functional>
@@ -32,13 +31,11 @@ namespace entity {
  *   UndoableCommand::getAffinity() is final Affinity::Editor, so the show
  *   thread can never drain a command that reaches the undo-stack push.
  *   undo()/redo()/clearHistory() are editor-only.
- * - The recording buffer and script-results members are mutated by
- *   processQueue on whichever thread drains a command, UNLOCKED. Safe
- *   today only by accident of inventory: the sole non-Editor command
- *   (SetDmxOut, Either) cannot fail, and setRecording() has no callers.
- *   Before adding a failable Show/Either command or wiring up recording,
- *   give m_recordedCommands / m_scriptResults their own mutex (do NOT
- *   reuse m_queueMutex — finishScript() would hold it across file I/O).
+ * - While the editor is stalled, the show thread also calls
+ *   processTransportDuringStall(), which can report failures;
+ *   m_scriptResults has its own mutex for that.
+ * - The recording buffer is NOT locked. setRecording() has no callers today;
+ *   lock it before wiring up recording (not with m_queueMutex).
  */
 class CommandDispatcher {
 public:
@@ -71,6 +68,14 @@ public:
      * @return Number of commands executed
      */
     size_t processQueue(Engine& engine, Affinity affinity = Affinity::Editor);
+
+    /**
+     * Show thread only, and only while the editor thread is stalled: run every
+     * transport command in the runtime queue via executeOnShow(), in order,
+     * leaving everything else for the editor. Script commands are never taken;
+     * their pacing belongs to the editor. Not recorded for macro export.
+     */
+    size_t processTransportDuringStall(Engine& engine);
 
     /**
      * Register a command factory for JSON deserialization.
@@ -197,6 +202,7 @@ public:
      * propagate failure to the process exit code.
      */
     bool hasErrors() const {
+        std::lock_guard<std::mutex> lock(m_resultsMutex);
         auto it = m_scriptResults.find("errors");
         return it != m_scriptResults.end() && it->is_array() && !it->empty();
     }
@@ -259,8 +265,8 @@ private:
     // The script queue is only touched when the runtime queue is EMPTY, so a
     // runtime command parked on the other thread's affinity is never
     // overtaken by a later script command.
-    std::queue<CommandPtr> m_commandQueue;
-    std::queue<CommandPtr> m_scriptQueue;
+    std::deque<CommandPtr> m_commandQueue;
+    std::deque<CommandPtr> m_scriptQueue;
     mutable std::mutex m_queueMutex;
 
     std::unordered_map<std::string, CommandFactory> m_factories;
@@ -291,6 +297,7 @@ private:
     size_t m_scriptCommandsTotal{0};
     std::atomic<size_t> m_scriptCommandsExecuted{0};
     nlohmann::json m_scriptResults;
+    mutable std::mutex m_resultsMutex;  // m_scriptResults: both threads can report errors
 
     // Undo / redo stacks. Bounded to MAX_UNDO_DEPTH; overflow drops the
     // oldest entry. A new non-undo execute() clears the redo stack (standard
@@ -311,7 +318,7 @@ private:
      * increment so the finished-count log reflects script commands only.
      */
     size_t drainQueue(Engine& engine, Affinity affinity,
-                      std::queue<CommandPtr>& queue, bool countAsScript);
+                      std::deque<CommandPtr>& queue, bool countAsScript);
 
     /**
      * True (and logs) if a wait state is already active, in which case

@@ -752,6 +752,11 @@ struct ObjectAnimationLayerSnapshot {
 // from the editor half of the split buildRenderFrame once per editor frame.
 // The show thread merges the most-recent cached SceneSnapshot into each
 // per-tick RenderFrame alongside the show-derived activeClips / playState.
+struct CueSnapshot {
+    double      number{0.0};
+    FrameNumber frame{0};
+};
+
 struct SceneSnapshot {
     std::vector<ScreenSnapshot>                screens;
     std::vector<OutputSurfaceSnapshot>        surfaces;
@@ -784,6 +789,8 @@ struct SceneSnapshot {
     // SignalOutputSystem (Phase 5/6) consumes this list directly without
     // re-checking the registry. Empty when no signal layers are on-timeline.
     std::vector<SignalLayerSnapshot>            signalLayers;
+    // Timeline cues, so FireCue works on the show thread during a stall.
+    std::vector<CueSnapshot>                   cues;
 };
 
 // Director → Renderer. Triggers the existing capture-pass pipeline; reply
@@ -968,6 +975,16 @@ struct SectionBreakDetected {
     FrameNumber breakFrame{0};  // integer timeline frame
 };
 
+// Renderer → Director. The show thread ran a section GO while the editor was
+// stalled: the playhead is already moving and the show-side clip catalog is
+// updated. The editor applies the same GO to the registry through
+// SectionScheduler::handleGoAt, so clips resume from the frame the audience
+// saw. `rateTimeNs` is the rate-source time of the GO.
+struct SectionGoApplied {
+    FrameNumber  breakFrame{0};
+    std::int64_t rateTimeNs{0};
+};
+
 // Show → Plugin (D2R, FIFO). Transport-neutral signal event posted by the
 // show thread (SignalOutputSystem) and consumed by the OSC sender plugin.
 // `address` is the OSC address pattern (e.g. "/entity/signal/foo").
@@ -1027,6 +1044,7 @@ using Message = std::variant<
     CreateOutputWindowRequest,
     OutputWindowReady,
     SectionBreakDetected,
+    SectionGoApplied,
     SignalEmit,
     ProvisionMesh,
     ReleaseMesh

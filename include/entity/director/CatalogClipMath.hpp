@@ -14,6 +14,7 @@
 #include "entity/components/Clip.hpp"
 
 #include <cstdint>
+#include <vector>
 
 namespace entity {
 
@@ -64,5 +65,18 @@ FrameNumber mapToMediaFrameFromCatalog(const bus::ClipCatalogEntry& e,
 // fields. Keep in lockstep with timeline::sectionFadeTailFrames.
 FrameNumber catalogSectionTailFrames(const bus::ClipCatalogEntry& e,
                                      double timelineFrameRate);
+
+// Section GO applied to the show thread's clip catalog while the editor is
+// stalled. Mirrors SectionScheduler::handleGoAt: every continuing clip resumes
+// (or holds, if it ends at the break) from the source frame on screen at
+// `nowNs`. Keep the two in lockstep.
+void applySectionGoToCatalog(std::vector<bus::ClipCatalogEntry>& catalog,
+                             FrameNumber breakFrame,
+                             double timelineFrameRate,
+                             std::int64_t nowNs);
+
+// End at-break continuation without a GO (the playhead was moved, or Play was
+// pressed at the break). Mirrors SectionScheduler::clearAllContinuation.
+void clearCatalogContinuation(std::vector<bus::ClipCatalogEntry>& catalog);
 
 } // namespace entity

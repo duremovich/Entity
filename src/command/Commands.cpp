@@ -4936,6 +4936,10 @@ bool SectionGoCommand::execute(Engine& engine) {
     return true;
 }
 
+bool SectionGoCommand::executeOnShow(Engine& engine) {
+    return engine.sectionGoOnShow();
+}
+
 bool SetClipSectionBehaviorCommand::execute(Engine& engine) {
     Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipSectionBehavior");
     if (!clip) return false;
@@ -5531,6 +5535,10 @@ bool FireCueCommand::execute(Engine& engine) {
     return true;
 }
 
+bool FireCueCommand::executeOnShow(Engine& engine) {
+    return engine.fireCueOnShow(m_number);
+}
+
 nlohmann::json FireCueCommand::toJson() const {
     return {{"type", "FireCue"}, {"number", m_number}};
 }
@@ -5924,16 +5932,24 @@ nlohmann::json SleepMsCommand::toJson() const {
 }
 
 bool StallEditorCommand::execute(Engine& engine) {
-    (void)engine;
     std::cout << "[StallEditor] Blocking editor thread for " << m_ms
               << " ms (heartbeat goes stale; show-thread stall fallback engages)"
               << std::endl;
-    std::this_thread::sleep_for(std::chrono::milliseconds(m_ms));
+    const auto start = std::chrono::steady_clock::now();
+    for (const auto& cmd : m_during) {
+        std::this_thread::sleep_until(
+            start + std::chrono::milliseconds(cmd.value("atMs", 0u)));
+        auto* dispatcher = engine.getCommandDispatcher();
+        if (!dispatcher || !dispatcher->enqueue(cmd.value("type", std::string{}), cmd)) {
+            return false;
+        }
+    }
+    std::this_thread::sleep_until(start + std::chrono::milliseconds(m_ms));
     return true;
 }
 
 nlohmann::json StallEditorCommand::toJson() const {
-    return {{"type", "StallEditor"}, {"ms", m_ms}};
+    return {{"type", "StallEditor"}, {"ms", m_ms}, {"during", m_during}};
 }
 
 std::string StallEditorCommand::getDescription() const {
@@ -5941,7 +5957,8 @@ std::string StallEditorCommand::getDescription() const {
 }
 
 CommandPtr StallEditorCommand::fromJson(const nlohmann::json& j) {
-    return std::make_unique<StallEditorCommand>(j.value("ms", 500u));
+    return std::make_unique<StallEditorCommand>(
+        j.value("ms", 500u), j.value("during", nlohmann::json::array()));
 }
 
 std::string SleepMsCommand::getDescription() const {

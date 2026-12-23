@@ -1,0 +1,24 @@
+{
+    "version": 1,
+    "description": "#121: a section GO sent while the editor is stalled runs at once, and the clip carries on from the frame the audience saw. A looping clip is parked at a break (frame 8) and keeps cycling; the GO arrives 100 ms into an 800 ms stall. The playhead must be well past the break when the stall ends. notNatural then checks the registry took over the show thread's resume point: if it was lost, the clip snaps back to its timeline position when the editor wakes.",
+    "commands": [
+        {"type": "AddScreen", "name": "StallGoScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/gradient_seq/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitFrames", "count": 10},
+        {"type": "SetClipPlaybackMode", "trackIndex": 0, "clipIndex": 0, "mode": "Loop"},
+        {"type": "SetClipDuration", "trackIndex": 0, "clipIndex": 0, "duration": 300},
+        {"type": "SetClipSectionBehavior", "trackIndex": 0, "clipIndex": 0, "behavior": "Normal"},
+        {"type": "AddSectionBreak", "breakFrame": 8, "name": "B"},
+        {"type": "SeekToFrame", "frame": 0},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "Play"},
+        {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 10},
+        {"type": "WaitUntilClipMediaFrame", "trackIndex": 0, "clipIndex": 0, "expected": 8, "tolerance": 3, "mode": "notEqual", "timeoutSeconds": 10},
+        {"type": "StallEditor", "ms": 800, "during": [{"atMs": 100, "type": "SectionGo"}]},
+        {"type": "AssertPlaybackState", "state": "Playing"},
+        {"type": "AssertPlayheadAtFrame", "frame": 28, "tolerance": 14},
+        {"type": "WaitFrames", "count": 2},
+        {"type": "AssertClipMediaFrame", "trackIndex": 0, "clipIndex": 0, "mode": "notNatural"},
+        {"type": "Exit"}
+    ]
+}

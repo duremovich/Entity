@@ -394,6 +394,22 @@ iteration.
 - `SectionScheduler` — detection show-side, registry-mutating apply
   editor-side via R2D reply (NEW-08).
 
+- Transport commands (#121, 2026-12-23). Section 4 above planned to always
+  drain Play/Pause/seek/GO on the show thread. What shipped: they run on the
+  editor thread while it is healthy, which keeps their order with other
+  commands, script waits and undo. When the heartbeat is stale, the show
+  thread takes them from the runtime queue, past any editor command stuck
+  ahead of them, and runs `Command::executeOnShow`.
+  - GO updates the cached clip catalog and posts R2D `SectionGoApplied`. The
+    editor drains R2D before its first `SectionScheduler::tick` after a stall,
+    so clips resume from the same source frame on both sides.
+  - The show thread also releases the seek-sync gate during a stall.
+  - Stands down during project load/close, like the rest of the fallback.
+  - Limits: only the editor creates decode workers, so a cue that jumps to
+    clips outside the warm window shows nothing new until the editor wakes
+    (arm the cue first). Text, solid and other generative layers, and signal
+    layers, are also chosen by the editor and do not follow a jump until then.
+
 **Constraint for future fallback systems.** Per the invariant above:
 a stall fallback must be a dedicated snapshot-consuming entry point
 (`tickFromSnapshot`-style), never a re-entry of the registry-taking

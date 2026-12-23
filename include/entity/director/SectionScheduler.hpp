@@ -63,6 +63,13 @@ public:
      *  timeline-derived path. No-op if not at a break. */
     void go();
 
+    // Registry half of a GO: capture where each continuing clip resumes from,
+    // as of rate-source time `rateTimeNs`, and drop the at-break latch. go()
+    // uses it, and so does the editor when it learns that the show thread ran
+    // the GO during a stall (bus::SectionGoApplied). Does not touch the
+    // Timeline. No-op unless parked at `breakFrame`.
+    void handleGoAt(FrameNumber breakFrame, int64_t rateTimeNs);
+
     bool atBreak() const { return m_atBreak; }
     FrameNumber lastBreakHitFrame() const { return m_lastBreakHitFrame; }
 
@@ -81,6 +88,7 @@ private:
     // Runs every at-break tick. Adds `dt * clip.framerate` (in source
     // frames) to each clip currently in continuation.
     void advanceContinuation(double deltaTimeSeconds);
+    void advanceContinuation(double deltaTimeSeconds, int64_t nowNs);
 
     // Runs from go(). Clears `inContinuation` and resets the accumulated
     // phase across every clip carrying the component. The component is

@@ -289,6 +289,14 @@ public:
     }
 
     /**
+     * Show-thread section GO and cue fire, for use while the editor thread is
+     * stalled (Command::executeOnShow). They work from the cached
+     * SceneSnapshot; the editor catches up when it wakes.
+     */
+    bool sectionGoOnShow();
+    bool fireCueOnShow(double cueNumber);
+
+    /**
      * Post a SignalEmit event for consumption by registered plugins
      * (Phase 2+). Thread-safe: delegates to EnginePluginContext which
      * guards its queue with a mutex. Safe to call from the show thread
@@ -917,6 +925,10 @@ private:
     // script-result resolution.
     void drainRendererToDirector();
 
+    // Show thread, editor stalled: run queued transport commands, then bring
+    // the cached clip catalog in line with the new transport state.
+    void runTransportDuringStall();
+
     // Subtask 7. Single-message Renderer-side handler for
     // RequestComposeCapture; published reply lives on R2D.
     void handleCaptureRequest(const bus::RequestComposeCapture& req);
@@ -1222,6 +1234,9 @@ private:
     // have prerolled to the parked frame.  Constructed in initialize(); never
     // null after that point.
     std::unique_ptr<SeekSyncController> m_seekSyncController;
+    // Same gate, released from the show thread while the editor is stalled.
+    // Its predicates read the cached SceneSnapshot. Show thread only.
+    std::unique_ptr<SeekSyncController> m_showSeekSyncController;
 
     // Phase D entry, subtask 8: Director->Renderer per-tick state-snapshot
     // travels through this transport. In-process today (no threads, no

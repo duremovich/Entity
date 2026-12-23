@@ -177,4 +177,46 @@ FrameNumber catalogSectionTailFrames(const bus::ClipCatalogEntry& e,
     return std::max<FrameNumber>(1, ramp);
 }
 
+void applySectionGoToCatalog(std::vector<bus::ClipCatalogEntry>& catalog,
+                             FrameNumber breakFrame,
+                             double timelineFrameRate,
+                             std::int64_t nowNs) {
+    for (auto& e : catalog) {
+        const Clip clip = clipFromCatalog(e);
+        if (!e.hasPhase || clip.framerate <= 0.0 ||
+            clip.sectionBehavior != SectionBehavior::Normal) {
+            continue;
+        }
+        const FrameNumber extended = entity::computeExtendedDuration(
+            clip, timelineFrameRate, e.endAlignsWithSectionBreak, e.endingBreakFadeSeconds);
+        const bool endsHere = clip.startFrame + clip.duration == breakFrame &&
+                              extended <= clip.duration;
+
+        if (clip.startFrame == breakFrame) {
+            // Queued at the break: first visible frame is the clip's first.
+            e.phase_postBreakMediaAnchor = clip.mediaStartFrame;
+            e.phase_anchorTimelineFrame  = clip.startFrame + 1;
+        } else if (e.phase_inContinuation && effectivePlaybackLength(clip) > 0) {
+            const FrameNumber onScreen =
+                mapToMediaFrameFromCatalog(e, breakFrame, timelineFrameRate, nowNs);
+            if (endsHere) {
+                e.phase_tailHoldMediaFrame = onScreen;
+            } else {
+                e.phase_postBreakMediaAnchor = onScreen;
+                e.phase_anchorTimelineFrame  = breakFrame + 1;
+            }
+        }
+    }
+    clearCatalogContinuation(catalog);
+}
+
+void clearCatalogContinuation(std::vector<bus::ClipCatalogEntry>& catalog) {
+    for (auto& e : catalog) {
+        e.phase_inContinuation          = false;
+        e.phase_sourcePhaseFrames       = 0.0;
+        e.phase_continuationStartTimeNs = 0;
+        e.phase_continuationSeedFrames  = 0.0;
+    }
+}
+
 } // namespace entity

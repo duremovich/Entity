@@ -1,0 +1,27 @@
+{
+    "version": 1,
+    "description": "#121: Play, Pause and FireCue must take effect while the editor thread is stalled. StallEditor's `during` entries land on the runtime queue mid-stall, as OSC or DMX input would. The asserts run in the first drain after each stall, so the playhead tells when the command ran: run by the editor after the stall, Pause would land near frame 45, Play at 0 and FireCue at exactly 100. The first stall puts an editor-only command ahead of Pause, which must not block it. Play also needs the show thread to release the decoder preroll gate.",
+    "commands": [
+        {"type": "AddScreen", "name": "StallScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/audio/tone_1khz.mov", "trackIndex": 0, "position": 0},
+        {"type": "AddCueAt", "number": 7.0, "frame": 100, "label": "Mid"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Play"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "StallEditor", "ms": 1200, "during": [{"atMs": 150, "type": "SetClipOpacity", "trackIndex": 0, "clipIndex": 0, "opacity": 0.5}, {"atMs": 200, "type": "Pause"}]},
+        {"type": "AssertPlaybackState", "state": "Paused"},
+        {"type": "AssertPlayheadAtFrame", "frame": 15, "tolerance": 12},
+        {"type": "SeekToFrame", "frame": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "StallEditor", "ms": 1500, "during": [{"atMs": 200, "type": "Play"}]},
+        {"type": "AssertPlaybackState", "state": "Playing"},
+        {"type": "AssertPlayheadAtFrame", "frame": 35, "tolerance": 20},
+        {"type": "Pause"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "StallEditor", "ms": 1200, "during": [{"atMs": 200, "type": "FireCue", "number": 7.0}]},
+        {"type": "AssertPlaybackState", "state": "Playing"},
+        {"type": "AssertPlayheadAtFrame", "frame": 125, "tolerance": 18},
+        {"type": "AssertClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 125, "tolerance": 22},
+        {"type": "Exit"}
+    ]
+}

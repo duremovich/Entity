@@ -7,7 +7,9 @@
 #include "entity/components/TextLayerState.hpp"
 #include "entity/components/Transform.hpp"
 #include "entity/components/VideoTexture.hpp"
+#include "entity/director/CatalogClipMath.hpp"
 #include "entity/director/PlaybackTimeAuthority.hpp"
+#include "entity/director/SectionScheduler.hpp"
 #include "entity/timeline/Timeline.hpp"
 
 #include <entt/entt.hpp>
@@ -475,6 +477,75 @@ TEST_F(PlaybackTimeAuthorityTest,
     // Past extendedEnd (60).
     EXPECT_FALSE(auth.isClipActiveAtFrame(c, 60));
     EXPECT_FALSE(auth.isClipActiveAtFrame(c, 100));
+}
+
+// #121: a GO during an editor stall is applied twice, to the show thread's
+// catalog and later to the registry. Both must resume every clip from the same
+// source frame, or the picture jumps when the editor wakes.
+TEST_F(PlaybackTimeAuthorityTest, SectionGo_ShowCatalogMatchesScheduler) {
+    timeline.setFrameRate(30.0);
+    timeline.addSectionBreak(30, 0u, 0.0);
+    auto addClip = [&](FrameNumber start, FrameNumber duration, FrameNumber total,
+                       PlaybackMode mode, SectionBehavior behavior) {
+        const auto e = registry.create();
+        auto& c = registry.emplace<Clip>(e);
+        fillClip(c, start, duration, total, 24.0);
+        c.playbackMode    = mode;
+        c.sectionBehavior = behavior;
+        registry.emplace<VideoTexture>(e).descriptorSlot = 3;
+    };
+    addClip(0, 200, 20, PlaybackMode::Loop, SectionBehavior::Normal);
+    addClip(5, 200, 20, PlaybackMode::PingPong, SectionBehavior::Normal);
+    addClip(0, 200, 500, PlaybackMode::Freeze, SectionBehavior::Normal);
+    addClip(0, 30, 20, PlaybackMode::Loop, SectionBehavior::Normal);     // ends at the break
+    addClip(0, 30, 500, PlaybackMode::Freeze, SectionBehavior::Normal);  // plays on past it
+    addClip(30, 50, 100, PlaybackMode::Freeze, SectionBehavior::Normal); // queued
+    addClip(0, 200, 500, PlaybackMode::Freeze, SectionBehavior::Locked);
+
+    SectionScheduler sched(registry, &timeline);
+    sched.setTimeAuthority(&auth);
+    timeline.play();
+    timeline.seekToFrame(30);  // auto-pauses, like the show thread's park
+    timeline.setSectionAtBreak(true);
+    sched.handleBreakAt(30);
+    ASSERT_TRUE(sched.atBreak());
+
+    bus::SceneSnapshot show;
+    auth.buildSceneSnapshot(show);
+    ASSERT_EQ(show.clipCatalog.size(), 7u);
+    const auto goNs = static_cast<std::int64_t>(auth.rateNow() * 1e9) + 700'000'000;
+    applySectionGoToCatalog(show.clipCatalog, 30, 30.0, goNs);
+    sched.handleGoAt(30, goNs);
+    EXPECT_FALSE(sched.atBreak());
+
+    bus::SceneSnapshot editor;
+    auth.buildSceneSnapshot(editor);
+    for (const auto& s : show.clipCatalog) {
+        const auto e = std::find_if(editor.clipCatalog.begin(), editor.clipCatalog.end(),
+                                    [&](const auto& c) { return c.entity == s.entity; });
+        ASSERT_NE(e, editor.clipCatalog.end());
+        SCOPED_TRACE("entity " + std::to_string(s.entity));
+        EXPECT_FALSE(s.phase_inContinuation);
+        EXPECT_FALSE(e->phase_inContinuation);
+        EXPECT_EQ(s.phase_tailHoldMediaFrame, e->phase_tailHoldMediaFrame);
+        EXPECT_EQ(s.phase_postBreakMediaAnchor, e->phase_postBreakMediaAnchor);
+        EXPECT_EQ(s.phase_anchorTimelineFrame, e->phase_anchorTimelineFrame);
+    }
+}
+
+// #121: the show thread can break, GO and hit the next break in one stall. The
+// editor then reads both messages while parked at the second.
+TEST_F(PlaybackTimeAuthorityTest, HandleBreakAt_IgnoresAnEarlierBreak) {
+    timeline.setFrameRate(30.0);
+    SectionScheduler sched(registry, &timeline);
+    sched.setTimeAuthority(&auth);
+    timeline.play();
+    timeline.seekToFrame(60);
+    timeline.setSectionAtBreak(true);
+    sched.handleBreakAt(30);
+    EXPECT_FALSE(sched.atBreak());
+    sched.handleBreakAt(60);
+    EXPECT_TRUE(sched.atBreak());
 }
 
 // MediaLayer::visible (#116): a hidden layer is left out of the draw list, but

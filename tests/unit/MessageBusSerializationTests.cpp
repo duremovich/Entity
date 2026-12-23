@@ -302,6 +302,24 @@ TEST(MessageBusSerialization, SectionBreakDetectedRoundTrip) {
     expectByteStable(m);
 }
 
+TEST(MessageBusSerialization, SectionGoAppliedRoundTrip) {
+    SectionGoApplied m{250, 123456789012345};
+    auto out = roundTripExpect(m);
+    EXPECT_EQ(out.breakFrame, m.breakFrame);
+    EXPECT_EQ(out.rateTimeNs, m.rateTimeNs);
+    expectByteStable(m);
+}
+
+TEST(MessageBusSerialization, SceneSnapshotCuesRoundTrip) {
+    SceneSnapshot s;
+    s.cues = {{1.5, 60}, {2.0, 120}};
+    auto out = roundTripExpect(s);
+    ASSERT_EQ(out.cues.size(), 2u);
+    EXPECT_EQ(out.cues[0].number, 1.5);
+    EXPECT_EQ(out.cues[1].frame, 120);
+    expectByteStable(s);
+}
+
 TEST(MessageBusSerialization, AllPlayStates) {
     for (auto ps : {TransportState::Stopped, TransportState::Playing, TransportState::Paused}) {
         RenderFrame rf;

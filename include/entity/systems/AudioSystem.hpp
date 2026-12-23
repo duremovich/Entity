@@ -57,6 +57,7 @@ public:
      * - initFailed → true (don't block on broken media)
      * - else → initialized && !seekPending && ring.availableFrames() >= kAudioPrerollFrames
      */
+    bool hasWorker(entt::entity clipEntity) const { return findWorker(clipEntity) != nullptr; }
     bool isWorkerSeekReady(entt::entity clipEntity) const;
 
     /**

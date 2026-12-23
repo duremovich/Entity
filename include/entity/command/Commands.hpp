@@ -29,6 +29,7 @@ class PlayCommand : public Command {
 public:
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "Play"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override { return {{"type", "Play"}}; }
     Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -38,6 +39,7 @@ class PauseCommand : public Command {
 public:
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "Pause"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override { return {{"type", "Pause"}}; }
     Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -47,6 +49,7 @@ class TogglePlayPauseCommand : public Command {
 public:
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "TogglePlayPause"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override { return {{"type", "TogglePlayPause"}}; }
     Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -58,6 +61,7 @@ public:
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "Seek"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override {
         return {{"type", "Seek"}, {"time", m_time}};
     }
@@ -75,6 +79,7 @@ public:
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "SeekToFrame"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override {
         return {{"type", "SeekToFrame"}, {"frame", m_frame}};
     }
@@ -94,6 +99,7 @@ class SeekToStartCommand : public Command {
 public:
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "SeekToStart"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override { return {{"type", "SeekToStart"}}; }
     Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -103,6 +109,7 @@ class SeekToEndCommand : public Command {
 public:
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "SeekToEnd"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override { return {{"type", "SeekToEnd"}}; }
     Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -114,6 +121,7 @@ public:
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "StepForward"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override {
         return {{"type", "StepForward"}, {"frames", m_frames}};
     }
@@ -130,6 +138,7 @@ public:
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "StepBackward"; }
+    bool isTransport() const override { return true; }
     nlohmann::json toJson() const override {
         return {{"type", "StepBackward"}, {"frames", m_frames}};
     }
@@ -2130,6 +2139,8 @@ class SectionGoCommand : public Command {
 public:
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "SectionGo"; }
+    bool isTransport() const override { return true; }
+    bool executeOnShow(Engine& engine) override;
     nlohmann::json toJson() const override { return {{"type", "SectionGo"}}; }
     std::string getDescription() const override { return "Section GO"; }
     Affinity getAffinity() const override { return Affinity::Editor; }
@@ -2485,6 +2496,8 @@ public:
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "FireCue"; }
+    bool isTransport() const override { return true; }
+    bool executeOnShow(Engine& engine) override;
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -2942,11 +2955,16 @@ private:
  * SleepMs was demoted to a non-blocking drain pause when blocking the
  * editor inside the drain broke script sequencing assumptions.
  *
- * JSON: {"type":"StallEditor","ms":1500}
+ * `during` (optional) puts commands on the runtime queue partway through the
+ * stall, the way OSC or DMX input would: each entry is a command plus `atMs`,
+ * in ascending order.
+ *
+ * JSON: {"type":"StallEditor","ms":1500,"during":[{"atMs":300,"type":"Pause"}]}
  */
 class StallEditorCommand : public Command {
 public:
-    explicit StallEditorCommand(uint32_t ms) : m_ms(ms) {}
+    explicit StallEditorCommand(uint32_t ms, nlohmann::json during = nlohmann::json::array())
+        : m_ms(ms), m_during(std::move(during)) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "StallEditor"; }
@@ -2957,6 +2975,7 @@ public:
 
 private:
     uint32_t m_ms;
+    nlohmann::json m_during;
 };
 
 /**

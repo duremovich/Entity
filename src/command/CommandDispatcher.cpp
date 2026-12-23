@@ -1,6 +1,7 @@
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/command/Commands.hpp"
 #include "entity/core/Engine.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <filesystem>
@@ -23,7 +24,7 @@ CommandDispatcher::~CommandDispatcher() = default;
 
 void CommandDispatcher::enqueue(CommandPtr command) {
     std::lock_guard<std::mutex> lock(m_queueMutex);
-    m_commandQueue.push(std::move(command));
+    m_commandQueue.push_back(std::move(command));
 }
 
 bool CommandDispatcher::enqueue(const std::string& typeName, const nlohmann::json& params) {
@@ -101,8 +102,39 @@ size_t CommandDispatcher::processQueue(Engine& engine, Affinity affinity) {
     return executed;
 }
 
+size_t CommandDispatcher::processTransportDuringStall(Engine& engine) {
+    size_t executed = 0;
+    while (true) {
+        CommandPtr command;
+        {
+            std::lock_guard<std::mutex> lock(m_queueMutex);
+            const auto it = std::find_if(m_commandQueue.begin(), m_commandQueue.end(),
+                [](const CommandPtr& c) { return c->isTransport(); });
+            if (it == m_commandQueue.end()) break;
+            command = std::move(*it);
+            m_commandQueue.erase(it);
+        }
+
+        std::cout << "[Command] Executing on show thread (editor stalled): "
+                  << command->getDescription() << std::endl;
+        bool success = false;
+        try {
+            success = command->executeOnShow(engine);
+        } catch (const std::exception& e) {
+            std::cerr << "[Command] Exception in " << command->getTypeName() << ": "
+                      << e.what() << std::endl;
+        }
+        if (!success) {
+            std::cerr << "[Command] Failed: " << command->getTypeName() << std::endl;
+            addErrorToResults("Command failed: " + command->getDescription());
+        }
+        ++executed;
+    }
+    return executed;
+}
+
 size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
-                                     std::queue<CommandPtr>& queue, bool countAsScript) {
+                                     std::deque<CommandPtr>& queue, bool countAsScript) {
     size_t executed = 0;
 
     while (true) {
@@ -142,7 +174,7 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
                 break;
             }
             command = std::move(queue.front());
-            queue.pop();
+            queue.pop_front();
         }
 
         const char* typeName = command->getTypeName();
@@ -528,7 +560,7 @@ bool CommandDispatcher::loadScript(const std::string& filepath) {
         if (command) {
             {
                 std::lock_guard<std::mutex> lock(m_queueMutex);
-                m_scriptQueue.push(std::move(command));
+                m_scriptQueue.push_back(std::move(command));
             }
             loaded++;
         } else {
@@ -565,6 +597,7 @@ size_t CommandDispatcher::getPendingCount() const {
 
 void CommandDispatcher::finishScript() {
     m_scriptRunning = false;
+    std::lock_guard<std::mutex> lock(m_resultsMutex);
     m_scriptResults["commandsExecuted"] = m_scriptCommandsExecuted.load();
 
     // Check if there were any errors
@@ -579,10 +612,12 @@ void CommandDispatcher::finishScript() {
 }
 
 void CommandDispatcher::addScreenshotToResults(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_resultsMutex);
     m_scriptResults["screenshots"].push_back(path);
 }
 
 void CommandDispatcher::addErrorToResults(const std::string& error) {
+    std::lock_guard<std::mutex> lock(m_resultsMutex);
     m_scriptResults["errors"].push_back(error);
     m_scriptResults["success"] = false;
 }

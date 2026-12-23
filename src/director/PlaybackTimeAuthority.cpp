@@ -1001,6 +1001,12 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     // ride the bus so the show thread can keep holding the last-evaluated
     // values during editor stalls. The Reset case is a no-op (output cleared
     // editor-side) and stays off the bus.
+    out.cues.clear();
+    if (m_timeline) {
+        for (const auto& cue : m_timeline->getCueTags()) {
+            out.cues.push_back({cue.number, cue.frame});
+        }
+    }
     out.objectAnimationLayers.clear();
     for (auto [oaEntity, oal, oaLayer] : m_registry.view<ObjectAnimationLayer, Layer>().each()) {
         const bool isActive = currentFrameForOA >= oaLayer.startFrame &&

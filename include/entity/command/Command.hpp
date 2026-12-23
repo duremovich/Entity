@@ -24,6 +24,10 @@ class Engine;
 //            Use only for commands that are truly order-independent (ExitCommand,
 //            pure-setter transport ops consumed by the show thread's own path).
 //   Show   — (unused: reserved for future show-thread-only commands)
+//
+// Transport commands are Editor-affinity, which keeps their order with other
+// commands and with script waits. The exception is an editor stall: see
+// Command::isTransport().
 enum class Affinity { Editor, Show, Either };
 
 /**
@@ -77,6 +81,20 @@ public:
      * execute on the editor thread.
      */
     virtual Affinity getAffinity() const { return Affinity::Editor; }
+
+    /**
+     * True for playback control (play, pause, seek, GO, cue). While the editor
+     * thread is stalled, the show thread takes these from the runtime queue,
+     * ahead of any editor work stuck there, and calls executeOnShow().
+     */
+    virtual bool isTransport() const { return false; }
+
+    /**
+     * Show-thread variant for transport commands. Must not touch the registry
+     * or editor-owned Timeline containers (ADR-0014). The default suits
+     * commands whose execute() only uses Timeline's atomics.
+     */
+    virtual bool executeOnShow(Engine& engine) { return execute(engine); }
 };
 
 // Convenience alias

@@ -144,6 +144,9 @@ void SectionScheduler::handleBreakAt(FrameNumber breakFrame) {
     // playhead is no longer parked at the break, so do not seed continuation.
     if (!m_timeline->sectionAtBreak()) return;
     if (m_timeline->getPlaybackState() != PlaybackState::Paused) return;
+    // The show thread can GO, or seek and play on, to a LATER break before the
+    // editor wakes. Only the message for the current park still applies.
+    if (m_timeline->getCurrentFrame() != breakFrame) return;
 
     // Idempotency: already parked at this exact break (e.g. the editor's own
     // path raced the drain). Re-seeding would reset the wall-clock anchors.
@@ -169,9 +172,26 @@ void SectionScheduler::go() {
     ZoneScopedN("SectionScheduler::go");
     if (!m_timeline || !m_atBreak) return;
 
+    const int64_t nowNs = m_timeAuthority
+        ? static_cast<int64_t>(m_timeAuthority->rateNow() * 1e9)
+        : int64_t{0};
+    handleGoAt(m_lastBreakHitFrame, nowNs);
+
     // breakFrame and resumeFrame are integer timeline frames — resume one
     // frame past the break.
     const FrameNumber resumeFrame = m_lastBreakHitFrame + 1;
+    m_timeline->setSectionAtBreak(false);
+    m_timeline->seekToFrame(resumeFrame);
+    m_timeline->play();
+    m_lastTickFrame = m_timeline->frameToTime(resumeFrame);
+    m_haveLastTickFrame = true;
+
+    std::cout << "[SectionScheduler] GO from break " << m_lastBreakHitFrame
+              << " -> resume at " << resumeFrame << std::endl;
+}
+
+void SectionScheduler::handleGoAt(FrameNumber breakFrame, int64_t rateTimeNs) {
+    if (!m_atBreak || m_lastBreakHitFrame != breakFrame) return;
 
     // NEW-08 — recompute continuation phase from the wall-clock anchor
     // BEFORE the snapshot helpers below. advanceContinuation's wall-clock
@@ -181,7 +201,7 @@ void SectionScheduler::go() {
     // the seed value (advanceContinuation didn't tick during the stall),
     // and snapshotTailHoldFrames / snapshotPostBreakAnchors would capture a
     // source frame the user never saw — a visible jump at GO.
-    advanceContinuation(0.0);
+    advanceContinuation(0.0, rateTimeNs);
 
     // Phase 6 — snapshot the displayed frame for any continuing clip
     // ending at this break, so the post-break held-fade shows what the
@@ -205,14 +225,6 @@ void SectionScheduler::go() {
     clearAllContinuation();
 
     m_atBreak = false;
-    m_timeline->setSectionAtBreak(false);
-    m_timeline->seekToFrame(resumeFrame);
-    m_timeline->play();
-    m_lastTickFrame = m_timeline->frameToTime(resumeFrame);
-    m_haveLastTickFrame = true;
-
-    std::cout << "[SectionScheduler] GO from break " << m_lastBreakHitFrame
-              << " -> resume at " << resumeFrame << std::endl;
 }
 
 void SectionScheduler::seedContinuationAt(FrameNumber breakTimelineFrame) {
@@ -313,6 +325,12 @@ void SectionScheduler::seedContinuationAt(FrameNumber breakTimelineFrame) {
 }
 
 void SectionScheduler::advanceContinuation(double deltaTimeSeconds) {
+    advanceContinuation(deltaTimeSeconds, m_timeAuthority
+        ? static_cast<int64_t>(m_timeAuthority->rateNow() * 1e9)
+        : int64_t{0});
+}
+
+void SectionScheduler::advanceContinuation(double deltaTimeSeconds, int64_t nowNs) {
     ZoneScopedN("SectionScheduler::advanceContinuation");
     // Round-3 fixup: prefer the wall-clock anchor (continuationStartTimeNs)
     // over the dt accumulator. The accumulator is mathematically equivalent
@@ -324,9 +342,6 @@ void SectionScheduler::advanceContinuation(double deltaTimeSeconds) {
     // The dt fallback (continuationStartTimeNs == 0) preserves the
     // synthetic-time path used by tests that drive advanceContinuation
     // without going through seedContinuationAt's anchor capture.
-    const int64_t nowNs = m_timeAuthority
-        ? static_cast<int64_t>(m_timeAuthority->rateNow() * 1e9)
-        : int64_t{0};
     auto view = m_registry.view<Clip, ClipPlaybackPhase>();
     for (auto entity : view) {
         const Clip& clip = view.get<Clip>(entity);
