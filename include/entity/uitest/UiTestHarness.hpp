@@ -33,6 +33,7 @@ struct UiAction {
         MenuClick,     // ref = "//Window/Menu/Item" path
         FocusWindow,   // ref = window name
         AssertItemExists, // ref = item path
+        Drag,          // ref = window; press at `from`, release at `to`
     };
     enum class ValueType { None, Int, Float, Text };
 
@@ -42,6 +43,8 @@ struct UiAction {
     ValueType   valueType{ValueType::None};
     double      numericValue{0.0};
     std::string textValue;
+    float       from[2]{0.0f, 0.0f};  // pixels from the window's top left
+    float       to[2]{0.0f, 0.0f};
 
     // Completion signalling (shared with the issuing command's predicate).
     std::shared_ptr<std::atomic<bool>> done{std::make_shared<std::atomic<bool>>(false)};

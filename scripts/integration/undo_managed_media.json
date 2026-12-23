@@ -1,0 +1,21 @@
+{
+    "version": 1,
+    "description": "Managed media is stored relative to the project file. Duplicate and delete-undo have to open it from there (#123); the fixture's path does not exist relative to the working directory. The captures show the same still as the effect_blur 'off' golden.",
+    "commands": [
+        {"type": "LoadProject", "filepath": "scripts/integration/undo_managed_media_fixture.entity"},
+        {"type": "WaitSeconds", "count": 0.7},
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "DuplicateClip"},
+        {"type": "Seek", "time": 5500000},
+        {"type": "WaitSeconds", "count": 0.7},
+        {"type": "CaptureHash", "hashFilepath": "test_output/undo_managed/duplicate.hash", "goldenFilepath": "tests/goldens/effect_blur/effect_off.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "DeleteClips", "clips": [{"track": 0, "layer": 1}]},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Undo"},
+        {"type": "WaitSeconds", "count": 0.7},
+        {"type": "CaptureHash", "hashFilepath": "test_output/undo_managed/undone_delete.hash", "goldenFilepath": "tests/goldens/effect_blur/effect_off.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Exit"}
+    ]
+}

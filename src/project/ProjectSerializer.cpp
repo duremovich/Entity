@@ -545,7 +545,9 @@ static void deserializeEffectChain(const json& entryJson,
         chain.outputNode = created[static_cast<std::size_t>(outIdx)];
     }
 
-    if (!chain.nodes.empty() && chain.outputNode == entt::null) {
+    // Without links the output is the last effect; older saves can say otherwise.
+    if (!chain.nodes.empty() &&
+        (chain.outputNode == entt::null || chain.connections.empty())) {
         chain.outputNode = chain.nodes.back();
     }
 }

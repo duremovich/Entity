@@ -93,6 +93,7 @@ private:
         std::uint32_t slot{UINT32_MAX};
         std::uint32_t width{0};
         std::uint32_t height{0};
+        std::uint32_t unacknowledgedTicks{0};
     };
 
     bus::IMessageTransport* m_transport{nullptr};

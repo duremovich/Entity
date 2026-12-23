@@ -1,0 +1,210 @@
+{
+ "audioMasterGain": 1.0,
+ "audioMasterMute": false,
+ "contentRoutingAssets": [],
+ "cues": [],
+ "dmxMappingsJson": "",
+ "editorLayout": {
+  "focusedTabs": [
+   "Timeline",
+   "Screens",
+   "Stage",
+   "Properties"
+  ],
+  "hiddenWindows": [],
+  "imguiIni": "[Window][Timeline]\nPos=0,743\nSize=1920,318\nCollapsed=0\nDockId=0x00000002,0\n\n[Window][Screens]\nPos=0,21\nSize=383,720\nCollapsed=0\nDockId=0x00000003,2\n\n[Window][Model Bin]\nPos=0,21\nSize=383,720\nCollapsed=0\nDockId=0x00000003,1\n\n[Window][Media Bin]\nPos=0,21\nSize=383,720\nCollapsed=0\nDockId=0x00000003,0\n\n[Window][Mapping]\nPos=385,21\nSize=1149,720\nCollapsed=0\nDockId=0x00000005,1\n\n[Window][Stage]\nPos=385,21\nSize=1149,720\nCollapsed=0\nDockId=0x00000005,0\n\n[Window][Properties]\nPos=1536,21\nSize=384,720\nCollapsed=0\nDockId=0x00000006,0\n\n[Window][DockSpace Window]\nPos=0,0\nSize=1920,1061\nCollapsed=0\n\n[Window][Debug##Default]\nPos=60,60\nSize=400,400\nCollapsed=0\n\n[Window][##ProjectLauncherBg]\nSize=1920,1061\nCollapsed=0\n\n[Window][New Entity Project]\nPos=571,432\nSize=560,197\nCollapsed=0\n\n[Window][Import Media]\nPos=348,334\nSize=560,282\nCollapsed=0\n\n[Window][Projector Calibration]\nPos=423,138\nSize=1100,680\nCollapsed=0\n\n[Window][Cues]\nPos=890,21\nSize=362,603\nCollapsed=0\n\n[Window][Effect Graph]\nPos=60,60\nSize=434,54\nCollapsed=0\n\n[Window][Outputs]\nPos=60,60\nSize=608,210\nCollapsed=0\n\n[Window][Feed Map Editor]\nPos=60,60\nSize=1200,720\nCollapsed=0\n\n[Window][Content Routing]\nPos=60,60\nSize=272,45\nCollapsed=0\n\n[Window][Props]\nPos=60,60\nSize=146,106\nCollapsed=0\n\n[Window][Show Control]\nPos=60,60\nSize=460,1055\nCollapsed=0\n\n[Window][Layers]\nPos=60,60\nSize=265,318\nCollapsed=0\n\n[Table][0xA5EDD2FE,4]\nRefScale=13\nColumn 0  Weight=1.0000\nColumn 1  Width=80\nColumn 2  Width=80\nColumn 3  Width=60\n\n[Table][0xCD779827,3]\nRefScale=13\nColumn 0  Weight=1.0000\nColumn 1  Width=140\nColumn 2  Width=160\n\n[Table][0x2C7AE740,8]\nRefScale=13\nColumn 0  Width=162\nColumn 1  Width=24\nColumn 2  Width=52\nColumn 3  Width=76\nColumn 4  Width=56\nColumn 5  Width=35\nColumn 6  Width=35\nColumn 7  Width=200\n\n[Table][0x332EBE11,4]\nRefScale=13\nColumn 0  Width=60\nColumn 1  Weight=1.0000\nColumn 2  Width=110\nColumn 3  Width=100\n\n[Docking][Data]\nDockSpace       ID=0xC746EC7D Window=0x9DF47A72 Pos=0,21 Size=1920,1040 Split=Y\n  DockNode      ID=0x00000001 Parent=0xC746EC7D SizeRef=1920,741 Split=X\n    DockNode    ID=0x00000003 Parent=0x00000001 SizeRef=383,741 Selected=0x0BD5BF05\n    DockNode    ID=0x00000004 Parent=0x00000001 SizeRef=1535,741 Split=X\n      DockNode  ID=0x00000005 Parent=0x00000004 SizeRef=1149,741 CentralNode=1 Selected=0x44ACAEBD\n      DockNode  ID=0x00000006 Parent=0x00000004 SizeRef=384,741 Selected=0x199AB496\n  DockNode      ID=0x00000002 Parent=0xC746EC7D SizeRef=1920,318 Selected=0x0F18B61B\n\n",
+  "layoutLocked": false
+ },
+ "format": "entity_project",
+ "mappingSurfaces": [],
+ "mediaLibrary": [
+  {
+   "lastProbeMtimeUnix": 0,
+   "lastProbeSizeBytes": 160,
+   "originalPath": "../../test_media/blend_bg/frame_000.png",
+   "pathKind": "managed",
+   "probe": {
+    "displayCodecName": "PNG sequence",
+    "framerate": 30.0,
+    "hasAlpha": false,
+    "height": 64,
+    "isHap": false,
+    "sourceCodecName": "png",
+    "tier": 2,
+    "totalFrames": 1,
+    "valid": true,
+    "width": 64
+   },
+   "transcodedPath": "",
+   "variant": ""
+  }
+ ],
+ "models": [
+  {
+   "filepath": "",
+   "name": "Default 16:9 Plane"
+  }
+ ],
+ "nonHapImportPolicy": 0,
+ "objectLibrary": [],
+ "oscInboundMappingsJson": "",
+ "oscOutboundMappingsJson": "",
+ "outputs": [
+  {
+   "brightness": 1.0,
+   "deviceName": "",
+   "displayName": "",
+   "enabled": true,
+   "fullscreen": false,
+   "gamma": 1.0,
+   "height": 720,
+   "inputRegion": {
+    "height": 1.0,
+    "width": 1.0,
+    "x": 0.0,
+    "y": 0.0
+   },
+   "name": "Preview",
+   "ocioDisplay": "",
+   "ocioView": "",
+   "outputIndex": 0,
+   "physicalDisplayIndex": 0,
+   "refreshRate": 60.0,
+   "sourceProjectorName": "",
+   "sourceScreenName": "",
+   "type": 1,
+   "width": 1280,
+   "windowHeight": 720,
+   "windowWidth": 1280,
+   "windowX": 100,
+   "windowY": 100
+  }
+ ],
+ "projectors": [],
+ "props": [],
+ "screens": [
+  {
+   "height": 64,
+   "modelName": "",
+   "name": "FxScreen",
+   "opacity": 1.0,
+   "position": [
+    0.0,
+    1.125,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    4.0,
+    2.25,
+    0.0
+   ],
+   "type": "LEDWall",
+   "visible": true,
+   "width": 64,
+   "zOrder": 0
+  },
+  {
+   "height": 1080,
+   "modelName": "Default 16:9 Plane",
+   "name": "Main Screen",
+   "opacity": 1.0,
+   "position": [
+    0.0,
+    1.125,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    4.0,
+    2.25,
+    0.0
+   ],
+   "type": "LEDWall",
+   "visible": true,
+   "width": 1920,
+   "zOrder": 0
+  }
+ ],
+ "sections": [],
+ "timeline": {
+  "currentTime": 0,
+  "duration": 600000000,
+  "framerate": 30.0,
+  "hideShyTracks": false
+ },
+ "tracks": [
+  {
+   "index": 0,
+   "layers": [
+    {
+     "animatedProperties": [],
+     "duration": 150,
+     "effects": [],
+     "filepath": "../../test_media/blend_bg/frame_000.png",
+     "frameBlending": false,
+     "framerate": 30.0,
+     "hasAlpha": false,
+     "height": 64,
+     "kind": "clip",
+     "layer": {
+      "blendMode": "normal",
+      "opacity": 1.0,
+      "visible": true,
+      "zOrder": 1000
+     },
+     "mediaOutFrame": 0,
+     "mediaStartFrame": 0,
+     "mediaType": "png_sequence",
+     "playbackMode": 0,
+     "sectionBehavior": "Normal",
+     "startFrame": 0,
+     "totalMediaFrames": 1,
+     "transform": {
+      "position": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     "width": 64
+    }
+   ]
+  },
+  {
+   "index": 1,
+   "layers": []
+  },
+  {
+   "index": 2,
+   "layers": []
+  },
+  {
+   "index": 3,
+   "layers": []
+  },
+  {
+   "index": 4,
+   "layers": []
+  }
+ ],
+ "version": 31
+}

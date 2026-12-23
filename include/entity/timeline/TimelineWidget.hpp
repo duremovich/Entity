@@ -283,7 +283,11 @@ private:
     /**
      * Handle timeline interactions (seeking, dragging clips, etc.).
      */
-    void handleInteraction();
+
+    // A drag or trim writes placements live, then commits the whole gesture as
+    // one undoable MoveLayersCommand on release.
+    void beginPlacementGesture(const std::vector<entt::entity>& layers);
+    void commitPlacementGesture();
 
     /**
      * Handle ruler-specific interactions (scrubbing, zooming).
@@ -625,7 +629,11 @@ private:
     // revert the whole group exactly.
     bool m_isGroupDragging{false};
     FrameNumber m_groupGrabbedOriginalStart{0};
-    std::vector<std::pair<entt::entity, FrameNumber>> m_groupDragOriginalStarts;
+
+    // The drag or trim in progress: where each layer was when it started, and
+    // whether the mouse has crossed the drag threshold (drags only).
+    std::vector<std::pair<entt::entity, LayerPlacement>> m_gestureBefore;
+    bool m_gestureMoved{false};
 
     // Rubber-band box selection. Anchored in SCROLL-STABLE timeline space: the
     // X anchor is a frame, the Y anchor is the content-space pixel offset (row

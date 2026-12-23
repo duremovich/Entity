@@ -46,6 +46,10 @@ public:
         // leaves it alone so the next tick retries the frame we actually want.
         // It is therefore NOT "what's on the texture" — see lastUploadedFrame.
         FrameNumber       lastDecodedFrame{UINT32_MAX};
+        // The texture the two frame numbers are about. A clip that is deleted
+        // and brought back by undo keeps its entity but gets a new slot.
+        int               slot{-1};
+        uint32_t          slotGeneration{0};
         // The media frame most recently uploaded to the texture by ANY path,
         // exact or fallback. This is what a viewer is actually looking at.
         // Diagnostics must read this one: during normal playback the fallback

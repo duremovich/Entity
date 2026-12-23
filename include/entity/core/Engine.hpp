@@ -842,6 +842,9 @@ public:
      */
     void bindRemotePatchesAfterLoad();
 
+    /** Same, for one layer. storeSlot stays -1 if it can't be bound. */
+    void bindRemotePatch(entt::entity layer);
+
     /**
      * Phase 11 — editor layout embed (item 3). captureEditorLayoutForSave()
      * snapshots WindowManager's ImGui ini + hidden-window set + lock state +
@@ -1315,15 +1318,11 @@ private:
     // pre-mutation) is guaranteed stale — without the refresh the fallback
     // would re-engage against the not-yet-republished (old-project)
     // snapshot for the remainder of the editor iteration.
+    // Transport commands sent while the scope is open are ignored.
     class RegistryMutationScope {
     public:
-        explicit RegistryMutationScope(Engine& e) : m_engine(e) {
-            m_engine.m_bulkRegistryMutation.fetch_add(1, std::memory_order_acq_rel);
-        }
-        ~RegistryMutationScope() {
-            m_engine.stampEditorHeartbeat();
-            m_engine.m_bulkRegistryMutation.fetch_sub(1, std::memory_order_acq_rel);
-        }
+        explicit RegistryMutationScope(Engine& e);
+        ~RegistryMutationScope();
         RegistryMutationScope(const RegistryMutationScope&) = delete;
         RegistryMutationScope& operator=(const RegistryMutationScope&) = delete;
     private:
@@ -1366,6 +1365,7 @@ private:
     // via IRenderer::scheduleVideoTextureSlotFree so the show thread can drain
     // it at beginShowFrame after the fence wait — no editor-thread GPU stall.
     void onVideoTextureDestroyed(entt::registry& reg, entt::entity e);
+    void onRemotePatchDestroyed(entt::registry& reg, entt::entity e);
 
     // The show thread's body.
     void showThreadMain();
@@ -1452,42 +1452,6 @@ public:
                                   FrameNumber duration);
 
     // --- Clipboard + clip clone (timeline ergonomics) -----------------
-    //
-    // Unified deep-clone path for Duplicate, Cut/Copy/Paste, and any
-    // future "make an independent copy of a clip" surface. The split
-    // helpers exist so Paste can reuse `materialize` against a
-    // clipboard snapshot without re-walking the source registry.
-
-    /**
-     * Capture a clip's full archetype into a typed clipboard snapshot:
-     * Layer placement, Clip media metadata, Transform, MediaLayer,
-     * VideoTexture markers, AnimatedProperties, ContentRoutingRef,
-     * EffectChain + each referenced Effect entity. Returns an invalid
-     * snapshot (valid==false) if `src` isn't a clip on any track.
-     */
-    ClipClipboardSnapshot snapshotClipForClipboard(entt::entity src) const;
-
-    /**
-     * Rebuild a clip from a snapshot on `dstTrackIndex` at
-     * `dstStartFrame`. Deep-clones the EffectChain (new Effect entities
-     * per node) and remaps EffectConnection / outputNode through an
-     * oldToNew map. ContentRoutingRef::asset is reused as-is (shared
-     * library asset by design — ADR-0022). Calls `onClipCreated` so the
-     * fresh entity gets its decoder + GPU slot. Returns the new entity,
-     * or entt::null on failure (invalid snapshot, track out of range).
-     */
-    entt::entity materializeClipFromSnapshot(const ClipClipboardSnapshot& snap,
-                                              FrameNumber dstStartFrame,
-                                              int         dstTrackIndex);
-
-    /**
-     * End-to-end: snapshot src, then materialize at the destination.
-     * Used by DuplicateClipCommand (parity-fixed Ctrl+D).
-     */
-    entt::entity cloneClipEntity(entt::entity src,
-                                  FrameNumber  dstStartFrame,
-                                  int          dstTrackIndex);
-
     /**
      * Single-slot in-process clipboard for CopyClipCommand / CutClipCommand /
      * PasteClipCommand. Cleared on closeProject / loadProject because the

@@ -1,0 +1,48 @@
+{
+    "version": 1,
+    "description": "A clip with an effect that is deleted and brought back, split, or duplicated has to render exactly as before, so every capture uses the effect_blur golden. The undo capture also catches a restored clip (same entity, new texture slot) being taken for already uploaded: parked on a still, nothing else would trigger the upload (#122, #123).",
+    "commands": [
+        {"type": "AddScreen", "name": "FxScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitFrames", "count": 20},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AddEffect", "trackIndex": 0, "clipIndex": 0, "kindStableId": "core.gaussian_blur"},
+        {"type": "SetEffectFloatParam", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "radius", "value": 8.0},
+        {"type": "WaitSeconds", "count": 0.5},
+
+        {"type": "DeleteClips", "clips": [{"track": 0, "layer": 0}]},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Undo"},
+        {"type": "WaitSeconds", "count": 0.7},
+        {"type": "CaptureHash", "hashFilepath": "test_output/undo_clip_render/undone_delete.hash", "goldenFilepath": "tests/goldens/effect_blur/effect_on.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+
+        {"type": "Undo"},
+        {"type": "Undo"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "CaptureHash", "hashFilepath": "test_output/undo_clip_render/undone_effect.hash", "goldenFilepath": "tests/goldens/effect_blur/effect_off.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Redo"},
+        {"type": "Redo"},
+
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "Seek", "time": 1000000},
+        {"type": "WaitSeconds", "count": 0.2},
+        {"type": "SplitClip"},
+        {"type": "WaitSeconds", "count": 0.7},
+        {"type": "CaptureHash", "hashFilepath": "test_output/undo_clip_render/split_right.hash", "goldenFilepath": "tests/goldens/effect_blur/effect_on.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 1},
+        {"type": "DuplicateClip"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 3},
+        {"type": "Undo"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 2},
+        {"type": "Redo"},
+        {"type": "Seek", "time": 5500000},
+        {"type": "WaitSeconds", "count": 0.7},
+        {"type": "CaptureHash", "hashFilepath": "test_output/undo_clip_render/duplicate.hash", "goldenFilepath": "tests/goldens/effect_blur/effect_on.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Exit"}
+    ]
+}

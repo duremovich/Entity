@@ -14,6 +14,8 @@
 #include "entity/components/VideoTexture.hpp"
 #include "entity/components/FrameBuffer.hpp"
 #include "entity/components/AnimatedProperties.hpp"
+#include "entity/components/EffectAnimatedParameters.hpp"
+#include "entity/components/EffectChain.hpp"
 #include <iostream>
 #include <algorithm>
 #include <chrono>
@@ -132,33 +134,66 @@ entt::entity Timeline::createTrack(const std::string& name) {
 }
 
 void Timeline::deleteTrack(entt::entity track) {
-    // Remove from tracks list
     auto it = std::find(m_tracks.begin(), m_tracks.end(), track);
-    if (it != m_tracks.end()) {
-        m_tracks.erase(it);
+    if (it == m_tracks.end()) return;
+    m_tracks.erase(it);
 
-        // Get track component to access clips
-        if (m_registry.valid(track)) {
-            auto* trackComponent = m_registry.try_get<TimelineTrack>(track);
-            if (trackComponent) {
-                // Delete all layers in this track
-                for (entt::entity layerEntity : trackComponent->layers) {
-                    if (m_registry.valid(layerEntity)) {
-                        m_registry.destroy(layerEntity);
-                    }
-                }
+    if (m_registry.valid(track)) {
+        if (const auto* trackComponent = m_registry.try_get<TimelineTrack>(track)) {
+            const std::vector<entt::entity> layers = trackComponent->layers;
+            for (entt::entity layerEntity : layers) {
+                dropFromSelection(layerEntity);
+                destroyLayerEntities(m_registry, layerEntity);
             }
-
-            // Delete track entity
-            m_registry.destroy(track);
-
-            std::cout << "[Timeline] Deleted track entity=" << static_cast<uint32_t>(track) << std::endl;
         }
-
-        // Reindex remaining tracks, updating Layer::trackIndex and
-        // MediaLayer::zOrder on every layer entity in each track.
-        reindexTracks();
+        m_registry.destroy(track);
+        std::cout << "[Timeline] Deleted track entity=" << static_cast<uint32_t>(track) << std::endl;
     }
+
+    // Layer::trackIndex and MediaLayer::zOrder follow the new order.
+    reindexTracks();
+}
+
+TrackSnapshot Timeline::removeTrack(entt::entity track) {
+    TrackSnapshot snap;
+    auto it = std::find(m_tracks.begin(), m_tracks.end(), track);
+    if (it == m_tracks.end() || !m_registry.valid(track)) return snap;
+
+    snap.entity = track;
+    snap.index  = static_cast<size_t>(it - m_tracks.begin());
+    if (const auto* ui = m_registry.try_get<TrackUiState>(track)) snap.uiState = *ui;
+
+    if (const auto* comp = m_registry.try_get<TimelineTrack>(track)) {
+        const std::vector<entt::entity> layers = comp->layers;
+        for (entt::entity e : layers) {
+            LayerSnapshot layer = captureLayer(e);
+            if (layer.valid()) snap.layers.push_back(std::move(layer));
+        }
+        for (entt::entity e : layers) parkLayer(e);
+    }
+
+    m_tracks.erase(it);
+    parkEntity(m_registry, track);
+    reindexTracks();
+    std::cout << "[Timeline] Removed track " << snap.index << " ("
+              << snap.layers.size() << " layers)" << std::endl;
+    return snap;
+}
+
+bool Timeline::restoreTrack(const TrackSnapshot& snap) {
+    if (!snap.valid() || !unparkEntity(m_registry, snap.entity)) return false;
+
+    m_registry.emplace<TimelineTrack>(snap.entity);
+    if (snap.uiState) m_registry.emplace<TrackUiState>(snap.entity, *snap.uiState);
+    const size_t index = std::min(snap.index, m_tracks.size());
+    m_tracks.insert(m_tracks.begin() + static_cast<std::ptrdiff_t>(index), snap.entity);
+    reindexTracks();
+
+    bool ok = true;
+    for (const LayerSnapshot& layer : snap.layers) ok = restoreLayer(layer) && ok;
+    std::cout << "[Timeline] Restored track " << index << " ("
+              << snap.layers.size() << " layers)" << std::endl;
+    return ok;
 }
 
 void Timeline::reindexTracks() {
@@ -213,10 +248,9 @@ void Timeline::clear() {
             auto* trackComponent = m_registry.try_get<TimelineTrack>(trackEntity);
             if (trackComponent) {
                 // Delete all layers in this track
-                for (entt::entity layerEntity : trackComponent->layers) {
-                    if (m_registry.valid(layerEntity)) {
-                        m_registry.destroy(layerEntity);
-                    }
+                const std::vector<entt::entity> layers = trackComponent->layers;
+                for (entt::entity layerEntity : layers) {
+                    destroyLayerEntities(m_registry, layerEntity);
                 }
             }
             // Delete track entity
@@ -251,627 +285,286 @@ void Timeline::clear() {
     std::cout << "[Timeline] Cleared" << std::endl;
 }
 
-void Timeline::deleteClip(entt::entity clipEntity) {
-    if (!m_registry.valid(clipEntity)) {
-        return;
+void Timeline::detachLayer(entt::entity layer) {
+    if (auto* track = m_registry.try_get<TimelineTrack>(findTrackForClip(layer))) {
+        track->removeLayer(layer);
     }
-
-    // Find the track containing this clip
-    entt::entity trackEntity = findTrackForClip(clipEntity);
-    if (trackEntity != entt::null) {
-        auto* track = m_registry.try_get<TimelineTrack>(trackEntity);
-        if (track) {
-            track->removeLayer(clipEntity);
-        }
-    }
-
-    // Drop the entity from the multi-select set + fix the primary so the
-    // selection invariant holds regardless of caller (Phase 12/13 fix B).
-    // Without this, an entt id recycled into a new clip could inherit a stale
-    // "selected" highlight. We do NOT clear m_selectedClip wholesale — other
-    // callers (e.g. group delete) manage the primary explicitly — but we must
-    // not leave a dangling id in the set or as the primary.
-    {
-        auto it = std::find(m_selectedClips.begin(), m_selectedClips.end(), clipEntity);
-        if (it != m_selectedClips.end()) {
-            m_selectedClips.erase(it);
-        }
-        if (m_selectedClip == clipEntity) {
-            m_selectedClip = m_selectedClips.empty() ? entt::null
-                                                     : m_selectedClips.back();
-        }
-    }
-
-    // Destroy the clip entity
-    m_registry.destroy(clipEntity);
-    std::cout << "[Timeline] Deleted clip entity=" << static_cast<uint32_t>(clipEntity) << std::endl;
+    dropFromSelection(layer);
 }
 
-Timeline::DeletedClipSnapshot Timeline::snapshotClipForDelete(entt::entity clipEntity) const {
-    DeletedClipSnapshot snap;
-    if (!m_registry.valid(clipEntity)) {
-        return snap;
+void Timeline::dropFromSelection(entt::entity layer) {
+    // Never leave a dangling id in the set or as the primary: a recycled id
+    // would show up as a phantom highlight.
+    m_selectedClips.erase(
+        std::remove(m_selectedClips.begin(), m_selectedClips.end(), layer),
+        m_selectedClips.end());
+    if (m_selectedClip == layer) {
+        m_selectedClip = m_selectedClips.empty() ? entt::null : m_selectedClips.back();
     }
+}
 
-    // Resolve the containing track first — both archetypes go through this.
-    // findTrackForClip is non-const; recreate its (small) lookup here so we
-    // can keep snapshotClipForDelete const-qualified.
-    auto trackView = m_registry.view<TimelineTrack>();
-    for (auto trackEnt : trackView) {
-        const auto& track = trackView.get<TimelineTrack>(trackEnt);
-        if (std::find(track.layers.begin(), track.layers.end(), clipEntity) != track.layers.end()) {
-            snap.trackEntity = trackEnt;
-            break;
-        }
-    }
-    if (snap.trackEntity == entt::null) {
-        return snap;  // Entity isn't on any track — nothing to snapshot.
-    }
+void Timeline::deleteClip(entt::entity clipEntity) {
+    if (!m_registry.valid(clipEntity)) return;
+    detachLayer(clipEntity);
+    destroyLayerEntities(m_registry, clipEntity);
+    std::cout << "[Timeline] Deleted layer entity=" << static_cast<uint32_t>(clipEntity) << std::endl;
+}
 
-    // Capture the Layer metadata first — both archetypes carry one and we
-    // restore name/color from the snapshot so delete+undo round-trips them.
-    if (const auto* lay = m_registry.try_get<Layer>(clipEntity)) {
-        snap.layerName  = lay->name;
-        snap.layerColor = lay->color;
-    }
+// ============================================================================
+// Undoable layer edits. See LayerSnapshot.hpp.
+// ============================================================================
 
-    const auto* clip = m_registry.try_get<Clip>(clipEntity);
-    const auto* oal  = m_registry.try_get<ObjectAnimationLayer>(clipEntity);
-    const auto* gen  = m_registry.try_get<GenerativeLayer>(clipEntity);
-
-    if (clip) {
-        snap.kind             = DeletedLayerKind::Clip;
-        snap.filepath         = clip->filepath;
-        snap.mediaType        = clip->mediaType;
-        snap.startFrame       = clip->startFrame;
-        snap.duration         = clip->duration;
-        snap.mediaStartFrame  = clip->mediaStartFrame;
-        snap.mediaOutFrame    = clip->mediaOutFrame;
-        snap.totalMediaFrames = clip->totalMediaFrames;
-        snap.framerate        = clip->framerate;
-        snap.playbackMode     = clip->playbackMode;
-        snap.sectionBehavior  = clip->sectionBehavior;
-        snap.width            = clip->width;
-        snap.height           = clip->height;
-        snap.hasAlpha         = clip->hasAlpha;
-        snap.frameBlending    = clip->frameBlending;
-        snap.targetScreen     = clip->targetScreen;
-
-        if (const auto* tr = m_registry.try_get<Transform>(clipEntity)) {
-            snap.hadTransform = true;
-            snap.transform    = *tr;
-        }
-        if (const auto* ml = m_registry.try_get<MediaLayer>(clipEntity)) {
-            snap.hadMediaLayer = true;
-            snap.mediaLayer    = *ml;
-        }
-        if (const auto* vt = m_registry.try_get<VideoTexture>(clipEntity)) {
-            snap.hadVideoTexture = true;
-            snap.videoTexWidth   = vt->width;
-            snap.videoTexHeight  = vt->height;
-        }
-        snap.hadFrameBuffer = m_registry.all_of<FrameBuffer>(clipEntity);
-        if (const auto* as = m_registry.try_get<AudioSource>(clipEntity)) {
-            snap.hadAudioSource = true;
-            snap.audioSource    = *as;
-        }
-    } else if (oal) {
-        snap.kind              = DeletedLayerKind::ObjectAnimation;
-        snap.oaTarget          = oal->target;
-        snap.oaSectionBehavior = oal->sectionBehavior;
-        snap.oaEndBehavior     = oal->endBehavior;
-        if (const auto* lay = m_registry.try_get<Layer>(clipEntity)) {
-            snap.startFrame = lay->startFrame;
-            snap.duration   = lay->duration;
-        }
-    } else if (gen) {
-        snap.kind    = DeletedLayerKind::Generative;
-        snap.genLayer = *gen;
-        if (const auto* lay = m_registry.try_get<Layer>(clipEntity)) {
-            snap.startFrame = lay->startFrame;
-            snap.duration   = lay->duration;
-        }
-        if (const auto* tr = m_registry.try_get<Transform>(clipEntity)) {
-            snap.hadTransform = true;
-            snap.transform    = *tr;
-        }
-        if (const auto* ml = m_registry.try_get<MediaLayer>(clipEntity)) {
-            snap.hadMediaLayer = true;
-            snap.mediaLayer    = *ml;
-        }
-        if (const auto* muncher = m_registry.try_get<MunchersGameState>(clipEntity)) {
-            snap.hadMuncher    = true;
-            snap.munchersState = *muncher;
-        }
-        if (const auto* tls = m_registry.try_get<TextLayerState>(clipEntity)) {
-            snap.hadTextLayerState = true;
-            snap.textLayerState    = *tls;
-        }
-    } else {
-        // Unknown archetype — clear track entity to mark invalid.
-        snap.trackEntity = entt::null;
-        return snap;
-    }
-
-    if (const auto* ap = m_registry.try_get<AnimatedProperties>(clipEntity)) {
-        snap.hadAnimatedProperties = true;
-        snap.animatedProperties    = *ap;
-    }
+LayerSnapshot Timeline::captureLayer(entt::entity layer) const {
+    const auto [trackIdx, layerIdx] = clipIndices(layer);
+    if (trackIdx < 0) return {};
+    LayerSnapshot snap = captureLayerState(m_registry, layer);
+    if (!snap.has<Layer>()) return {};
+    snap.trackEntity = m_tracks[static_cast<size_t>(trackIdx)];
+    snap.layerIndex  = layerIdx;
     return snap;
 }
 
-entt::entity Timeline::restoreDeletedClip(const DeletedClipSnapshot& snap) {
-    if (!snap.valid() || !m_registry.valid(snap.trackEntity)) {
-        std::cerr << "[Timeline] restoreDeletedClip: invalid snapshot or track gone" << std::endl;
-        return entt::null;
-    }
-    auto* track = m_registry.try_get<TimelineTrack>(snap.trackEntity);
-    if (!track) {
-        std::cerr << "[Timeline] restoreDeletedClip: track has no TimelineTrack component" << std::endl;
-        return entt::null;
-    }
-
-    entt::entity newEntity = m_registry.create();
-
-    if (snap.kind == DeletedLayerKind::ObjectAnimation) {
-        // --- OA layer restore --------------------------------------------
-        // No Clip / Transform / MediaLayer / VideoTexture / FrameBuffer.
-        // Layer placement comes directly from the snapshot (no Clip mirror).
-        auto& lay = m_registry.emplace<Layer>(newEntity);
-        lay.kind       = Layer::Kind::ObjectAnimation;
-        lay.startFrame = snap.startFrame;
-        lay.duration   = snap.duration;
-        lay.name       = snap.layerName;
-        lay.color      = snap.layerColor;
-        if (auto* tt = m_registry.try_get<TimelineTrack>(snap.trackEntity)) {
-            lay.trackIndex = tt->trackIndex;
-        }
-
-        auto& oal = m_registry.emplace<ObjectAnimationLayer>(newEntity);
-        // Restored target entity stays valid within the same session — the
-        // undo stack is cleared on project save/load (see DeleteClipCommand)
-        // so we don't need to round-trip target by name here.
-        oal.target          = m_registry.valid(snap.oaTarget) ? snap.oaTarget : entt::null;
-        oal.sectionBehavior = snap.oaSectionBehavior;
-        oal.endBehavior     = snap.oaEndBehavior;
-
-        if (snap.hadAnimatedProperties) {
-            m_registry.emplace<AnimatedProperties>(newEntity) = snap.animatedProperties;
-        }
-
-        track->layers.push_back(newEntity);
-        track->sortLayers(m_registry);
-        m_selectedClip = newEntity;
-
-        std::cout << "[Timeline] Restored OA layer entity="
-                  << static_cast<uint32_t>(newEntity)
-                  << " on track=" << static_cast<uint32_t>(snap.trackEntity)
-                  << " at frame=" << snap.startFrame << std::endl;
-        // No clip-created callback for OA — there's no decoder / GPU slot to
-        // provision. AnimationSystem picks up the entity on the next tick.
-        return newEntity;
-    }
-
-    if (snap.kind == DeletedLayerKind::Generative) {
-        // --- Generative layer restore ------------------------------------
-        auto& lay = m_registry.emplace<Layer>(newEntity);
-        lay.kind       = Layer::Kind::Generative;
-        lay.startFrame = snap.startFrame;
-        lay.duration   = snap.duration;
-        lay.name       = snap.layerName;
-        lay.color      = snap.layerColor;
-        if (auto* tt = m_registry.try_get<TimelineTrack>(snap.trackEntity)) {
-            lay.trackIndex = tt->trackIndex;
-        }
-
-        // GenerativeLayer — restore except renderTargetSlot which must be
-        // re-allocated by CompositorSystem on the first show-thread tick.
-        auto& gen = m_registry.emplace<GenerativeLayer>(newEntity);
-        gen.targetScreen  = m_registry.valid(snap.genLayer.targetScreen)
-                                ? snap.genLayer.targetScreen : entt::null;
-        gen.renderWidth   = snap.genLayer.renderWidth;
-        gen.renderHeight  = snap.genLayer.renderHeight;
-        gen.renderTargetSlot = -1;  // fresh slot; show thread provisions it
-
-        if (snap.hadTransform) {
-            auto& t = m_registry.emplace<Transform>(newEntity);
-            t       = snap.transform;
-            t.dirty = true;
-        }
-        if (snap.hadMediaLayer) {
-            m_registry.emplace<MediaLayer>(newEntity) = snap.mediaLayer;
-        }
-
-        if (snap.hadTextLayerState) {
-            auto& tls = m_registry.emplace<TextLayerState>(newEntity);
-            tls             = snap.textLayerState;
-            tls.dirty       = true;  // force re-rasterize
-            tls.textureSlot = -1;    // fresh slot
-            tls.bakedWidth  = 0;
-            tls.bakedHeight = 0;
-        } else if (snap.hadMuncher) {
-            // Restore game state but reset the tick counter — session restart.
-            auto& gs = m_registry.emplace<MunchersGameState>(newEntity);
-            gs.simFrame = 0;
-        }
-
-        if (snap.hadAnimatedProperties) {
-            m_registry.emplace<AnimatedProperties>(newEntity) = snap.animatedProperties;
-        }
-
-        track->layers.push_back(newEntity);
-        track->sortLayers(m_registry);
-        m_selectedClip = newEntity;
-
-        std::cout << "[Timeline] Restored generative layer entity="
-                  << static_cast<uint32_t>(newEntity)
-                  << " on track=" << static_cast<uint32_t>(snap.trackEntity)
-                  << " at frame=" << snap.startFrame << std::endl;
-        // No clip-created callback — GenerativeSystem picks up on next tick.
-        return newEntity;
-    }
-
-    // --- Clip restore ----------------------------------------------------
-    auto& clip = m_registry.emplace<Clip>(newEntity);
-    clip.filepath         = snap.filepath;
-    clip.mediaType        = snap.mediaType;
-    clip.startFrame       = snap.startFrame;
-    clip.duration         = snap.duration;
-    clip.mediaStartFrame  = snap.mediaStartFrame;
-    clip.mediaOutFrame    = snap.mediaOutFrame;
-    clip.totalMediaFrames = snap.totalMediaFrames;
-    clip.framerate        = snap.framerate;
-    clip.playbackMode     = snap.playbackMode;
-    clip.sectionBehavior  = snap.sectionBehavior;
-    clip.width            = snap.width;
-    clip.height           = snap.height;
-    clip.hasAlpha         = snap.hasAlpha;
-    clip.frameBlending    = snap.frameBlending;
-    clip.targetScreen     = snap.targetScreen;
-    clip.loaded           = false;   // The clip-created callback re-opens the decoder.
-    clip.decoding         = false;
-
-    if (snap.hadTransform) {
-        auto& tr = m_registry.emplace<Transform>(newEntity);
-        tr        = snap.transform;
-        tr.dirty  = true;            // Force matrix recompute for the new entity.
-    }
-    if (snap.hadMediaLayer) {
-        m_registry.emplace<MediaLayer>(newEntity) = snap.mediaLayer;
-    }
-    if (snap.hadVideoTexture) {
-        auto& vt = m_registry.emplace<VideoTexture>(newEntity);
-        vt.width  = snap.videoTexWidth;
-        vt.height = snap.videoTexHeight;
-        // descriptorSlot stays at UINT32_MAX so onClipCreated provisions a fresh slot.
-    }
-    if (snap.hadFrameBuffer) {
-        m_registry.emplace<FrameBuffer>(newEntity);
-    }
-    if (snap.hadAudioSource) {
-        m_registry.emplace<AudioSource>(newEntity) = snap.audioSource;
-    }
-    if (snap.hadAnimatedProperties) {
-        m_registry.emplace<AnimatedProperties>(newEntity) = snap.animatedProperties;
-    }
-
-    {
-        auto& lay = m_registry.emplace<Layer>(newEntity);
-        lay.kind  = Layer::Kind::Clip;
-        // Restore Layer name/color too — previously lost on delete+undo
-        // because the snapshot didn't carry them. layerName/layerColor are
-        // always populated by snapshotClipForDelete now.
-        lay.name  = snap.layerName;
-        lay.color = snap.layerColor;
-    }
-    syncLayerFromClip(m_registry, newEntity);
-    track->layers.push_back(newEntity);
-    track->sortLayers(m_registry);
-
-    m_selectedClip = newEntity;
-
-    std::cout << "[Timeline] Restored clip entity=" << static_cast<uint32_t>(newEntity)
-              << " on track=" << static_cast<uint32_t>(snap.trackEntity)
-              << " at frame=" << snap.startFrame << std::endl;
-
-    if (m_clipCreatedCallback) {
-        m_clipCreatedCallback(newEntity, clip.filepath);
-    }
-    return newEntity;
+void Timeline::parkLayer(entt::entity layer) {
+    if (!m_registry.valid(layer)) return;
+    detachLayer(layer);
+    parkLayerEntities(m_registry, layer);
+    std::cout << "[Timeline] Removed layer entity=" << static_cast<uint32_t>(layer) << std::endl;
 }
 
-entt::entity Timeline::splitClip(entt::entity clipEntity, FrameNumber splitFrame) {
-    // Validate clip entity
-    if (!m_registry.valid(clipEntity)) {
-        std::cout << "[Timeline] splitClip: Invalid clip entity" << std::endl;
+int Timeline::trackIndexOf(entt::entity track) const {
+    if (!m_registry.valid(track) || !m_registry.all_of<TimelineTrack>(track)) return -1;
+    auto it = std::find(m_tracks.begin(), m_tracks.end(), track);
+    return it != m_tracks.end() ? static_cast<int>(it - m_tracks.begin()) : -1;
+}
+
+void Timeline::assignTrack(entt::entity layer, int trackIndex) {
+    const auto index = static_cast<uint32_t>(trackIndex);
+    if (auto* lay = m_registry.try_get<Layer>(layer)) lay->trackIndex = index;
+    if (auto* ml = m_registry.try_get<MediaLayer>(layer)) ml->zOrder = zOrderForTrack(index);
+}
+
+void Timeline::notifyLayerCreated(entt::entity layer) {
+    if (!m_clipCreatedCallback) return;
+    const auto* clip = m_registry.try_get<Clip>(layer);
+    // By value: the callback may emplace components and move the Clip.
+    const std::string filepath = clip ? clip->filepath : std::string{};
+    m_clipCreatedCallback(layer, filepath);
+}
+
+bool Timeline::restoreLayer(const LayerSnapshot& snap) {
+    const int trackIdx = trackIndexOf(snap.trackEntity);
+    if (!snap.valid() || trackIdx < 0) {
+        std::cerr << "[Timeline] restoreLayer: the layer's track is gone" << std::endl;
+        return false;
+    }
+    if (!restoreLayerState(m_registry, snap)) {
+        std::cerr << "[Timeline] restoreLayer: entity="
+                  << static_cast<uint32_t>(snap.entity) << " is in use" << std::endl;
+        return false;
+    }
+    // Only when the track moved: a MediaLayer's zOrder is otherwise part of
+    // the state being restored.
+    if (static_cast<int>(m_registry.get<Layer>(snap.entity).trackIndex) != trackIdx) {
+        assignTrack(snap.entity, trackIdx);
+    }
+
+    auto& layers = m_registry.get<TimelineTrack>(snap.trackEntity).layers;
+    const size_t at = std::min(static_cast<size_t>(std::max(snap.layerIndex, 0)), layers.size());
+    layers.insert(layers.begin() + static_cast<std::ptrdiff_t>(at), snap.entity);
+
+    std::cout << "[Timeline] Restored layer entity=" << static_cast<uint32_t>(snap.entity)
+              << " on track " << trackIdx << std::endl;
+    notifyLayerCreated(snap.entity);
+    return true;
+}
+
+entt::entity Timeline::cloneLayer(const LayerSnapshot& snap, entt::entity trackEntity,
+                                  FrameNumber startFrame) {
+    const int trackIdx = trackIndexOf(trackEntity);
+    if (trackIdx < 0 || !snap.has<Layer>()) {
+        std::cerr << "[Timeline] cloneLayer: no such track, or an empty snapshot" << std::endl;
         return entt::null;
     }
+    const entt::entity e = cloneLayerState(m_registry, snap);
+    writePlacement(m_registry, e, startFrame, snap.duration());
+    assignTrack(e, trackIdx);
 
-    auto* clip = m_registry.try_get<Clip>(clipEntity);
-    if (!clip) {
-        std::cout << "[Timeline] splitClip: Clip component not found" << std::endl;
-        return entt::null;
+    auto& track = m_registry.get<TimelineTrack>(trackEntity);
+    track.layers.push_back(e);
+    track.sortLayers(m_registry);
+
+    std::cout << "[Timeline] Cloned layer entity=" << static_cast<uint32_t>(e)
+              << " track=" << trackIdx << " frame=" << startFrame << std::endl;
+    notifyLayerCreated(e);
+    return e;
+}
+
+std::optional<LayerPlacement> Timeline::placementOf(entt::entity layer) const {
+    const entt::entity track = findTrackForClip(layer);
+    if (track == entt::null) return std::nullopt;
+    if (const auto* clip = m_registry.try_get<Clip>(layer)) {
+        return LayerPlacement{track, clip->startFrame, clip->duration};
     }
-
-    // Check if split point is within the clip
-    FrameNumber clipEnd = clip->startFrame + clip->duration;
-    if (splitFrame <= clip->startFrame || splitFrame >= clipEnd) {
-        std::cout << "[Timeline] splitClip: Split frame " << splitFrame
-                  << " is outside clip range [" << clip->startFrame << ", " << clipEnd << ")" << std::endl;
-        return entt::null;
+    if (const auto* lay = m_registry.try_get<Layer>(layer)) {
+        return LayerPlacement{track, lay->startFrame, lay->duration};
     }
+    return std::nullopt;
+}
 
-    // Find the track containing this clip
-    entt::entity trackEntity = findTrackForClip(clipEntity);
-    if (trackEntity == entt::null) {
-        std::cout << "[Timeline] splitClip: Clip not found in any track" << std::endl;
-        return entt::null;
+void Timeline::writePlacement(entt::registry& registry, entt::entity layer,
+                              FrameNumber start, FrameNumber duration) {
+    if (auto* clip = registry.try_get<Clip>(layer)) {
+        clip->startFrame = start;
+        clip->duration   = duration;
+        syncLayerFromClip(registry, layer);
+    } else if (auto* lay = registry.try_get<Layer>(layer)) {
+        lay->startFrame = start;
+        lay->duration   = duration;
     }
+}
 
-    auto* track = m_registry.try_get<TimelineTrack>(trackEntity);
-    if (!track) {
-        return entt::null;
+bool Timeline::applyPlacements(
+    const std::vector<std::pair<entt::entity, LayerPlacement>>& placements) {
+    // Validate everything first so a bad entry can't leave half a group moved.
+    for (const auto& [layer, p] : placements) {
+        if (!placementOf(layer) || trackIndexOf(p.track) < 0 ||
+            p.startFrame < 0 || p.duration < 1) {
+            return false;
+        }
     }
-
-    // Calculate timing for both halves
-    FrameNumber leftDuration = splitFrame - clip->startFrame;
-    FrameNumber rightStart = splitFrame;
-    FrameNumber rightDuration = clipEnd - splitFrame;
-
-    // Convert leftDuration from timeline frames to source frames for mediaStartFrame calculation
-    // mediaStartFrame is in source frames, so we need to convert timeline frames properly
-    double frameRateRatio = clip->framerate / m_frameRate;
-    FrameNumber leftDurationInSourceFrames = static_cast<FrameNumber>(std::floor(leftDuration * frameRateRatio));
-    FrameNumber rightMediaStart = clip->mediaStartFrame + leftDurationInSourceFrames;
-
-    std::cout << "[Timeline] Splitting clip at frame " << splitFrame
-              << ": left=[" << clip->startFrame << ", dur=" << leftDuration << "]"
-              << ", right=[" << rightStart << ", dur=" << rightDuration << ", mediaStart=" << rightMediaStart << "]"
-              << std::endl;
-
-    // Create new clip entity for the right half
-    entt::entity newClipEntity = m_registry.create();
-
-    // Copy Clip component for right half
-    auto& newClip = m_registry.emplace<Clip>(newClipEntity);
-    newClip.filepath = clip->filepath;
-    newClip.mediaType = clip->mediaType;
-    newClip.startFrame = rightStart;
-    newClip.duration = rightDuration;
-    newClip.mediaStartFrame = rightMediaStart;
-    newClip.mediaOutFrame = clip->mediaOutFrame;        // Same source out-point
-    newClip.totalMediaFrames = clip->totalMediaFrames;  // Same source media
-    newClip.framerate = clip->framerate;
-    newClip.playbackMode = clip->playbackMode;
-    newClip.width = clip->width;
-    newClip.height = clip->height;
-    newClip.hasAlpha = clip->hasAlpha;
-    newClip.frameBlending = clip->frameBlending;
-    newClip.targetScreen = clip->targetScreen;
-    // Note: FFmpeg contexts (formatContext, codecContext, etc.) are NOT copied
-    // They will be initialized when the decoder is created for this clip
-    newClip.loaded = false;
-    newClip.decoding = false;
-
-    // Copy Transform if exists
-    auto* srcTransform = m_registry.try_get<Transform>(clipEntity);
-    if (srcTransform) {
-        auto& newTransform = m_registry.emplace<Transform>(newClipEntity);
-        newTransform.position = srcTransform->position;
-        newTransform.rotation = srcTransform->rotation;
-        newTransform.scale = srcTransform->scale;
-        newTransform.dirty = true;
+    std::vector<entt::entity> touched;
+    for (const auto& [layer, p] : placements) {
+        const entt::entity from = findTrackForClip(layer);
+        if (from != p.track) {
+            m_registry.get<TimelineTrack>(from).removeLayer(layer);
+            m_registry.get<TimelineTrack>(p.track).layers.push_back(layer);
+            assignTrack(layer, trackIndexOf(p.track));
+        }
+        writePlacement(m_registry, layer, p.startFrame, p.duration);
+        touched.push_back(p.track);
     }
-
-    // Copy MediaLayer if exists
-    auto* srcLayer = m_registry.try_get<MediaLayer>(clipEntity);
-    if (srcLayer) {
-        auto& newLayer = m_registry.emplace<MediaLayer>(newClipEntity);
-        newLayer.zOrder = srcLayer->zOrder;
-        newLayer.opacity = srcLayer->opacity;
-        newLayer.blendMode = srcLayer->blendMode;
-        newLayer.visible = srcLayer->visible;
+    for (entt::entity track : touched) {
+        m_registry.get<TimelineTrack>(track).sortLayers(m_registry);
     }
+    return true;
+}
 
-    // Create new VideoTexture (blank - will be populated by decoder)
-    auto* srcVideoTex = m_registry.try_get<VideoTexture>(clipEntity);
-    if (srcVideoTex) {
-        auto& newVideoTex = m_registry.emplace<VideoTexture>(newClipEntity);
-        newVideoTex.width = srcVideoTex->width;
-        newVideoTex.height = srcVideoTex->height;
-        // Note: texture, uploadBuffer, and srvHandle are NOT copied
-        // They will be created fresh by the decoder
-    }
-
-    // FrameBuffer is just a marker; the engine-global FrameCache holds frames.
-    if (m_registry.all_of<FrameBuffer>(clipEntity)) {
-        m_registry.emplace<FrameBuffer>(newClipEntity);
-    }
-
-    // Layer companion — right-half inherits Clip kind.
-    {
-        auto& lay = m_registry.emplace<Layer>(newClipEntity);
-        lay.kind = Layer::Kind::Clip;
-    }
-
-    // Copy and adjust AnimatedProperties for split
-    auto* srcAnimProps = m_registry.try_get<AnimatedProperties>(clipEntity);
-    if (srcAnimProps) {
-        // Calculate split offset relative to clip start
-        FrameNumber splitOffset = splitFrame - clip->startFrame;
-
-        // Copy AnimatedProperties to right clip
-        auto& newAnimProps = m_registry.emplace<AnimatedProperties>(newClipEntity);
-        newAnimProps = *srcAnimProps;
-
-        // Adjust keyframe times for right portion (remove keyframes before split, adjust remaining)
-        for (auto& kfTrack : newAnimProps.tracks) {
-            // Remove keyframes before split point
-            kfTrack.keyframes.erase(
-                std::remove_if(kfTrack.keyframes.begin(), kfTrack.keyframes.end(),
-                    [splitOffset](const Keyframe& kf) { return kf.frame < splitOffset; }),
-                kfTrack.keyframes.end());
-
-            // Adjust remaining keyframe times (shift to 0-based for new clip)
-            for (auto& kf : kfTrack.keyframes) {
-                kf.frame -= splitOffset;
+LayerTiming Timeline::captureTiming(entt::entity layer) const {
+    LayerTiming t;
+    const auto placement = placementOf(layer);
+    if (!placement) return t;
+    t.layer     = layer;
+    t.placement = *placement;
+    if (const auto* ap = m_registry.try_get<AnimatedProperties>(layer)) t.keyframes = *ap;
+    if (const auto* chain = m_registry.try_get<EffectChain>(layer)) {
+        for (entt::entity node : chain->nodes) {
+            if (const auto* anim = m_registry.try_get<EffectAnimatedParameters>(node)) {
+                t.effectKeyframes.emplace_back(node, *anim);
             }
         }
-
-        // Truncate keyframes on original (left) clip to before split point
-        for (auto& kfTrack : srcAnimProps->tracks) {
-            kfTrack.keyframes.erase(
-                std::remove_if(kfTrack.keyframes.begin(), kfTrack.keyframes.end(),
-                    [splitOffset](const Keyframe& kf) { return kf.frame >= splitOffset; }),
-                kfTrack.keyframes.end());
-        }
-
-        std::cout << "[Timeline] Split AnimatedProperties: left has "
-                  << srcAnimProps->getTotalKeyframeCount() << " keyframes, right has "
-                  << newAnimProps.getTotalKeyframeCount() << " keyframes" << std::endl;
     }
-
-    // Modify original clip to be the left half
-    clip->duration = leftDuration;
-    syncLayerFromClip(m_registry, clipEntity);
-
-    // Add new clip to the same track
-    syncLayerFromClip(m_registry, newClipEntity);
-    track->layers.push_back(newClipEntity);
-    track->sortLayers(m_registry);
-
-    // Clear selection to avoid confusion
-    m_selectedClip = entt::null;
-
-    std::cout << "[Timeline] Split complete: original entity=" << static_cast<uint32_t>(clipEntity)
-              << ", new entity=" << static_cast<uint32_t>(newClipEntity) << std::endl;
-
-    // Notify Engine to create decoder/resources for new clip
-    if (m_clipCreatedCallback) {
-        m_clipCreatedCallback(newClipEntity, newClip.filepath);
-    }
-
-    return newClipEntity;
+    return t;
 }
 
-entt::entity Timeline::duplicateClip(entt::entity clipEntity) {
-    // Validate clip entity
-    if (!m_registry.valid(clipEntity)) {
-        std::cout << "[Timeline] duplicateClip: Invalid clip entity" << std::endl;
+bool Timeline::applyTiming(const LayerTiming& t) {
+    if (!applyPlacements({{t.layer, t.placement}})) return false;
+    if (t.keyframes) {
+        m_registry.emplace_or_replace<AnimatedProperties>(t.layer, *t.keyframes);
+    } else {
+        m_registry.remove<AnimatedProperties>(t.layer);
+    }
+    for (const auto& [node, anim] : t.effectKeyframes) {
+        if (m_registry.valid(node) && m_registry.all_of<Effect>(node)) {
+            m_registry.emplace_or_replace<EffectAnimatedParameters>(node, anim);
+        }
+    }
+    return true;
+}
+
+namespace {
+
+// Source frame the right half of a split starts on, `rel` source frames into
+// the clip. Past the end of the source it depends on what the clip does there.
+FrameNumber splitMediaStart(const Clip& clip, FrameNumber rel) {
+    const bool lengthKnown =
+        clip.mediaOutFrame >= clip.mediaStartFrame || clip.totalMediaFrames > 0;
+    const FrameNumber length = effectivePlaybackLength(clip);
+    if (lengthKnown && rel >= length) {
+        switch (clip.playbackMode) {
+            case PlaybackMode::Freeze:
+                rel = length - 1;
+                break;
+            case PlaybackMode::Loop:
+                rel %= length;
+                break;
+            case PlaybackMode::PingPong:
+                rel = ((rel / length) % 2 == 0) ? rel % length : length - 1 - rel % length;
+                break;
+        }
+    }
+    return clip.mediaStartFrame + rel;
+}
+
+} // namespace
+
+entt::entity Timeline::splitClip(entt::entity layer, FrameNumber splitFrame) {
+    const auto placement = placementOf(layer);
+    if (!placement) {
+        std::cout << "[Timeline] splitClip: not a layer on a track" << std::endl;
         return entt::null;
     }
-
-    auto* clip = m_registry.try_get<Clip>(clipEntity);
-    if (!clip) {
-        std::cout << "[Timeline] duplicateClip: Clip component not found" << std::endl;
+    // A signal layer fires when the playhead enters it, so two halves would
+    // fire twice. A precomp instance has its own trim to split (ADR-0029).
+    if (m_registry.any_of<SignalLayer, PrecompInstance>(layer)) {
+        std::cout << "[Timeline] splitClip: this kind of layer can't be split" << std::endl;
         return entt::null;
     }
-
-    // Find the track containing this clip
-    entt::entity trackEntity = findTrackForClip(clipEntity);
-    if (trackEntity == entt::null) {
-        std::cout << "[Timeline] duplicateClip: Clip not found in any track" << std::endl;
+    const FrameNumber start = placement->startFrame;
+    const FrameNumber end   = start + placement->duration;
+    if (splitFrame <= start || splitFrame >= end) {
+        std::cout << "[Timeline] splitClip: Split frame " << splitFrame
+                  << " is outside clip range [" << start << ", " << end << ")" << std::endl;
         return entt::null;
     }
+    const FrameNumber offset = splitFrame - start;
 
-    auto* track = m_registry.try_get<TimelineTrack>(trackEntity);
-    if (!track) {
-        return entt::null;
+    LayerSnapshot right = captureLayer(layer);
+    if (!right.valid()) return entt::null;
+    right.setPlacement(splitFrame, end - splitFrame);
+    if (Clip* clip = right.get<Clip>()) {
+        // offset is in timeline frames, the in-point in source frames.
+        const auto rel = static_cast<FrameNumber>(
+            std::floor(static_cast<double>(offset) * clip->framerate / m_frameRate));
+        clip->mediaStartFrame = splitMediaStart(*clip, rel);
     }
 
-    // Calculate position for duplicate (immediately after original)
-    FrameNumber newStartFrame = clip->startFrame + clip->duration;
-
-    std::cout << "[Timeline] Duplicating clip at frame " << clip->startFrame
-              << " to frame " << newStartFrame << std::endl;
-
-    // Create new clip entity
-    entt::entity newClipEntity = m_registry.create();
-
-    // Copy Clip component
-    auto& newClip = m_registry.emplace<Clip>(newClipEntity);
-    newClip.filepath = clip->filepath;
-    newClip.mediaType = clip->mediaType;
-    newClip.startFrame = newStartFrame;
-    newClip.duration = clip->duration;
-    newClip.mediaStartFrame = clip->mediaStartFrame;  // Same media start
-    newClip.mediaOutFrame = clip->mediaOutFrame;
-    newClip.totalMediaFrames = clip->totalMediaFrames;
-    newClip.framerate = clip->framerate;
-    newClip.playbackMode = clip->playbackMode;
-    newClip.width = clip->width;
-    newClip.height = clip->height;
-    newClip.hasAlpha = clip->hasAlpha;
-    newClip.frameBlending = clip->frameBlending;
-    newClip.targetScreen = clip->targetScreen;
-    newClip.loaded = false;
-    newClip.decoding = false;
-
-    // Copy Transform if exists
-    auto* srcTransform = m_registry.try_get<Transform>(clipEntity);
-    if (srcTransform) {
-        auto& newTransform = m_registry.emplace<Transform>(newClipEntity);
-        newTransform.position = srcTransform->position;
-        newTransform.rotation = srcTransform->rotation;
-        newTransform.scale = srcTransform->scale;
-        newTransform.dirty = true;
+    // Divide the keyframes: the left halves go back on the live layer.
+    if (AnimatedProperties* props = right.get<AnimatedProperties>()) {
+        auto& live = m_registry.get<AnimatedProperties>(layer);
+        for (size_t i = 0; i < props->tracks.size(); ++i) {
+            SplitKeyframes halves = splitKeyframesAt(props->tracks[i].keyframes, offset);
+            live.tracks[i].keyframes  = std::move(halves.left);
+            props->tracks[i].keyframes = std::move(halves.right);
+        }
     }
-
-    // Copy MediaLayer if exists
-    auto* srcLayer = m_registry.try_get<MediaLayer>(clipEntity);
-    if (srcLayer) {
-        auto& newLayer = m_registry.emplace<MediaLayer>(newClipEntity);
-        newLayer.zOrder = srcLayer->zOrder;
-        newLayer.opacity = srcLayer->opacity;
-        newLayer.blendMode = srcLayer->blendMode;
-        newLayer.visible = srcLayer->visible;
+    for (auto& node : right.effectNodes) {
+        if (!node.animParams) continue;
+        auto& live = m_registry.get<EffectAnimatedParameters>(node.entity);
+        for (size_t i = 0; i < node.animParams->tracks.size(); ++i) {
+            SplitKeyframes halves =
+                splitKeyframesAt(node.animParams->tracks[i].keyframes, offset);
+            live.tracks[i].keyframes            = std::move(halves.left);
+            node.animParams->tracks[i].keyframes = std::move(halves.right);
+        }
     }
+    writePlacement(m_registry, layer, start, offset);
 
-    // Create new VideoTexture
-    auto* srcVideoTex = m_registry.try_get<VideoTexture>(clipEntity);
-    if (srcVideoTex) {
-        auto& newVideoTex = m_registry.emplace<VideoTexture>(newClipEntity);
-        newVideoTex.width = srcVideoTex->width;
-        newVideoTex.height = srcVideoTex->height;
-    }
-
-    // FrameBuffer is just a marker; the engine-global FrameCache holds frames.
-    if (m_registry.all_of<FrameBuffer>(clipEntity)) {
-        m_registry.emplace<FrameBuffer>(newClipEntity);
-    }
-
-    // Layer companion — duplicate inherits Clip kind.
-    {
-        auto& lay = m_registry.emplace<Layer>(newClipEntity);
-        lay.kind = Layer::Kind::Clip;
-    }
-
-    // Copy AnimatedProperties if exists (duplicate gets identical keyframes)
-    auto* srcAnimProps = m_registry.try_get<AnimatedProperties>(clipEntity);
-    if (srcAnimProps) {
-        auto& newAnimProps = m_registry.emplace<AnimatedProperties>(newClipEntity);
-        newAnimProps = *srcAnimProps;
-
-        std::cout << "[Timeline] Duplicated AnimatedProperties with "
-                  << newAnimProps.getTotalKeyframeCount() << " keyframes" << std::endl;
-    }
-
-    // Add new clip to the same track
-    syncLayerFromClip(m_registry, newClipEntity);
-    track->layers.push_back(newClipEntity);
-    track->sortLayers(m_registry);
-
-    // Select the new clip
-    m_selectedClip = newClipEntity;
-
-    std::cout << "[Timeline] Duplicate complete: new entity=" << static_cast<uint32_t>(newClipEntity) << std::endl;
-
-    // Notify Engine to create decoder/resources for new clip
-    if (m_clipCreatedCallback) {
-        m_clipCreatedCallback(newClipEntity, newClip.filepath);
-    }
-
-    return newClipEntity;
+    const entt::entity newLayer = cloneLayer(right, placement->track, splitFrame);
+    setSelectedClip(entt::null);  // which half would it be?
+    std::cout << "[Timeline] Split at frame " << splitFrame << ": left entity="
+              << static_cast<uint32_t>(layer) << ", right entity="
+              << static_cast<uint32_t>(newLayer) << std::endl;
+    return newLayer;
 }
 
 std::pair<int, int> Timeline::clipIndices(entt::entity clip) const {
@@ -1160,29 +853,6 @@ Timeline::RippleDeleteResult Timeline::rippleDeleteTime(FrameNumber rangeStart, 
     }
     const FrameNumber removeDur = rangeEnd - rangeStart;
 
-    // Pre-flight: any entity FULLY contained in the range will be
-    // snapshot-deleted. If one can't be snapshotted (Signal layers have no
-    // DeletedLayerKind entry → snapshotClipForDelete returns invalid), abort
-    // the whole op without mutating anything.
-    for (entt::entity trackEntity : m_tracks) {
-        auto* track = m_registry.try_get<TimelineTrack>(trackEntity);
-        if (!track) continue;
-        for (entt::entity e : track->layers) {
-            RipplePlacement p = readRipplePlacement(m_registry, e);
-            if (!p.valid) continue;
-            const FrameNumber endF = p.startFrame + p.duration;
-            const bool fullyInside = (p.startFrame >= rangeStart && endF <= rangeEnd);
-            if (fullyInside && !snapshotClipForDelete(e).valid()) {
-                std::cerr << "[Timeline] rippleDeleteTime: aborted — entity="
-                          << static_cast<uint32_t>(e)
-                          << " is fully inside [" << rangeStart << ", " << rangeEnd << ")"
-                          << " but can't be snapshotted (unsupported layer kind, e.g. Signal)."
-                          << " Move it out of the range, then retry." << std::endl;
-                return result;
-            }
-        }
-    }
-
     // Collect the entities to act on first, because snapshot-delete mutates
     // track->layers underneath the iteration.
     std::vector<entt::entity> entities;
@@ -1207,11 +877,10 @@ Timeline::RippleDeleteResult Timeline::rippleDeleteTime(FrameNumber rangeStart, 
         const bool entirelyAfter  = (startF >= rangeEnd);
 
         if (fullyInside) {
-            // Snapshot-delete the whole entity (pre-flight guaranteed snapshot ok).
-            DeletedClipSnapshot snap = snapshotClipForDelete(e);
+            LayerSnapshot snap = captureLayer(e);
             if (snap.valid()) {
                 result.deleted.push_back(std::move(snap));
-                deleteClip(e);
+                parkLayer(e);
             }
         } else if (straddlesStart) {
             // Range cuts off this entity's tail — keep only the head up to
@@ -1386,11 +1055,10 @@ void Timeline::undoRippleDeleteTime(RippleDeleteResult& record) {
     }
     record.keyframes.clear();
 
-    // Re-create fully-deleted entities last (fresh entity IDs; undo stack is
-    // cleared on project load so the stale IDs in other records don't matter
-    // — those records were already applied above).
-    for (auto& snap : record.deleted) {
-        restoreDeletedClip(snap);
+    // Deleted layers last, in reverse: each snapshot's layerIndex was taken
+    // with the later ones still in place.
+    for (auto it = record.deleted.rbegin(); it != record.deleted.rend(); ++it) {
+        restoreLayer(*it);
     }
     record.deleted.clear();
     record.success = false;

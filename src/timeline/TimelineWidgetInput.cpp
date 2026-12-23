@@ -107,103 +107,26 @@ void writeStartFrame(entt::registry& registry, entt::entity e, FrameNumber f) {
 
 } // namespace
 
-void TimelineWidget::handleInteraction() {
-    if (!m_timeline) return;
-
-    ImVec2 windowPos = ImGui::GetCursorScreenPos();
-    ImVec2 windowSize = ImGui::GetContentRegionAvail();
-    ImVec2 mousePos = ImGui::GetMousePos();
-    ImGuiIO& io = ImGui::GetIO();
-
-    // Check if mouse is over the timeline window
-    bool overTimeline = (mousePos.x >= windowPos.x &&
-                         mousePos.x <= windowPos.x + windowSize.x &&
-                         mousePos.y >= windowPos.y);
-
-    // Alt+scroll steps the discrete zoom ladder. Wheel up = zoom in =
-    // smaller frames per major tick = lower index.
-    if (overTimeline && io.MouseWheel != 0.0f && io.KeyAlt) {
-        setZoomIndex(m_zoomIndex + (io.MouseWheel > 0.0f ? -1 : 1));
+void TimelineWidget::beginPlacementGesture(const std::vector<entt::entity>& layers) {
+    m_gestureMoved = false;
+    m_gestureBefore.clear();
+    for (entt::entity e : layers) {
+        if (const auto p = m_timeline->placementOf(e)) m_gestureBefore.emplace_back(e, *p);
     }
+}
 
-    // Check if mouse is over the time ruler
-    bool overRuler = (mousePos.x >= windowPos.x &&
-                      mousePos.x <= windowPos.x + windowSize.x &&
-                      mousePos.y >= windowPos.y &&
-                      mousePos.y <= windowPos.y + RULER_HEIGHT);
-
-    // Handle ruler click and drag for seeking/scrubbing
-    if (overRuler && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        m_isDraggingRuler = true;
-        float relativeX = mousePos.x - windowPos.x;
-        Timecode newTime = pixelToTime(relativeX);
-        m_timeline->seek(newTime);
+void TimelineWidget::commitPlacementGesture() {
+    MoveLayersCommand::Placements before, after;
+    for (const auto& [e, was] : m_gestureBefore) {
+        const auto now = m_timeline->placementOf(e);
+        if (!now || *now == was) continue;
+        before.emplace_back(e, was);
+        after.emplace_back(e, *now);
     }
-
-    if (m_isDraggingRuler) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            // Continue dragging - update time as mouse moves
-            float relativeX = mousePos.x - windowPos.x;
-            Timecode newTime = pixelToTime(relativeX);
-            m_timeline->seek(newTime);
-        } else {
-            // Mouse released - stop dragging
-            m_isDraggingRuler = false;
-        }
-    }
-
-    // Handle clip dragging
-    if (m_isDraggingClip) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            // Calculate new clip position based on mouse
-            float relativeX = mousePos.x - windowPos.x - m_dragOffsetX;
-            Timecode newStartTime = pixelToTime(relativeX);
-
-            // Clamp to valid range (>= 0)
-            if (newStartTime < 0) newStartTime = 0;
-
-            // Update clip's start frame
-            auto& registry = m_timeline->getRegistry();
-            if (registry.valid(m_selectedClip)) {
-                auto* clip = registry.try_get<Clip>(m_selectedClip);
-                if (clip) {
-                    // Round the microsecond drag position to the nearest frame.
-                    clip->startFrame = m_timeline->timeToFrame(newStartTime);
-                }
-            }
-        } else {
-            // Mouse released - stop dragging
-            m_isDraggingClip = false;
-        }
-    } else if (!m_isDraggingRuler) {
-        // Only check for clip selection if not dragging ruler or clip
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            int trackIndex = -1;
-            entt::entity clipUnderMouse = findClipAtPosition(mousePos, windowPos, trackIndex);
-
-            if (clipUnderMouse != entt::null) {
-                // Start dragging this clip
-                m_selectedClip = clipUnderMouse;
-                m_isDraggingClip = true;
-
-                // Calculate drag offset (where in the clip the user clicked)
-                auto& registry = m_timeline->getRegistry();
-                if (registry.valid(clipUnderMouse)) {
-                    auto* clip = registry.try_get<Clip>(clipUnderMouse);
-                    if (clip) {
-                        double timelineFrameRate = m_timeline->getFrameRate();
-                        float startSeconds = clip->startFrame / static_cast<float>(timelineFrameRate);
-                        Timecode clipStartTime = static_cast<Timecode>(startSeconds * 1000000.0f);
-                        float clipX = windowPos.x + timeToPixel(clipStartTime);
-                        m_dragOffsetX = mousePos.x - clipX;
-                        m_clipDragStartTime = clipStartTime;
-                    }
-                }
-            } else {
-                // Clicked on empty space - deselect
-                m_selectedClip = entt::null;
-            }
-        }
+    m_gestureBefore.clear();
+    if (!after.empty() && m_commandDispatcher) {
+        m_commandDispatcher->enqueue(
+            std::make_unique<MoveLayersCommand>(std::move(before), std::move(after)));
     }
 }
 
@@ -462,7 +385,7 @@ void TimelineWidget::handleRulerInteraction() {
                       mousePos.y <= windowPos.y + RULER_HEIGHT);
 
     // Alt+scroll over the ruler (or cue lane) also steps the discrete zoom
-    // ladder. Same as in handleInteraction().
+    // ladder.
     if ((overRuler || overCueLane) && io.MouseWheel != 0.0f && io.KeyAlt) {
         setZoomIndex(m_zoomIndex + (io.MouseWheel > 0.0f ? -1 : 1));
     }
@@ -1119,6 +1042,7 @@ void TimelineWidget::handleTracksInteraction() {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         } else {
             // Mouse released - stop trimming
+            commitPlacementGesture();
             m_isTrimmingClip = false;
             m_trimEdge = ClipEdge::None;
             m_trimClip = entt::null;
@@ -1292,7 +1216,14 @@ void TimelineWidget::handleTracksInteraction() {
     // only; the others stay rigid. No vertical / cross-track component (v1
     // scope cut) and no ghost preview. Handled before the single-clip path and
     // returns, so the intricate single-clip snap/cross-track code is untouched.
-    if (m_isDraggingClip && m_isGroupDragging) {
+    // A press that never crosses the drag threshold is a click: it must not
+    // move anything, not even by a snap.
+    if (m_isDraggingClip && !m_gestureMoved && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (!ImGui::IsMouseDragging(ImGuiMouseButton_Left)) return;
+        m_gestureMoved = true;
+    }
+
+    if (m_isDraggingClip && m_isGroupDragging && m_gestureMoved) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             // Desired grabbed-clip start from the mouse (same math as single).
             float relativeX = mousePos.x - windowPos.x + m_syncScrollX - m_dragOffsetX;
@@ -1313,18 +1244,18 @@ void TimelineWidget::handleTracksInteraction() {
 
             // Clamp so the earliest member stays >= 0: delta >= -min(origStart).
             FrameNumber minOrig = std::numeric_limits<FrameNumber>::max();
-            for (const auto& [e, orig] : m_groupDragOriginalStarts) {
+            for (const auto& [e, orig] : m_gestureBefore) {
                 (void)e;
-                minOrig = std::min(minOrig, orig);
+                minOrig = std::min(minOrig, orig.startFrame);
             }
             if (minOrig != std::numeric_limits<FrameNumber>::max() && minOrig + delta < 0) {
                 delta = -minOrig;
             }
 
             // Live-write origin + delta for every member (rigid).
-            for (const auto& [e, orig] : m_groupDragOriginalStarts) {
+            for (const auto& [e, orig] : m_gestureBefore) {
                 if (registry.valid(e)) {
-                    writeStartFrame(registry, e, orig + delta);
+                    writeStartFrame(registry, e, orig.startFrame + delta);
                 }
             }
             m_ghost.active = false;  // suppressed for group drags
@@ -1335,7 +1266,7 @@ void TimelineWidget::handleTracksInteraction() {
             // so each member stays on its original track.
             bool collision = false;
             const double fps = m_timeline->getFrameRate();
-            for (const auto& [e, orig] : m_groupDragOriginalStarts) {
+            for (const auto& [e, orig] : m_gestureBefore) {
                 (void)orig;
                 if (!registry.valid(e)) continue;
                 TimelinePlacement p = readPlacement(registry, e);
@@ -1351,16 +1282,14 @@ void TimelineWidget::handleTracksInteraction() {
                 }
             }
             if (collision) {
-                for (const auto& [e, orig] : m_groupDragOriginalStarts) {
-                    if (registry.valid(e)) writeStartFrame(registry, e, orig);
-                }
+                m_timeline->applyPlacements(m_gestureBefore);
                 std::printf("[GroupDrag] Reverted - a member would overlap a "
                             "non-selected clip on its track.\n");
             }
             m_pendingCollapseClip = entt::null;  // a real drag occurred; no collapse
             m_isDraggingClip   = false;
             m_isGroupDragging  = false;
-            m_groupDragOriginalStarts.clear();
+            commitPlacementGesture();  // nothing changed after a revert
             m_isSnapping = false;
             m_ghost.active = false;
             m_timeline->setScrubbing(false);
@@ -1532,15 +1461,9 @@ void TimelineWidget::handleTracksInteraction() {
         } else {
             // Mouse released - stop dragging.
             // Phase 12: a plain click on an already-selected clip kept the whole
-            // set so a group drag could begin. If the gesture never crossed the
-            // drag threshold (it was a click, not a drag), collapse the
-            // selection to just that clip now. GetMouseDragDelta stays valid
-            // through release; compare its magnitude to the drag threshold.
-            const ImVec2 dd = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
-            const float dragThresh = ImGui::GetIO().MouseDragThreshold;
-            const bool draggedPastThreshold =
-                (dd.x * dd.x + dd.y * dd.y) >= (dragThresh * dragThresh);
-            if (m_pendingCollapseClip != entt::null && !draggedPastThreshold) {
+            // set so a group drag could begin. It was a click after all, so
+            // collapse the selection to just that clip now.
+            if (m_pendingCollapseClip != entt::null && !m_gestureMoved) {
                 m_timeline->setSelectedClip(m_pendingCollapseClip);
                 m_selectedClip = m_pendingCollapseClip;
             }
@@ -1548,13 +1471,17 @@ void TimelineWidget::handleTracksInteraction() {
 
             // Check if we need to move the clip to a different track
             int finalTrackIndex = findTrackAtY(mousePos.y, windowPos.y);
-            if (finalTrackIndex >= 0 && finalTrackIndex != m_selectedClipTrackIndex) {
+            if (m_gestureMoved && finalTrackIndex >= 0 &&
+                finalTrackIndex != m_selectedClipTrackIndex) {
                 // Move clip to new track
                 m_timeline->moveClipToTrack(m_selectedClip, finalTrackIndex);
                 m_selectedClipTrackIndex = finalTrackIndex;
             }
 
+            commitPlacementGesture();
+
             m_isDraggingClip = false;
+            m_isGroupDragging = false;
             m_selectedClipTrackIndex = -1;
             m_isSnapping = false;  // Clear snap indicator
             m_ghost.active = false;  // Clear drop ghost
@@ -1627,11 +1554,11 @@ void TimelineWidget::handleTracksInteraction() {
                 m_timeline->setScrubbing(true);  // Enter scrubbing mode - prevents decoder seeks
 
                 // Store original clip state for trim calculations
-                auto* clip = registry.try_get<Clip>(edgeClip);
-                if (clip) {
-                    m_trimOriginalStart = clip->startFrame;
-                    m_trimOriginalDuration = clip->duration;
+                if (const auto place = m_timeline->placementOf(edgeClip)) {
+                    m_trimOriginalStart    = place->startFrame;
+                    m_trimOriginalDuration = place->duration;
                 }
+                beginPlacementGesture({edgeClip});
                 return;
             }
         }
@@ -1680,17 +1607,14 @@ void TimelineWidget::handleTracksInteraction() {
                     // collision on release can revert exactly. The grabbed clip's
                     // own original start is the delta reference.
                     m_isGroupDragging = false;
-                    m_groupDragOriginalStarts.clear();
                     if (m_timeline->getSelectedClips().size() > 1 &&
                         m_timeline->isSelected(clipUnderMouse)) {
                         m_isGroupDragging = true;
-                        for (entt::entity e : m_timeline->getSelectedClips()) {
-                            TimelinePlacement p = readPlacement(registry, e);
-                            if (p.valid) {
-                                m_groupDragOriginalStarts.emplace_back(e, p.startFrame);
-                                if (e == clipUnderMouse) m_groupGrabbedOriginalStart = p.startFrame;
-                            }
-                        }
+                        m_groupGrabbedOriginalStart =
+                            readPlacement(registry, clipUnderMouse).startFrame;
+                        beginPlacementGesture(m_timeline->getSelectedClips());
+                    } else {
+                        beginPlacementGesture({clipUnderMouse});
                     }
 
                     // Calculate drag offset (where in the clip the user clicked).
@@ -1826,13 +1750,8 @@ void TimelineWidget::handleContextMenus() {
             const auto idx = findClipIndices(m_timeline, m_rightClickedClip);
             const bool hasIdx = idx.has_value();
             const bool isClipKind = (clip != nullptr);
-            // Phase 13: any layer with a Layer component is copyable except
-            // Signal (no DeletedLayerKind entry -> can't snapshot). OA is now
-            // copyable: its target Screen is reused by reference on paste
-            // within the same session (materializeClipFromSnapshot OA branch).
             const bool isCopyable = hasIdx &&
-                registry.all_of<Layer>(m_rightClickedClip) &&
-                !registry.all_of<SignalLayer>(m_rightClickedClip);
+                registry.all_of<Layer>(m_rightClickedClip);
             const bool clipboardFull =
                 m_engine && m_engine->hasClipClipboard();
 
@@ -1868,7 +1787,7 @@ void TimelineWidget::handleContextMenus() {
                     m_commandDispatcher->enqueue(std::make_unique<PasteClipCommand>());
                 }
             }
-            if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, isClipKind && hasIdx)) {
+            if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, isCopyable)) {
                 if (m_commandDispatcher) {
                     m_commandDispatcher->enqueue(std::make_unique<DuplicateClipCommand>(
                         static_cast<uint32_t>(m_rightClickedClip)));
@@ -2121,21 +2040,19 @@ void TimelineWidget::handleContextMenus() {
 
             std::ostringstream label;
             label << "Delete Track " << (m_rightClickedTrackIndex + 1);
-            if (ImGui::MenuItem(label.str().c_str())) {
-                const auto& tracks = m_timeline->getTracks();
-                if (m_rightClickedTrackIndex < static_cast<int>(tracks.size())) {
-                    entt::entity trackToDelete = tracks[m_rightClickedTrackIndex];
-                    m_timeline->deleteTrack(trackToDelete);
-                }
-                m_rightClickedTrackIndex = -1;
+            if (ImGui::MenuItem(label.str().c_str()) && m_commandDispatcher) {
+                m_commandDispatcher->enqueue(
+                    std::make_unique<DeleteTrackCommand>(m_rightClickedTrackIndex));
             }
 
-            if (ImGui::MenuItem("Add Track Above")) {
-                m_timeline->insertTrackAt(static_cast<size_t>(m_rightClickedTrackIndex));
+            if (ImGui::MenuItem("Add Track Above") && m_commandDispatcher) {
+                m_commandDispatcher->enqueue(
+                    std::make_unique<AddTrackCommand>(m_rightClickedTrackIndex));
             }
 
-            if (ImGui::MenuItem("Add Track Below")) {
-                m_timeline->insertTrackAt(static_cast<size_t>(m_rightClickedTrackIndex) + 1);
+            if (ImGui::MenuItem("Add Track Below") && m_commandDispatcher) {
+                m_commandDispatcher->enqueue(
+                    std::make_unique<AddTrackCommand>(m_rightClickedTrackIndex + 1));
             }
 
             ImGui::Separator();

@@ -2,7 +2,9 @@
 
 #include "AnimatedProperties.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace entity {
@@ -33,6 +35,22 @@ struct EffectAnimatedParameters {
         std::vector<Keyframe>  keyframes;
 
         bool hasKeyframes() const { return !keyframes.empty(); }
+
+        // Insert or update, keeping `keyframes` sorted (every reader binary
+        // searches it). Same contract as KeyframeTrack::addKeyframe: without
+        // `interp`, an existing keyframe keeps its easing.
+        void addKeyframe(FrameNumber frame, float value,
+                         std::optional<InterpolationType> interp = std::nullopt) {
+            auto it = std::lower_bound(keyframes.begin(), keyframes.end(), frame,
+                [](const Keyframe& k, FrameNumber f) { return k.frame < f; });
+            if (it != keyframes.end() && it->frame == frame) {
+                it->value = value;
+                if (interp.has_value()) it->interpolation = *interp;
+                return;
+            }
+            keyframes.insert(it, Keyframe{frame, value,
+                                          interp.value_or(InterpolationType::Linear)});
+        }
     };
 
     std::vector<NamedTrack> tracks;

@@ -29,6 +29,7 @@ struct KeyframeAddr {
     int trackIndex{0};
     int clipIndex{0};
     AnimatableProperty property{AnimatableProperty::PositionX};
+    entt::entity layerEntity{entt::null};  // filled in when the command first runs
 
     // Effect-param rows
     entt::entity effectEntity{entt::null};

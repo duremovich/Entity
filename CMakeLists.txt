@@ -224,6 +224,7 @@ target_sources(EntityMediaCore
         # Timeline
         src/timeline/PrecompMath.cpp
         src/timeline/SectionFade.cpp
+        src/timeline/LayerSnapshot.cpp
         src/timeline/Timeline.cpp
         src/timeline/TimelineWidget.cpp
         src/timeline/TimelineWidgetRender.cpp

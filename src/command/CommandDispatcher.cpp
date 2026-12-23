@@ -24,7 +24,17 @@ CommandDispatcher::~CommandDispatcher() = default;
 
 void CommandDispatcher::enqueue(CommandPtr command) {
     std::lock_guard<std::mutex> lock(m_queueMutex);
+    if (m_transportBlocks > 0 && command->isTransport()) {
+        std::cerr << "[Command] Ignored during project load/close: "
+                  << command->getDescription() << std::endl;
+        return;
+    }
     m_commandQueue.push_back(std::move(command));
+}
+
+void CommandDispatcher::blockTransport(bool block) {
+    std::lock_guard<std::mutex> lock(m_queueMutex);
+    m_transportBlocks += block ? 1 : -1;
 }
 
 bool CommandDispatcher::enqueue(const std::string& typeName, const nlohmann::json& params) {
@@ -298,6 +308,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("UiMenuClick", UiActionCommand::fromJson);
     registerFactory("UiFocusWindow", UiActionCommand::fromJson);
     registerFactory("UiAssertItemExists", UiActionCommand::fromJson);
+    registerFactory("UiDrag", UiActionCommand::fromJson);
 
     registerFactory("CaptureScreenshot", CaptureScreenshotCommand::fromJson);
     registerFactory("CaptureHash", CaptureHashCommand::fromJson);
@@ -375,6 +386,8 @@ void CommandDispatcher::registerBuiltinFactories() {
 
     // Timeline structure commands
     registerFactory("AddTrack", AddTrackCommand::fromJson);
+    registerFactory("DeleteTrack", DeleteTrackCommand::fromJson);
+    registerFactory("MoveLayers", MoveLayersCommand::fromJson);
 
     // Screen commands
     registerFactory("AddScreen", AddScreenCommand::fromJson);
@@ -469,6 +482,8 @@ void CommandDispatcher::registerBuiltinFactories() {
 
     // Script utility commands
     registerFactory("Undo", UndoCommand::fromJson);
+    registerFactory("Redo", RedoCommand::fromJson);
+    registerFactory("AssertLayerPlacement", AssertLayerPlacementCommand::fromJson);
     registerFactory("AssertTrackLayerCount", AssertTrackLayerCountCommand::fromJson);
     registerFactory("AssertKeyframeCount", AssertKeyframeCountCommand::fromJson);
     registerFactory("AssertTextLayerState", AssertTextLayerStateCommand::fromJson);

@@ -2,6 +2,8 @@
 
 #include "Command.hpp"
 
+#include <entt/entity/entity.hpp>
+
 namespace entity {
 
 // Command that can be reverted. CommandDispatcher transfers ownership of
@@ -26,6 +28,14 @@ public:
     // thread-safety notes). A Show/Either undoable would mutate those deques
     // from the show thread — the race this override makes unrepresentable.
     Affinity getAffinity() const final { return Affinity::Editor; }
+
+protected:
+    // What a (trackIndex, layerIndex) address pointed at when the command first
+    // ran. Indices shift as tracks and layers come and go, so undo and redo go
+    // by these; the indices are only for scripts and descriptions. Entity ids
+    // are stable across an undone delete (see ParkedEntity.hpp).
+    entt::entity m_layerPin{entt::null};
+    entt::entity m_trackPin{entt::null};
 };
 
 } // namespace entity

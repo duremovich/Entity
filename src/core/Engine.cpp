@@ -271,6 +271,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // by the show thread at the next beginShowFrame (after its fence wait).
     m_registry.on_destroy<VideoTexture>().connect<&Engine::onVideoTextureDestroyed>(this);
 
+    // A deleted layer gives its remote-control slot (and id) back.
+    m_registry.on_destroy<RemotePatch>().connect<&Engine::onRemotePatchDestroyed>(this);
+
     // Phase D entry: Director owns Timeline, ProjectManager,
     // TranscodeManager, CommandDispatcher, AnimationSystem,
     // PlaybackTimeAuthority. Constructed here -- after the renderer (so
@@ -380,9 +383,17 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // updateTranscodeCacheDir() when a project path is established.
     updateTranscodeCacheDir();
 
-    // Set up callback for when new clips are created (split, duplicate)
-    m_timeline->setClipCreatedCallback([this](entt::entity clipEntity, const std::string& filepath) {
-        this->onClipCreated(clipEntity, filepath);
+    // Runtime resources for layers that appear by split / duplicate / paste /
+    // undo / redo.
+    m_timeline->setClipCreatedCallback([this](entt::entity layer, const std::string& filepath) {
+        if (!filepath.empty()) onClipCreated(layer, filepath);
+        if (m_registry.all_of<RemotePatch>(layer)) {
+            bindRemotePatch(layer);
+            // The copy exists either way; it just can't be patched.
+            if (m_registry.get<RemotePatch>(layer).storeSlot < 0) {
+                m_registry.remove<RemotePatch>(layer);
+            }
+        }
     });
 
     // Initialize window manager
@@ -989,6 +1000,7 @@ void Engine::shutdown() {
     // signal that fires during registry teardown (component mass-erasure in
     // Project::clear or registry destruction) must not reach scheduleVideoTextureSlotFree.
     m_registry.on_destroy<VideoTexture>().disconnect<&Engine::onVideoTextureDestroyed>(this);
+    m_registry.on_destroy<RemotePatch>().disconnect<&Engine::onRemotePatchDestroyed>(this);
 
     // Stop the UI test harness (aborts any in-flight coroutine, fails
     // pending actions) strictly before the renderer teardown below reaches
@@ -2790,6 +2802,7 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
     // Check for Ctrl modifier
     bool ctrlPressed = (mods & GLFW_MOD_CONTROL) != 0;
     bool shiftPressed = (mods & GLFW_MOD_SHIFT) != 0;
+    const bool mouseHeld = ImGui::IsMouseDown(ImGuiMouseButton_Left);
 
     // ESC = panic stop for live performances. If any Physical output is
     // currently driving a display, ESC disables them all so the editor
@@ -2919,13 +2932,10 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // / Ctrl+Shift+S fall through to the global Save shortcut
                 // instead of splitting AND saving on the same keypress.
                 if (!ctrlPressed && !shiftPressed) {
-                    entt::entity selectedClip = m_timeline->getSelectedClip();
-                    if (selectedClip != entt::null) {
-                        FrameNumber currentFrame = m_timeline->getCurrentFrame();
-                        entt::entity newClip = m_timeline->splitClip(selectedClip, currentFrame);
-                        if (newClip != entt::null) {
-                            std::cout << "Split clip at frame " << currentFrame << std::endl;
-                        }
+                    const entt::entity selectedClip = m_timeline->getSelectedClip();
+                    if (selectedClip != entt::null && m_commandDispatcher) {
+                        m_commandDispatcher->enqueue(std::make_unique<SplitClipCommand>(
+                            static_cast<uint32_t>(selectedClip), m_timeline->getCurrentFrame()));
                     }
                 }
                 break;
@@ -3053,8 +3063,9 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
             break;
 
         case GLFW_KEY_Z:
-            // Ctrl+Z = Undo, Ctrl+Shift+Z = Redo.
-            if (ctrlPressed && m_commandDispatcher) {
+            // Ctrl+Z = Undo, Ctrl+Shift+Z = Redo. Not while the mouse is held: a
+            // drag records where it started, and undo would move that.
+            if (ctrlPressed && m_commandDispatcher && !mouseHeld) {
                 if (shiftPressed) {
                     m_commandDispatcher->redo(*this);
                 } else {
@@ -3065,7 +3076,7 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
 
         case GLFW_KEY_Y:
             // Ctrl+Y = Redo (Windows convention; Ctrl+Shift+Z also works).
-            if (ctrlPressed && m_commandDispatcher) {
+            if (ctrlPressed && m_commandDispatcher && !mouseHeld) {
                 m_commandDispatcher->redo(*this);
             }
             break;
@@ -4958,6 +4969,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     if (m_commandDispatcher) {
         m_commandDispatcher->clearHistory();
     }
+    destroyParkedEntities(m_registry);  // only the undo history needed them
 
     // Drop the clip clipboard — same reasoning as undo history.
     m_clipClipboard.clear();
@@ -5182,6 +5194,17 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     return true;
 }
 
+Engine::RegistryMutationScope::RegistryMutationScope(Engine& e) : m_engine(e) {
+    if (m_engine.m_commandDispatcher) m_engine.m_commandDispatcher->blockTransport(true);
+    m_engine.m_bulkRegistryMutation.fetch_add(1, std::memory_order_acq_rel);
+}
+
+Engine::RegistryMutationScope::~RegistryMutationScope() {
+    m_engine.stampEditorHeartbeat();
+    m_engine.m_bulkRegistryMutation.fetch_sub(1, std::memory_order_acq_rel);
+    if (m_engine.m_commandDispatcher) m_engine.m_commandDispatcher->blockTransport(false);
+}
+
 void Engine::closeProject() {
     // Idempotent: each step below tolerates an already-clear state, so
     // calling closeProject() with nothing open just lands the user in
@@ -5241,6 +5264,7 @@ void Engine::closeProject() {
     if (m_commandDispatcher) {
         m_commandDispatcher->clearHistory();
     }
+    destroyParkedEntities(m_registry);  // only the undo history needed them
 
     // Drop the clip clipboard — the routing-asset entity ref it holds
     // belongs to the project we're about to leave.
@@ -5268,31 +5292,40 @@ void Engine::closeProject() {
 void Engine::bindRemotePatchesAfterLoad() {
     if (!m_remoteControlStore) return;
     m_remoteControlStore->reset();
-    for (auto [e, rp] : m_registry.view<RemotePatch>().each()) {
-        if (!remote::isValidPatchId(rp.patchId)) {
-            std::cerr << "[RemotePatch] invalid id '" << rp.patchId
-                      << "' on load - unpatching layer\n";
-            rp.storeSlot = -1;
-            continue;
+    for (entt::entity e : m_registry.view<RemotePatch>()) bindRemotePatch(e);
+}
+
+void Engine::bindRemotePatch(entt::entity layer) {
+    auto* rp = m_registry.try_get<RemotePatch>(layer);
+    if (!rp || !m_remoteControlStore) return;
+    rp->storeSlot   = -1;
+    rp->lastTextGen = 0;
+    if (!remote::isValidPatchId(rp->patchId)) {
+        std::cerr << "[RemotePatch] invalid id '" << rp->patchId << "' - not patched\n";
+        return;
+    }
+    int slot = m_remoteControlStore->allocateSlot(rp->patchId);
+    // Duplicate id (a copied layer, a hand-edited file) or table full.
+    for (int n = 2; n < 100 && slot < 0; ++n) {
+        const std::string alt = rp->patchId + "_" + std::to_string(n);
+        slot = m_remoteControlStore->allocateSlot(alt);
+        if (slot >= 0) {
+            std::cerr << "[RemotePatch] duplicate id '" << rp->patchId
+                      << "' - renamed to '" << alt << "'\n";
+            rp->patchId = alt;
         }
-        int slot = m_remoteControlStore->allocateSlot(rp.patchId);
-        if (slot < 0) {
-            // Duplicate id (hand-edited file) or table full: auto-suffix.
-            for (int n = 2; n < 100 && slot < 0; ++n) {
-                std::string alt = rp.patchId + "_" + std::to_string(n);
-                slot = m_remoteControlStore->allocateSlot(alt);
-                if (slot >= 0) {
-                    std::cerr << "[RemotePatch] duplicate id '" << rp.patchId
-                              << "' - renamed to '" << alt << "'\n";
-                    rp.patchId = alt;
-                }
-            }
-        }
-        rp.storeSlot = slot;
-        rp.lastTextGen = 0;
-        if (slot >= 0 && rp.armedByDefault) {
-            m_remoteControlStore->setEngaged(slot, true);
-        }
+    }
+    if (slot < 0) {
+        std::cerr << "[RemotePatch] no slot for '" << rp->patchId << "' - not patched\n";
+        return;
+    }
+    rp->storeSlot = slot;
+    if (rp->armedByDefault) m_remoteControlStore->setEngaged(slot, true);
+}
+
+void Engine::onRemotePatchDestroyed(entt::registry& reg, entt::entity e) {
+    if (m_remoteControlStore) {
+        m_remoteControlStore->freeSlot(reg.get<RemotePatch>(e).storeSlot);
     }
 }
 
@@ -5492,48 +5525,48 @@ void Engine::openProjectInteractive() {
 }
 
 void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath) {
+    // `filepath` is what the project stores: relative for Managed media.
+    const std::string openPath =
+        m_projectManager ? m_projectManager->decoderPathFor(filepath) : filepath;
     std::cout << "[Engine] Setting up resources for new clip entity=" << static_cast<uint32_t>(clipEntity)
-              << ", file=" << filepath << std::endl;
+              << ", file=" << openPath << std::endl;
 
-    // Detect media type
-    MediaType mediaType = detectMediaType(filepath);
+    const MediaType mediaType = detectMediaType(openPath);
     if (mediaType == MediaType::Unknown) {
-        std::cerr << "[Engine] Unsupported media type for: " << filepath << std::endl;
+        std::cerr << "[Engine] Unsupported media type for: " << openPath << std::endl;
         return;
     }
-
-    // Create decoder
     auto decoder = createDecoder(mediaType);
-    if (!decoder) {
-        std::cerr << "[Engine] Failed to create decoder for: " << filepath << std::endl;
+    if (!decoder || decoder->open(openPath) != Result::Success) {
+        std::cerr << "[Engine] Failed to open media: " << openPath << std::endl;
         return;
     }
 
-    // Open the media file
-    Result result = decoder->open(filepath);
-    if (result != Result::Success) {
-        std::cerr << "[Engine] Failed to open media: " << filepath << std::endl;
-        return;
-    }
-
-    // Get clip info
     auto* clip = m_registry.try_get<Clip>(clipEntity);
     if (!clip) {
         std::cerr << "[Engine] Clip component not found for entity" << std::endl;
         return;
     }
-
-    // Update clip's loaded state
     clip->loaded = true;
 
-    // Slot allocation flows through the bus (subtask 7). Mirrors the
-    // pre-bus condition: only request a slot if the existing
-    // VideoTexture's slot looks unset (descriptorSlot == 0 was the
-    // sentinel duplicateClip() left behind; new VideoTexture's default
-    // is UINT32_MAX, also treated as unset).
-    if (auto* videoTex = m_registry.try_get<VideoTexture>(clipEntity);
-        videoTex && (videoTex->descriptorSlot == 0 ||
-                     videoTex->descriptorSlot == UINT32_MAX)) {
+    // The probe may have finished since the source clip was imported.
+    if (m_probeWorker) {
+        if (auto probe = m_probeWorker->tryGet(filepath)) {
+            auto& audio = m_registry.get_or_emplace<AudioSource>(clipEntity);
+            audio.hasAudioStream   = probe->hasAudio;
+            audio.sourceSampleRate = probe->audioSampleRate;
+            audio.sourceChannels   = probe->audioChannels;
+        }
+    }
+
+    // A source whose media was missing has neither of these.
+    m_registry.get_or_emplace<FrameBuffer>(clipEntity);
+    auto& videoTex = m_registry.get_or_emplace<VideoTexture>(clipEntity);
+    videoTex.width  = clip->width;
+    videoTex.height = clip->height;
+
+    // Slot allocation flows through the bus; the ack fills descriptorSlot.
+    if (videoTex.descriptorSlot == UINT32_MAX) {
         publishProvisionClipResources(bus::ProvisionClipResources{
             static_cast<std::uint64_t>(clipEntity),
             AssetId{filepath},
@@ -5542,7 +5575,6 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
             clip->totalMediaFrames});
     }
 
-    // Store decoder and create frame buffer
     auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
     state.decoder = std::move(decoder);
     state.frame = std::make_unique<DecodedFrame>();
@@ -5550,356 +5582,6 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
     state.lastDecodedFrame = UINT32_MAX;  // Force decode on first frame
 
     std::cout << "[Engine] New clip resources created successfully" << std::endl;
-}
-
-// ============================================================================
-// Clip clone + clipboard. Unified deep-clone path used by Duplicate and
-// Paste. See docs at the declaration in Engine.hpp.
-// ============================================================================
-
-ClipClipboardSnapshot Engine::snapshotClipForClipboard(entt::entity src) const {
-    ClipClipboardSnapshot out;
-    if (!m_timeline || !m_registry.valid(src)) return out;
-
-    // Reuse Timeline's delete-snapshot for the common archetype state.
-    out.base = m_timeline->snapshotClipForDelete(src);
-    if (!out.base.valid()) {
-        // Not on a track, or an un-snapshottable kind (Signal — no
-        // DeletedLayerKind entry). Refuse to clipboard.
-        return out;
-    }
-    // Phase 13: Clip / OA / Generative are all copyable (every kind
-    // snapshotClipForDelete supports). OA layers reuse their target Screen by
-    // reference on paste — see materializeClipFromSnapshot's OA branch. Signal
-    // layers have no DeletedLayerKind entry, so out.base.valid() above is
-    // already false for them and they're refused here.
-
-    // Resolve source track index for paste-fallback "no selection" path.
-    {
-        const auto& tracks = m_timeline->getTracks();
-        for (size_t i = 0; i < tracks.size(); ++i) {
-            if (tracks[i] == out.base.trackEntity) {
-                out.sourceTrackIndex = static_cast<int>(i);
-                break;
-            }
-        }
-    }
-
-    // ContentRoutingRef — shallow-copy the asset pointer. Library asset is
-    // shared by design (ADR-0022); paste and source legitimately both
-    // reference the same asset entity.
-    if (const auto* ref = m_registry.try_get<ContentRoutingRef>(src)) {
-        out.hadContentRoutingRef = true;
-        out.contentRoutingRef    = *ref;
-    }
-
-    // EffectChain — deep-snapshot. Each referenced Effect entity's
-    // own component triplet is captured; oldEntity preserved so the
-    // materialize step can remap EffectConnection / outputNode.
-    if (const auto* chain = m_registry.try_get<EffectChain>(src)) {
-        out.hadEffectChain = true;
-        out.effectChain    = *chain;
-        for (entt::entity node : chain->nodes) {
-            ClipClipboardSnapshot::EffectNodeSnapshot ns;
-            ns.oldEntity = node;
-            if (const auto* eff = m_registry.try_get<Effect>(node)) {
-                ns.effect = *eff;
-            }
-            if (const auto* p = m_registry.try_get<EffectParameters>(node)) {
-                ns.hasParams = true;
-                ns.params    = *p;
-            }
-            if (const auto* ap = m_registry.try_get<EffectAnimatedParameters>(node)) {
-                ns.hasAnimParams = true;
-                ns.animParams    = *ap;
-            }
-            out.effectNodes.push_back(std::move(ns));
-        }
-    }
-
-    out.valid = true;
-    return out;
-}
-
-entt::entity Engine::materializeClipFromSnapshot(const ClipClipboardSnapshot& snap,
-                                                  FrameNumber dstStartFrame,
-                                                  int         dstTrackIndex) {
-    if (!snap.valid || !m_timeline) {
-        std::cerr << "[Engine] materializeClipFromSnapshot: invalid snapshot" << std::endl;
-        return entt::null;
-    }
-
-    // Resolve destination track. Fall back to the snapshot's source
-    // track if the requested index is out of range. Final fallback is
-    // track 0 so paste never silently fails when *any* track exists.
-    const auto& tracks = m_timeline->getTracks();
-    if (tracks.empty()) {
-        std::cerr << "[Engine] materializeClipFromSnapshot: no tracks to paste into" << std::endl;
-        return entt::null;
-    }
-    int trackIdx = dstTrackIndex;
-    if (trackIdx < 0 || trackIdx >= static_cast<int>(tracks.size())) {
-        if (snap.sourceTrackIndex >= 0 &&
-            snap.sourceTrackIndex < static_cast<int>(tracks.size())) {
-            trackIdx = snap.sourceTrackIndex;
-        } else {
-            trackIdx = 0;
-        }
-    }
-    entt::entity trackEntity = tracks[trackIdx];
-    auto* track = m_registry.try_get<TimelineTrack>(trackEntity);
-    if (!track) {
-        std::cerr << "[Engine] materializeClipFromSnapshot: track missing TimelineTrack component" << std::endl;
-        return entt::null;
-    }
-
-    // Create the fresh entity + populate components in the same order
-    // as Timeline::duplicateClip / Timeline::restoreDeletedClip.
-    entt::entity dst = m_registry.create();
-    const auto& b = snap.base;
-
-    // --- OA layer paste (Phase 13) ---------------------------------------
-    // Mirrors restoreDeletedClip's OA branch. No Clip / Transform / MediaLayer
-    // / VideoTexture / FrameBuffer; placement comes from the snapshot. The OA
-    // target Screen entity is reused by reference (same in-process session
-    // contract as ContentRoutingRef's asset); a stale target degrades to "no
-    // visible target", matching OA delete-undo. No clip-created callback (no
-    // decoder / GPU slot). EffectChain/ContentRoutingRef tail does not apply to
-    // OA, so this branch returns directly.
-    if (b.kind == Timeline::DeletedLayerKind::ObjectAnimation) {
-        auto& lay = m_registry.emplace<Layer>(dst);
-        lay.kind       = Layer::Kind::ObjectAnimation;
-        lay.startFrame = dstStartFrame;
-        lay.duration   = b.duration;
-        lay.trackIndex = static_cast<std::uint32_t>(trackIdx);
-        lay.name       = b.layerName;
-        lay.color      = b.layerColor;
-
-        auto& oal = m_registry.emplace<ObjectAnimationLayer>(dst);
-        oal.target          = m_registry.valid(b.oaTarget) ? b.oaTarget : entt::null;
-        oal.sectionBehavior = b.oaSectionBehavior;
-        oal.endBehavior     = b.oaEndBehavior;
-
-        if (b.hadAnimatedProperties) {
-            m_registry.emplace<AnimatedProperties>(dst) = b.animatedProperties;
-        }
-
-        track->layers.push_back(dst);
-        track->sortLayers(m_registry);
-        std::cout << "[Engine] Pasted OA layer entity=" << static_cast<uint32_t>(dst)
-                  << " at frame=" << dstStartFrame << " track=" << trackIdx << std::endl;
-        return dst;
-    }
-
-    // --- Generative layer paste ------------------------------------------
-    if (b.kind == Timeline::DeletedLayerKind::Generative) {
-        auto& lay = m_registry.emplace<Layer>(dst);
-        lay.kind       = Layer::Kind::Generative;
-        lay.startFrame = dstStartFrame;
-        lay.duration   = b.duration;
-        lay.trackIndex = static_cast<std::uint32_t>(trackIdx);
-        lay.name       = b.layerName;
-        lay.color      = b.layerColor;
-
-        auto& gen = m_registry.emplace<GenerativeLayer>(dst);
-        gen.targetScreen     = m_registry.valid(b.genLayer.targetScreen)
-                                   ? b.genLayer.targetScreen : entt::null;
-        gen.renderWidth      = b.genLayer.renderWidth;
-        gen.renderHeight     = b.genLayer.renderHeight;
-        gen.renderTargetSlot = -1;  // fresh slot
-
-        if (b.hadTransform) {
-            auto& t = m_registry.emplace<Transform>(dst);
-            t       = b.transform;
-            t.dirty = true;
-        }
-        if (b.hadMediaLayer) {
-            m_registry.emplace<MediaLayer>(dst) = b.mediaLayer;
-        }
-
-        if (b.hadTextLayerState) {
-            auto& tls = m_registry.emplace<TextLayerState>(dst);
-            tls             = b.textLayerState;
-            tls.dirty       = true;
-            tls.textureSlot = -1;
-            tls.bakedWidth  = 0;
-            tls.bakedHeight = 0;
-        } else if (b.hadMuncher) {
-            auto& gs = m_registry.emplace<MunchersGameState>(dst);
-            gs.simFrame = 0;  // reset; game state doesn't survive copy
-        }
-
-        if (b.hadAnimatedProperties) {
-            m_registry.emplace<AnimatedProperties>(dst) = b.animatedProperties;
-        }
-        // Fall through to shared tail (ContentRoutingRef, EffectChain, track wiring).
-
-    } else {
-        // --- Clip paste --------------------------------------------------
-        auto& newClip = m_registry.emplace<Clip>(dst);
-        newClip.filepath         = b.filepath;
-        newClip.mediaType        = b.mediaType;
-        newClip.startFrame       = dstStartFrame;
-        newClip.duration         = b.duration;
-        newClip.mediaStartFrame  = b.mediaStartFrame;
-        newClip.mediaOutFrame    = b.mediaOutFrame;
-        newClip.totalMediaFrames = b.totalMediaFrames;
-        newClip.framerate        = b.framerate;
-        newClip.playbackMode     = b.playbackMode;
-        newClip.sectionBehavior  = b.sectionBehavior;
-        newClip.width            = b.width;
-        newClip.height           = b.height;
-        newClip.hasAlpha         = b.hasAlpha;
-        newClip.frameBlending    = b.frameBlending;
-        newClip.targetScreen     = b.targetScreen;
-        newClip.loaded           = false;
-        newClip.decoding         = false;
-        // FFmpeg pointers stay null — fresh decoder opens via onClipCreated.
-
-        if (b.hadTransform) {
-            auto& t = m_registry.emplace<Transform>(dst);
-            t = b.transform;
-            t.dirty = true;
-        }
-        if (b.hadMediaLayer) {
-            m_registry.emplace<MediaLayer>(dst) = b.mediaLayer;
-        }
-        if (b.hadVideoTexture) {
-            auto& vt = m_registry.emplace<VideoTexture>(dst);
-            vt.width  = b.videoTexWidth;
-            vt.height = b.videoTexHeight;
-            // descriptorSlot stays at the default (UINT32_MAX) so onClipCreated
-            // requests a fresh slot via the bus.
-        }
-        if (b.hadFrameBuffer) {
-            m_registry.emplace<FrameBuffer>(dst);
-        }
-        // Restore AudioSource. Re-derive hardware fields (hasAudioStream,
-        // sourceSampleRate, sourceChannels) from the probe cache; copy the
-        // user-authored fields (gain/mute/solo) from the snapshot when present.
-        {
-            bool hasAudio = false;
-            int  audioRate = 0, audioCh = 0;
-            if (m_probeWorker) {
-                if (auto probe = m_probeWorker->tryGet(b.filepath)) {
-                    hasAudio  = probe->hasAudio;
-                    audioRate = probe->audioSampleRate;
-                    audioCh   = probe->audioChannels;
-                }
-            }
-            auto& as = m_registry.emplace<AudioSource>(dst);
-            as.hasAudioStream   = hasAudio;
-            as.sourceSampleRate = audioRate;
-            as.sourceChannels   = audioCh;
-            if (b.hadAudioSource) {
-                as.gain = b.audioSource.gain;
-                as.mute = b.audioSource.mute;
-                as.solo = b.audioSource.solo;
-            }
-        }
-        {
-            auto& lay = m_registry.emplace<Layer>(dst);
-            lay.kind        = Layer::Kind::Clip;
-            lay.startFrame  = dstStartFrame;
-            lay.duration    = b.duration;
-            lay.trackIndex  = static_cast<std::uint32_t>(trackIdx);
-            lay.name        = b.layerName;
-            lay.color       = b.layerColor;
-        }
-        if (b.hadAnimatedProperties) {
-            m_registry.emplace<AnimatedProperties>(dst) = b.animatedProperties;
-        }
-    }
-
-    // --- Shared tail: ContentRoutingRef + EffectChain (all copyable kinds) ---
-
-    // ContentRoutingRef — shallow copy (asset entity ref is intentionally
-    // shared with the source).
-    if (snap.hadContentRoutingRef) {
-        m_registry.emplace<ContentRoutingRef>(dst) = snap.contentRoutingRef;
-    }
-
-    // EffectChain — deep clone. Create a new entity per node, copy each
-    // node's component triplet, then rebuild the chain's nodes + remap
-    // EffectConnection / outputNode through an oldToNew map.
-    if (snap.hadEffectChain && !snap.effectNodes.empty()) {
-        std::unordered_map<entt::entity, entt::entity> oldToNew;
-        oldToNew.reserve(snap.effectNodes.size());
-        std::vector<entt::entity> newNodes;
-        newNodes.reserve(snap.effectNodes.size());
-        for (const auto& ns : snap.effectNodes) {
-            entt::entity neff = m_registry.create();
-            auto& fx = (m_registry.emplace<Effect>(neff) = ns.effect);
-            // The snapshot's `ownerLayer` points to the SOURCE layer
-            // entity; rebind to the paste destination so AnimationSystem
-            // can resolve clip-local frames for this effect's tracks.
-            fx.ownerLayer = dst;
-            if (ns.hasParams) {
-                m_registry.emplace<EffectParameters>(neff) = ns.params;
-            }
-            if (ns.hasAnimParams) {
-                m_registry.emplace<EffectAnimatedParameters>(neff) = ns.animParams;
-            }
-            oldToNew[ns.oldEntity] = neff;
-            newNodes.push_back(neff);
-        }
-
-        auto& chain = m_registry.emplace<EffectChain>(dst);
-        chain.nodes = std::move(newNodes);
-
-        // Remap connections. entt::null (the synthetic Layer-Source /
-        // To-Screen sentinels) passes through unchanged.
-        chain.connections.reserve(snap.effectChain.connections.size());
-        for (const EffectConnection& c : snap.effectChain.connections) {
-            EffectConnection nc = c;
-            if (nc.srcNode != entt::null) {
-                auto it = oldToNew.find(nc.srcNode);
-                nc.srcNode = (it != oldToNew.end()) ? it->second : entt::null;
-            }
-            if (nc.dstNode != entt::null) {
-                auto it = oldToNew.find(nc.dstNode);
-                nc.dstNode = (it != oldToNew.end()) ? it->second : entt::null;
-            }
-            chain.connections.push_back(nc);
-        }
-        if (snap.effectChain.outputNode != entt::null) {
-            auto it = oldToNew.find(snap.effectChain.outputNode);
-            chain.outputNode = (it != oldToNew.end()) ? it->second : entt::null;
-        }
-        // EffectChainRenderTargets is intentionally NOT emplaced — the
-        // renderer reallocates ping-pong slots on next bake.
-    }
-
-    // Wire into the track and sort by start frame.
-    track->layers.push_back(dst);
-    track->sortLayers(m_registry);
-    // syncLayerFromClip is a no-op for non-Clip entities (no Clip component).
-    Timeline::syncLayerFromClip(m_registry, dst);
-
-    std::cout << "[Engine] materializeClipFromSnapshot: entity=" << static_cast<uint32_t>(dst)
-              << " track=" << trackIdx << " frame=" << dstStartFrame
-              << " kind=" << static_cast<int>(b.kind)
-              << " effects=" << (snap.hadEffectChain ? snap.effectNodes.size() : 0)
-              << std::endl;
-
-    // Open decoder + request GPU slot (Clip kind only).
-    if (const auto* c = m_registry.try_get<Clip>(dst)) {
-        if (!c->filepath.empty()) {
-            onClipCreated(dst, c->filepath);
-        }
-    }
-    return dst;
-}
-
-entt::entity Engine::cloneClipEntity(entt::entity src,
-                                      FrameNumber  dstStartFrame,
-                                      int          dstTrackIndex) {
-    auto snap = snapshotClipForClipboard(src);
-    if (!snap.valid) {
-        std::cerr << "[Engine] cloneClipEntity: source is not a clip on a track" << std::endl;
-        return entt::null;
-    }
-    return materializeClipFromSnapshot(snap, dstStartFrame, dstTrackIndex);
 }
 
 void Engine::destroyClipWorker(entt::entity clipEntity) {
@@ -6118,7 +5800,17 @@ void Engine::drainRendererToDirector() {
                 // compositor's isAllocated() guard skips the clip during
                 // that window (one tick under sequential ticking).
                 const auto entity = static_cast<entt::entity>(body.entity);
-                if (auto* videoTex = m_registry.try_get<VideoTexture>(entity)) {
+                auto* videoTex = m_registry.try_get<VideoTexture>(entity);
+                if (body.ok && body.descriptorSlot >= 0 &&
+                    (!videoTex || videoTex->isAllocated())) {
+                    // Nobody to take it: the clip was deleted while the request
+                    // was in flight, or deleted and brought back (same entity,
+                    // two requests) and already served.
+                    if (m_renderer) {
+                        m_renderer->scheduleVideoTextureSlotFree(
+                            static_cast<uint32_t>(body.descriptorSlot));
+                    }
+                } else if (videoTex) {
                     if (body.ok && body.descriptorSlot >= 0) {
                         videoTex->descriptorSlot =
                             static_cast<uint32_t>(body.descriptorSlot);

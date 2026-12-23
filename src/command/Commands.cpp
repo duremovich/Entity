@@ -74,6 +74,94 @@
 
 namespace entity {
 
+namespace {
+
+entt::entity trackAt(Engine& engine, int trackIndex) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline) return entt::null;
+    const auto& tracks = timeline->getTracks();
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) return entt::null;
+    return tracks[static_cast<std::size_t>(trackIndex)];
+}
+
+entt::entity layerAt(Engine& engine, int trackIndex, int layerIndex) {
+    const entt::entity track = trackAt(engine, trackIndex);
+    if (track == entt::null) return entt::null;
+    const auto* comp = engine.getRegistry().try_get<TimelineTrack>(track);
+    if (!comp || layerIndex < 0 || layerIndex >= static_cast<int>(comp->layers.size())) {
+        return entt::null;
+    }
+    return comp->layers[static_cast<std::size_t>(layerIndex)];
+}
+
+// The layer an undoable command works on. The first call resolves the indices
+// and pins the entity; every later call (undo, redo) uses the pin, and fails if
+// that layer is gone rather than falling back to whatever sits there now.
+entt::entity pinLayer(Engine& engine, entt::entity& pin, int trackIndex, int layerIndex,
+                      const char* who) {
+    auto& registry = engine.getRegistry();
+    if (pin == entt::null) {
+        pin = layerAt(engine, trackIndex, layerIndex);
+        if (pin == entt::null) {
+            std::cerr << "[" << who << "] no layer at track " << trackIndex
+                      << ", index " << layerIndex << std::endl;
+        }
+        return pin;
+    }
+    if (registry.valid(pin) && registry.all_of<Layer>(pin)) return pin;
+    std::cerr << "[" << who << "] the layer is no longer on the timeline" << std::endl;
+    return entt::null;
+}
+
+entt::entity pinTrack(Engine& engine, entt::entity& pin, int trackIndex, const char* who) {
+    auto& registry = engine.getRegistry();
+    if (pin == entt::null) {
+        pin = trackAt(engine, trackIndex);
+        if (pin == entt::null) {
+            std::cerr << "[" << who << "] invalid track index " << trackIndex << std::endl;
+        }
+        return pin;
+    }
+    if (registry.valid(pin) && registry.all_of<TimelineTrack>(pin)) return pin;
+    std::cerr << "[" << who << "] the track is no longer on the timeline" << std::endl;
+    return entt::null;
+}
+
+// Take layers off the timeline, keeping what restoreLayers() needs. Each is
+// captured right before it goes, so its layerIndex fits the state at that point.
+std::vector<LayerSnapshot> removeLayers(Timeline& timeline,
+                                        const std::vector<entt::entity>& layers) {
+    std::vector<LayerSnapshot> removed;
+    for (entt::entity e : layers) {
+        LayerSnapshot snap = timeline.captureLayer(e);
+        if (!snap.valid()) continue;
+        timeline.parkLayer(e);
+        removed.push_back(std::move(snap));
+    }
+    return removed;
+}
+
+// Undo of removeLayers(). Selects what came back.
+bool restoreLayers(Timeline& timeline, const std::vector<LayerSnapshot>& removed) {
+    std::vector<entt::entity> restored;
+    for (auto it = removed.rbegin(); it != removed.rend(); ++it) {
+        if (timeline.restoreLayer(*it)) restored.push_back(it->entity);
+    }
+    if (restored.empty()) return false;
+    std::reverse(restored.begin(), restored.end());
+    timeline.setSelection(restored);
+    return restored.size() == removed.size();
+}
+
+// The explicit target of a clip command, else the primary selection.
+entt::entity targetOrSelection(Engine& engine, const std::optional<uint32_t>& entityId) {
+    if (entityId) return static_cast<entt::entity>(*entityId);
+    auto* timeline = engine.getTimeline();
+    return timeline ? timeline->getSelectedClip() : entt::entity{entt::null};
+}
+
+}  // namespace
+
 // ============================================================================
 // Transport Commands
 // ============================================================================
@@ -365,22 +453,33 @@ bool SplitClipCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
-    entt::entity target;
-    if (m_entityId.has_value()) {
-        target = static_cast<entt::entity>(*m_entityId);
-    } else {
-        target = timeline->getSelectedClip();
-    }
-
+    const entt::entity target = targetOrSelection(engine, m_entityId);
     if (target == entt::null) {
         std::cerr << "[SplitClip] No clip selected" << std::endl;
         return false;
     }
+    m_before = timeline->captureTiming(target);
+    m_rightEntity = timeline->splitClip(target, m_frame.value_or(timeline->getCurrentFrame()));
+    if (m_rightEntity == entt::null) return false;
+    m_after = timeline->captureTiming(target);
+    return true;
+}
 
-    FrameNumber frame = m_frame.value_or(timeline->getCurrentFrame());
-    entt::entity newClip = timeline->splitClip(target, frame);
+bool SplitClipCommand::undo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline || m_rightEntity == entt::null) return false;
+    m_right = removeLayers(*timeline, {m_rightEntity});
+    const bool ok = timeline->applyTiming(m_before);
+    if (ok) timeline->setSelectedClip(m_before.layer);
+    return ok && !m_right.empty();
+}
 
-    return newClip != entt::null;
+bool SplitClipCommand::redo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline || !timeline->applyTiming(m_after)) return false;
+    const bool ok = restoreLayers(*timeline, m_right);
+    timeline->setSelectedClip(entt::null);
+    return ok;
 }
 
 nlohmann::json SplitClipCommand::toJson() const {
@@ -418,65 +517,36 @@ bool DuplicateClipCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
-    entt::entity target;
-    if (m_entityId.has_value()) {
-        target = static_cast<entt::entity>(*m_entityId);
-    } else {
-        target = timeline->getSelectedClip();
-    }
-
+    const entt::entity target = targetOrSelection(engine, m_entityId);
     if (target == entt::null) {
         std::cerr << "[DuplicateClip] No clip selected" << std::endl;
         return false;
     }
-
-    auto& reg = engine.getRegistry();
-    const auto* clip = reg.try_get<Clip>(target);
-    if (!clip) {
-        std::cerr << "[DuplicateClip] Target has no Clip component" << std::endl;
+    const LayerSnapshot source = timeline->captureLayer(target);
+    if (!source.valid()) {
+        std::cerr << "[DuplicateClip] Target is not on a track" << std::endl;
         return false;
     }
-    // Match the legacy duplicateClip layout: place the duplicate
-    // immediately after the original on the same track.
-    const FrameNumber dstStartFrame = clip->startFrame + clip->duration;
-
-    int srcTrackIdx = -1;
-    {
-        entt::entity trackEnt = timeline->findTrackForClip(target);
-        if (trackEnt != entt::null) {
-            const auto& tracks = timeline->getTracks();
-            for (size_t i = 0; i < tracks.size(); ++i) {
-                if (tracks[i] == trackEnt) { srcTrackIdx = static_cast<int>(i); break; }
-            }
-        }
-    }
-
-    entt::entity newClip = engine.cloneClipEntity(target, dstStartFrame, srcTrackIdx);
-    if (newClip == entt::null) return false;
-    timeline->setSelectedClip(newClip);
-    m_createdEntity = newClip;
-    m_executed = true;
+    // Right after the original, on the same track.
+    const entt::entity copy = timeline->cloneLayer(
+        source, source.trackEntity, source.startFrame() + source.duration());
+    if (copy == entt::null) return false;
+    timeline->setSelectedClip(copy);
+    m_created = {copy};
     return true;
 }
 
 bool DuplicateClipCommand::undo(Engine& engine) {
-    if (!m_executed || m_createdEntity == entt::null) {
-        std::cerr << "[DuplicateClip] undo called before successful execute" << std::endl;
-        return false;
-    }
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    if (!engine.getRegistry().valid(m_createdEntity)) {
-        // Entity already gone (another command destroyed it). Treat as
-        // success — undo is idempotent.
-        m_executed = false;
-        return true;
-    }
-    timeline->deleteClip(m_createdEntity);
+    m_removed = removeLayers(*timeline, m_created);
     timeline->setSelectedClip(entt::null);
-    m_executed = false;
-    m_createdEntity = entt::null;
-    return true;
+    return !m_removed.empty();
+}
+
+bool DuplicateClipCommand::redo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    return timeline && restoreLayers(*timeline, m_removed);
 }
 
 nlohmann::json DuplicateClipCommand::toJson() const {
@@ -498,61 +568,24 @@ bool DeleteClipCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
-    entt::entity target;
-    if (m_entityId.has_value()) {
-        target = static_cast<entt::entity>(*m_entityId);
-    } else {
-        target = timeline->getSelectedClip();
-    }
-
-    if (target == entt::null) {
+    if (m_layerPin == entt::null) m_layerPin = targetOrSelection(engine, m_entityId);
+    if (m_layerPin == entt::null) {
         std::cerr << "[DeleteClip] No clip selected" << std::endl;
         return false;
     }
-
-    // Snapshot before destruction so undo can recreate the clip + decoder
-    // + GPU slot. Bail if the snapshot is invalid -- happens when the
-    // entity isn't in any track, which is not a recoverable state.
-    auto snapshot = timeline->snapshotClipForDelete(target);
-    if (!snapshot.valid()) {
-        std::cerr << "[DeleteClip] Failed to snapshot clip entity="
-                  << static_cast<uint32_t>(target) << " (not in any track?)" << std::endl;
+    m_removed = removeLayers(*timeline, {m_layerPin});
+    if (m_removed.empty()) {
+        std::cerr << "[DeleteClip] entity=" << static_cast<uint32_t>(m_layerPin)
+                  << " is not on a track" << std::endl;
         return false;
     }
-
-    timeline->deleteClip(target);
     timeline->setSelectedClip(entt::null);
-
-    m_snapshot = std::move(snapshot);
-    m_captured = true;
     return true;
 }
 
 bool DeleteClipCommand::undo(Engine& engine) {
-    if (!m_captured) {
-        std::cerr << "[DeleteClip] undo called before successful execute" << std::endl;
-        return false;
-    }
     auto* timeline = engine.getTimeline();
-    if (!timeline) return false;
-
-    entt::entity restored = timeline->restoreDeletedClip(m_snapshot);
-    if (restored == entt::null) {
-        return false;
-    }
-
-    // Retarget so a subsequent redo deletes the restored entity, not the
-    // long-gone original ID.
-    m_entityId = static_cast<uint32_t>(restored);
-    return true;
-}
-
-bool DeleteClipCommand::redo(Engine& engine) {
-    // Force re-capture against the restored entity (its component values
-    // may have diverged from the original snapshot if other undoable
-    // commands ran between undo and redo).
-    m_captured = false;
-    return execute(engine);
+    return timeline && restoreLayers(*timeline, m_removed);
 }
 
 nlohmann::json DeleteClipCommand::toJson() const {
@@ -570,114 +603,36 @@ CommandPtr DeleteClipCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<DeleteClipCommand>();
 }
 
-namespace {
-// Resolve a (trackIndex, layerIndex) pair to its entity, or entt::null if out
-// of range. Mirrors SelectClipCommand's resolution.
-entt::entity resolveTrackClip(Timeline& timeline, int trackIndex, int layerIndex) {
-    const auto& tracks = timeline.getTracks();
-    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) return entt::null;
-    auto& reg = timeline.getRegistry();
-    const auto* track = reg.try_get<TimelineTrack>(tracks[trackIndex]);
-    if (!track) return entt::null;
-    if (layerIndex < 0 || layerIndex >= static_cast<int>(track->layers.size())) return entt::null;
-    return track->layers[layerIndex];
-}
-
-// Reverse: the (trackIndex, layerIndex) of an entity, or {-1,-1} if not on any
-// track.
-std::pair<int, int> findTrackClip(Timeline& timeline, entt::entity e) {
-    const auto& tracks = timeline.getTracks();
-    auto& reg = timeline.getRegistry();
-    for (int t = 0; t < static_cast<int>(tracks.size()); ++t) {
-        const auto* track = reg.try_get<TimelineTrack>(tracks[t]);
-        if (!track) continue;
-        for (int l = 0; l < static_cast<int>(track->layers.size()); ++l) {
-            if (track->layers[l] == e) return {t, l};
-        }
-    }
-    return {-1, -1};
-}
-}  // namespace
-
 bool DeleteClipsCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
-    // Resolve targets to entities. With explicit (track,layer) pairs, resolve
-    // each; otherwise pull the live multi-selection and RECORD its (track,layer)
-    // pairs into m_targets so toJson + redo are deterministic.
-    std::vector<entt::entity> targets;
-    if (!m_targets.empty()) {
-        for (const auto& tc : m_targets) {
-            entt::entity e = resolveTrackClip(*timeline, tc.first, tc.second);
-            if (e != entt::null) targets.push_back(e);
+    // First run only; a redo deletes the same layers.
+    if (m_layers.empty()) {
+        if (m_targets.empty()) {
+            // Record the selection as addresses so toJson() replays the same.
+            for (entt::entity e : timeline->getSelectedClips()) {
+                const auto tc = timeline->clipIndices(e);
+                if (tc.first >= 0) m_targets.push_back(tc);
+            }
         }
-    } else {
-        targets = timeline->getSelectedClips();
-        m_targets.clear();
-        for (entt::entity e : targets) {
-            auto tc = findTrackClip(*timeline, e);
-            if (tc.first >= 0) m_targets.push_back(tc);
+        for (const auto& [track, layer] : m_targets) {
+            const entt::entity e = layerAt(engine, track, layer);
+            if (e != entt::null) m_layers.push_back(e);
         }
     }
-    if (targets.empty()) {
+    m_removed = removeLayers(*timeline, m_layers);
+    if (m_removed.empty()) {
         std::cerr << "[DeleteClips] No clips selected" << std::endl;
         return false;
     }
-
-    // Snapshot every target BEFORE destroying anything (deleting one shifts
-    // track->layers, but snapshots capture by value so order doesn't matter).
-    // A clip that can't be snapshotted (Signal — no DeletedLayerKind entry) is
-    // skipped with a log; the rest still delete.
-    m_snapshots.clear();
-    std::vector<entt::entity> toDelete;
-    for (entt::entity e : targets) {
-        auto snap = timeline->snapshotClipForDelete(e);
-        if (!snap.valid()) {
-            std::cerr << "[DeleteClips] Skipping entity=" << static_cast<uint32_t>(e)
-                      << " — not snapshottable (unsupported layer kind, e.g. Signal)"
-                      << std::endl;
-            continue;
-        }
-        m_snapshots.push_back(std::move(snap));
-        toDelete.push_back(e);
-    }
-    if (toDelete.empty()) {
-        std::cerr << "[DeleteClips] No deletable clips among the selection" << std::endl;
-        return false;
-    }
-
-    for (entt::entity e : toDelete) {
-        timeline->deleteClip(e);
-    }
     timeline->setSelectedClip(entt::null);
-
-    m_captured = true;
     return true;
 }
 
 bool DeleteClipsCommand::undo(Engine& engine) {
-    if (!m_captured) {
-        std::cerr << "[DeleteClips] undo called before successful execute" << std::endl;
-        return false;
-    }
     auto* timeline = engine.getTimeline();
-    if (!timeline) return false;
-
-    // Restore all snapshots as one logical step. Restored entities get fresh
-    // ids but land back in their original tracks in start-frame order, so the
-    // recorded (track,layer) targets stay valid for a subsequent redo.
-    for (const auto& snap : m_snapshots) {
-        timeline->restoreDeletedClip(snap);
-    }
-    return true;
-}
-
-bool DeleteClipsCommand::redo(Engine& engine) {
-    // Re-run against the recorded (track,layer) targets (stable across the
-    // undo's restore). Same re-capture approach as DeleteClipCommand::redo.
-    m_captured = false;
-    return execute(engine);
+    return timeline && restoreLayers(*timeline, m_removed);
 }
 
 nlohmann::json DeleteClipsCommand::toJson() const {
@@ -689,7 +644,7 @@ nlohmann::json DeleteClipsCommand::toJson() const {
 }
 
 std::string DeleteClipsCommand::getDescription() const {
-    const size_t n = m_targets.empty() ? m_snapshots.size() : m_targets.size();
+    const size_t n = m_targets.empty() ? m_removed.size() : m_targets.size();
     return "Delete " + std::to_string(n) + " clips";
 }
 
@@ -1199,8 +1154,13 @@ bool UiActionCommand::execute(Engine& engine) {
     else if (m_typeName == "UiMenuClick")        action.kind = UiAction::Kind::MenuClick;
     else if (m_typeName == "UiFocusWindow")      action.kind = UiAction::Kind::FocusWindow;
     else if (m_typeName == "UiAssertItemExists") action.kind = UiAction::Kind::AssertItemExists;
+    else if (m_typeName == "UiDrag")             action.kind = UiAction::Kind::Drag;
     action.ref = m_ref;
     action.checked = m_checked;
+    for (size_t i = 0; i < 2; ++i) {
+        action.from[i] = m_from[i];
+        action.to[i]   = m_to[i];
+    }
     action.valueType = (m_valueKind == 1) ? UiAction::ValueType::Int
                      : (m_valueKind == 2) ? UiAction::ValueType::Float
                      : (m_valueKind == 3) ? UiAction::ValueType::Text
@@ -1236,6 +1196,10 @@ nlohmann::json UiActionCommand::toJson() const {
     nlohmann::json j{{"type", m_typeName}, {"ref", m_ref},
                      {"timeoutSeconds", m_timeoutSeconds}};
     if (m_typeName == "UiCheck") j["checked"] = m_checked;
+    if (m_typeName == "UiDrag") {
+        j["from"] = m_from;
+        j["to"]   = m_to;
+    }
     if (m_typeName == "UiInputValue") {
         if (m_valueKind == 1) j["value"] = static_cast<int64_t>(m_numericValue);
         else if (m_valueKind == 2) j["value"] = m_numericValue;
@@ -1254,6 +1218,8 @@ CommandPtr UiActionCommand::fromJson(const nlohmann::json& j) {
         j.value("timeoutSeconds", 10.0));
     cmd->m_ref = j.value("ref", std::string{});
     cmd->m_checked = j.value("checked", true);
+    cmd->m_from = j.value("from", cmd->m_from);
+    cmd->m_to   = j.value("to", cmd->m_from);
     if (j.contains("value")) {
         const auto& v = j["value"];
         if (v.is_number_integer())      { cmd->m_valueKind = 1; cmd->m_numericValue = v.get<double>(); }
@@ -1264,18 +1230,159 @@ CommandPtr UiActionCommand::fromJson(const nlohmann::json& j) {
 }
 
 // ============================================================================
-// AddTrackCommand
+// AddTrackCommand / DeleteTrackCommand
 // ============================================================================
 
 bool AddTrackCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.getTimeline()) {
-        auto trackCount = timeline->getTrackCount();
-        timeline->createTrack("Track " + std::to_string(trackCount + 1));
-        std::cout << "[AddTrack] Created track " << trackCount
-                  << " (total: " << (trackCount + 1) << ")" << std::endl;
-        return true;
+    auto* timeline = engine.getTimeline();
+    if (!timeline) return false;
+    const auto count = static_cast<int>(timeline->getTrackCount());
+    const int  index = m_index.value_or(count);
+    if (index < 0 || index > count) {
+        std::cerr << "[AddTrack] index " << index << " is out of range" << std::endl;
+        return false;
     }
-    return false;
+    m_trackPin = timeline->insertTrackAt(static_cast<size_t>(index));
+    return true;
+}
+
+bool AddTrackCommand::undo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline || pinTrack(engine, m_trackPin, -1, "AddTrack") == entt::null) return false;
+    // Importing media isn't undoable, so the track can have content that this
+    // undo would silently take along.
+    if (!engine.getRegistry().get<TimelineTrack>(m_trackPin).layers.empty()) {
+        std::cerr << "[AddTrack] not undone: the track has layers on it" << std::endl;
+        return false;
+    }
+    m_removed = timeline->removeTrack(m_trackPin);
+    return m_removed.valid();
+}
+
+bool AddTrackCommand::redo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    return timeline && timeline->restoreTrack(m_removed);
+}
+
+nlohmann::json AddTrackCommand::toJson() const {
+    nlohmann::json j = {{"type", "AddTrack"}};
+    if (m_index) j["index"] = *m_index;
+    return j;
+}
+
+CommandPtr AddTrackCommand::fromJson(const nlohmann::json& j) {
+    if (j.contains("index")) return std::make_unique<AddTrackCommand>(j["index"].get<int>());
+    return std::make_unique<AddTrackCommand>();
+}
+
+bool DeleteTrackCommand::execute(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline || pinTrack(engine, m_trackPin, m_trackIndex, "DeleteTrack") == entt::null) {
+        return false;
+    }
+    m_removed = timeline->removeTrack(m_trackPin);
+    return m_removed.valid();
+}
+
+bool DeleteTrackCommand::undo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    return timeline && timeline->restoreTrack(m_removed);
+}
+
+nlohmann::json DeleteTrackCommand::toJson() const {
+    return {{"type", "DeleteTrack"}, {"trackIndex", m_trackIndex}};
+}
+
+std::string DeleteTrackCommand::getDescription() const {
+    return "Delete track " + std::to_string(m_trackIndex + 1);
+}
+
+CommandPtr DeleteTrackCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<DeleteTrackCommand>(j.value("trackIndex", -1));
+}
+
+// ============================================================================
+// MoveLayersCommand
+// ============================================================================
+
+bool MoveLayersCommand::execute(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline) return false;
+
+    if (m_after.empty()) {
+        // Script form: resolve the addresses once, before anything moves.
+        for (const Address& a : m_addresses) {
+            const entt::entity layer = layerAt(engine, a.trackIndex, a.layerIndex);
+            const auto from = timeline->placementOf(layer);
+            if (!from) {
+                std::cerr << "[MoveLayers] no layer at track " << a.trackIndex
+                          << ", index " << a.layerIndex << std::endl;
+                m_before.clear();
+                m_after.clear();
+                return false;
+            }
+            LayerPlacement to = *from;
+            if (a.toTrackIndex) to.track      = trackAt(engine, *a.toTrackIndex);
+            if (a.startFrame)   to.startFrame = *a.startFrame;
+            if (a.duration)     to.duration   = *a.duration;
+            m_before.emplace_back(layer, *from);
+            m_after.emplace_back(layer, to);
+        }
+    } else if (m_addresses.empty()) {
+        // UI form: a drag has already moved the layers. Put them back for a
+        // moment so the recorded addresses describe the state a replay is in.
+        if (!timeline->applyPlacements(m_before)) return false;
+        const auto& tracks = timeline->getTracks();
+        for (const auto& [layer, to] : m_after) {
+            const auto [track, index] = timeline->clipIndices(layer);
+            const auto dst = std::find(tracks.begin(), tracks.end(), to.track);
+            m_addresses.push_back({track, index, static_cast<int>(dst - tracks.begin()),
+                                   to.startFrame, to.duration});
+        }
+    }
+    if (m_after.empty() || !timeline->applyPlacements(m_after)) {
+        std::cerr << "[MoveLayers] invalid target" << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool MoveLayersCommand::undo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    return timeline && timeline->applyPlacements(m_before);
+}
+
+nlohmann::json MoveLayersCommand::toJson() const {
+    nlohmann::json layers = nlohmann::json::array();
+    for (const Address& a : m_addresses) {
+        nlohmann::json l = {{"trackIndex", a.trackIndex}, {"layerIndex", a.layerIndex}};
+        if (a.toTrackIndex) l["toTrackIndex"] = *a.toTrackIndex;
+        if (a.startFrame)   l["startFrame"]   = *a.startFrame;
+        if (a.duration)     l["duration"]     = *a.duration;
+        layers.push_back(std::move(l));
+    }
+    return {{"type", "MoveLayers"}, {"layers", std::move(layers)}};
+}
+
+std::string MoveLayersCommand::getDescription() const {
+    const size_t n = std::max(m_after.size(), m_addresses.size());
+    return "Move/trim " + std::to_string(n) + (n == 1 ? " layer" : " layers");
+}
+
+CommandPtr MoveLayersCommand::fromJson(const nlohmann::json& j) {
+    std::vector<Address> addresses;
+    if (j.contains("layers") && j["layers"].is_array()) {
+        for (const auto& l : j["layers"]) {
+            Address a;
+            a.trackIndex = l.value("trackIndex", -1);
+            a.layerIndex = l.value("layerIndex", -1);
+            if (l.contains("toTrackIndex")) a.toTrackIndex = l["toTrackIndex"].get<int>();
+            if (l.contains("startFrame"))   a.startFrame   = l["startFrame"].get<FrameNumber>();
+            if (l.contains("duration"))     a.duration     = l["duration"].get<FrameNumber>();
+            addresses.push_back(a);
+        }
+    }
+    return std::make_unique<MoveLayersCommand>(std::move(addresses));
 }
 
 bool CaptureScreenshotCommand::execute(Engine& engine) {
@@ -1376,20 +1483,10 @@ bool SetClipBlendModeCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "SetClipBlendMode: Invalid track index " << m_trackIndex << std::endl;
-        return false;
-    }
-
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "SetClipBlendMode: Invalid clip index " << m_clipIndex << std::endl;
-        return false;
-    }
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipBlendMode");
+    if (clipEntity == entt::null) return false;
     auto* layer = registry.try_get<MediaLayer>(clipEntity);
     if (!layer) {
         std::cerr << "SetClipBlendMode: Clip has no MediaLayer component" << std::endl;
@@ -1409,12 +1506,11 @@ bool SetClipBlendModeCommand::undo(Engine& engine) {
     if (!m_previousMode.has_value()) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    auto* layer = registry.try_get<MediaLayer>(track->layers[m_clipIndex]);
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipBlendMode");
+    if (clipEntity == entt::null) return false;
+    auto* layer = registry.try_get<MediaLayer>(clipEntity);
     if (!layer) return false;
     layer->blendMode = *m_previousMode;
     return true;
@@ -1476,20 +1572,10 @@ bool SetClipOpacityCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "SetClipOpacity: Invalid track index " << m_trackIndex << std::endl;
-        return false;
-    }
-
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "SetClipOpacity: Invalid clip index " << m_clipIndex << std::endl;
-        return false;
-    }
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipOpacity");
+    if (clipEntity == entt::null) return false;
     auto* layer = registry.try_get<MediaLayer>(clipEntity);
     if (!layer) {
         std::cerr << "SetClipOpacity: Clip has no MediaLayer component" << std::endl;
@@ -1509,12 +1595,11 @@ bool SetClipOpacityCommand::undo(Engine& engine) {
     if (!m_previousOpacity.has_value()) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    auto* layer = registry.try_get<MediaLayer>(track->layers[m_clipIndex]);
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipOpacity");
+    if (clipEntity == entt::null) return false;
+    auto* layer = registry.try_get<MediaLayer>(clipEntity);
     if (!layer) return false;
     layer->opacity = *m_previousOpacity;
     return true;
@@ -1541,30 +1626,10 @@ CommandPtr SetClipOpacityCommand::fromJson(const nlohmann::json& j) {
 // Remote-control patch commands (ADR-0028)
 // ============================================================================
 
-// Resolves a (trackIndex, layerIndex) pair to the layer entity, or
-// entt::null with a stderr line. Mirrors SetClipOpacityCommand's walk.
-static entt::entity resolveLayerEntity(Engine& engine, int trackIndex,
-                                       int layerIndex, const char* who) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) return entt::null;
-    const auto& tracks = timeline->getTracks();
-    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << who << ": invalid track index " << trackIndex << "\n";
-        return entt::null;
-    }
-    auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[static_cast<std::size_t>(trackIndex)]);
-    if (!track || layerIndex < 0 || layerIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << who << ": invalid layer index " << layerIndex << "\n";
-        return entt::null;
-    }
-    return track->layers[static_cast<std::size_t>(layerIndex)];
-}
-
 bool PatchLayerRemoteCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "PatchLayerRemote");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "PatchLayerRemote");
     if (e == entt::null) return false;
     if (registry.all_of<RemotePatch>(e)) {
         std::cerr << "PatchLayerRemote: layer already patched\n";
@@ -1599,8 +1664,8 @@ bool PatchLayerRemoteCommand::execute(Engine& engine) {
 
 bool PatchLayerRemoteCommand::undo(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "PatchLayerRemote.undo");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "PatchLayerRemote.undo");
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) return false;
@@ -1628,8 +1693,8 @@ CommandPtr PatchLayerRemoteCommand::fromJson(const nlohmann::json& j) {
 
 bool UnpatchLayerRemoteCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "UnpatchLayerRemote");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "UnpatchLayerRemote");
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) {
@@ -1648,8 +1713,8 @@ bool UnpatchLayerRemoteCommand::execute(Engine& engine) {
 
 bool UnpatchLayerRemoteCommand::undo(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "UnpatchLayerRemote.undo");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "UnpatchLayerRemote.undo");
     if (e == entt::null) return false;
     if (registry.all_of<RemotePatch>(e)) return false;  // already patched somehow
     auto* store = engine.getRemoteControlStore();
@@ -1679,8 +1744,8 @@ CommandPtr UnpatchLayerRemoteCommand::fromJson(const nlohmann::json& j) {
 
 bool RenameRemotePatchCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "RenameRemotePatch");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "RenameRemotePatch");
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) {
@@ -1702,8 +1767,8 @@ bool RenameRemotePatchCommand::execute(Engine& engine) {
 
 bool RenameRemotePatchCommand::undo(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "RenameRemotePatch.undo");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "RenameRemotePatch.undo");
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) return false;
@@ -1731,8 +1796,8 @@ CommandPtr RenameRemotePatchCommand::fromJson(const nlohmann::json& j) {
 
 bool SetRemotePatchArmedCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "SetRemotePatchArmed");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "SetRemotePatchArmed");
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) {
@@ -1749,8 +1814,8 @@ bool SetRemotePatchArmedCommand::execute(Engine& engine) {
 
 bool SetRemotePatchArmedCommand::undo(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const auto e = resolveLayerEntity(engine, m_trackIndex, m_layerIndex,
-                                      "SetRemotePatchArmed.undo");
+    const auto e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex,
+                            "SetRemotePatchArmed.undo");
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) return false;
@@ -1781,15 +1846,9 @@ CommandPtr SetRemotePatchArmedCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool RenameTrackCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "RenameTrack: invalid track index " << m_trackIndex << "\n";
-        return false;
-    }
     auto& registry = engine.getRegistry();
-    entt::entity trackEntity = tracks[static_cast<std::size_t>(m_trackIndex)];
+    const entt::entity trackEntity = pinTrack(engine, m_trackPin, m_trackIndex, "RenameTrack");
+    if (trackEntity == entt::null) return false;
     auto* uiState = registry.try_get<TrackUiState>(trackEntity);
     m_previousName = uiState ? uiState->name : std::string{};
     if (!uiState) {
@@ -1803,12 +1862,9 @@ bool RenameTrackCommand::execute(Engine& engine) {
 }
 
 bool RenameTrackCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    entt::entity trackEntity = tracks[static_cast<std::size_t>(m_trackIndex)];
+    const entt::entity trackEntity = pinTrack(engine, m_trackPin, m_trackIndex, "RenameTrack");
+    if (trackEntity == entt::null) return false;
     auto* uiState = registry.try_get<TrackUiState>(trackEntity);
     if (!uiState) {
         registry.emplace<TrackUiState>(trackEntity, TrackUiState{m_previousName, false});
@@ -1926,7 +1982,7 @@ entt::entity resolveLayer(Engine& engine, int trackIndex, int clipIndex);
 
 bool SetClipScaleCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    entt::entity layer = resolveLayer(engine, m_trackIndex, m_clipIndex);
+    entt::entity layer = pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipScale");
     if (layer == entt::null) {
         std::cerr << "[SetClipScale] Invalid track/clip index" << std::endl;
         return false;
@@ -1945,7 +2001,7 @@ bool SetClipScaleCommand::execute(Engine& engine) {
 bool SetClipScaleCommand::undo(Engine& engine) {
     if (!m_previousScale.has_value()) return false;
     auto& registry = engine.getRegistry();
-    entt::entity layer = resolveLayer(engine, m_trackIndex, m_clipIndex);
+    entt::entity layer = pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipScale");
     if (layer == entt::null) return false;
     auto* transform = registry.try_get<Transform>(layer);
     if (!transform) return false;
@@ -1984,20 +2040,9 @@ bool SetClipRotationCommand::execute(Engine& engine) {
     }
 
     auto& registry = engine.getRegistry();
-    const auto& tracks = timeline->getTracks();
-
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "[SetClipRotation] Invalid track index: " << m_trackIndex << std::endl;
-        return false;
-    }
-
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "[SetClipRotation] Invalid clip index: " << m_clipIndex << std::endl;
-        return false;
-    }
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipRotation");
+    if (clipEntity == entt::null) return false;
     auto* transform = registry.try_get<Transform>(clipEntity);
     if (!transform) {
         std::cerr << "[SetClipRotation] Clip has no Transform component!" << std::endl;
@@ -2017,12 +2062,11 @@ bool SetClipRotationCommand::undo(Engine& engine) {
     if (!m_previousRotation.has_value()) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    auto* transform = registry.try_get<Transform>(track->layers[m_clipIndex]);
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipRotation");
+    if (clipEntity == entt::null) return false;
+    auto* transform = registry.try_get<Transform>(clipEntity);
     if (!transform) return false;
     const auto& prev = *m_previousRotation;
     transform->setRotation(glm::vec3(prev[0], prev[1], prev[2]));
@@ -2246,14 +2290,10 @@ bool UpsertKeyframeCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
-
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "UpsertKeyframe");
+    if (clipEntity == entt::null) return false;
     auto& animProps = registry.get_or_emplace<AnimatedProperties>(clipEntity);
 
     // Auto-capture pre-edit state if the caller didn't provide it. Script
@@ -2293,12 +2333,10 @@ bool UpsertKeyframeCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "UpsertKeyframe");
+    if (clipEntity == entt::null) return false;
     auto* animProps = registry.try_get<AnimatedProperties>(clipEntity);
     if (!animProps) return false;
 
@@ -2377,13 +2415,10 @@ InterpolationType parseInterp(const std::string& s) {
 bool SetKeyframeInterpolationCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetKeyframeInterpolation");
+    if (clipEntity == entt::null) return false;
     auto* animProps = registry.try_get<AnimatedProperties>(clipEntity);
     if (!animProps) return false;
     KeyframeTrack* kfTrack = animProps->getTrack(m_property);
@@ -2409,12 +2444,10 @@ bool SetKeyframeInterpolationCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetKeyframeInterpolation");
+    if (clipEntity == entt::null) return false;
     auto* animProps = registry.try_get<AnimatedProperties>(clipEntity);
     if (!animProps) return false;
     KeyframeTrack* kfTrack = animProps->getTrack(m_property);
@@ -2466,13 +2499,10 @@ CommandPtr SetKeyframeInterpolationCommand::fromJson(const nlohmann::json& j) {
 bool MoveKeyframeCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "MoveKeyframe");
+    if (clipEntity == entt::null) return false;
     auto* animProps = registry.try_get<AnimatedProperties>(clipEntity);
     if (!animProps) return false;
     KeyframeTrack* kfTrack = animProps->getTrack(m_property);
@@ -2512,12 +2542,10 @@ bool MoveKeyframeCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "MoveKeyframe");
+    if (clipEntity == entt::null) return false;
     auto* animProps = registry.try_get<AnimatedProperties>(clipEntity);
     if (!animProps) return false;
     KeyframeTrack* kfTrack = animProps->getTrack(m_property);
@@ -2565,13 +2593,10 @@ CommandPtr MoveKeyframeCommand::fromJson(const nlohmann::json& j) {
 bool RemoveKeyframeCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "RemoveKeyframe");
+    if (clipEntity == entt::null) return false;
     auto* animProps = registry.try_get<AnimatedProperties>(clipEntity);
     if (!animProps) return false;
     KeyframeTrack* kfTrack = animProps->getTrack(m_property);
@@ -2595,12 +2620,10 @@ bool RemoveKeyframeCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "RemoveKeyframe");
+    if (clipEntity == entt::null) return false;
     auto& animProps = registry.get_or_emplace<AnimatedProperties>(clipEntity);
     KeyframeTrack& kfTrack = animProps.getOrCreateTrack(m_property);
     kfTrack.addKeyframe(m_frame, m_removedValue, m_removedInterp);
@@ -2697,15 +2720,7 @@ void writeStaticSlot(entt::registry& registry, entt::entity e,
 // Resolve (trackIndex, clipIndex) to a layer entity. Same guard chain the other
 // index-addressed keyframe commands use.
 entt::entity resolveLayer(Engine& engine, int trackIndex, int clipIndex) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) return entt::null;
-    const auto& tracks = timeline->getTracks();
-    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) return entt::null;
-    auto* track = engine.getRegistry().try_get<TimelineTrack>(tracks[trackIndex]);
-    if (!track || clipIndex < 0 || clipIndex >= static_cast<int>(track->layers.size())) {
-        return entt::null;
-    }
-    return track->layers[clipIndex];
+    return layerAt(engine, trackIndex, clipIndex);
 }
 
 // Resolve script-style {trackIndex, clipIndex, effectIndex} to (layer,
@@ -2738,7 +2753,7 @@ bool resolveEffectScriptAddr(Engine& engine, const EffectScriptAddr& addr,
 
 bool ClearPropertyKeyframesCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    entt::entity layer = resolveLayer(engine, m_trackIndex, m_clipIndex);
+    entt::entity layer = pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "ClearPropertyKeyframes");
     if (layer == entt::null) return false;
 
     auto* animProps = registry.try_get<AnimatedProperties>(layer);
@@ -2771,7 +2786,7 @@ bool ClearPropertyKeyframesCommand::execute(Engine& engine) {
 bool ClearPropertyKeyframesCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
     auto& registry = engine.getRegistry();
-    entt::entity layer = resolveLayer(engine, m_trackIndex, m_clipIndex);
+    entt::entity layer = pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "ClearPropertyKeyframes");
     if (layer == entt::null) return false;
 
     auto& animProps = registry.get_or_emplace<AnimatedProperties>(layer);
@@ -2836,23 +2851,6 @@ getOrCreateEffectTrack(EffectAnimatedParameters& anim, std::uint32_t hash) {
     anim.tracks.push_back({});
     anim.tracks.back().paramKeyHash = hash;
     return anim.tracks.back();
-}
-
-void upsertKeyframeInTrack(EffectAnimatedParameters::NamedTrack& track,
-                           FrameNumber frame, float value,
-                           std::optional<InterpolationType> interp = std::nullopt) {
-    // Mirrors KeyframeTrack::addKeyframe, including its optional-interp contract:
-    // nullopt preserves an existing keyframe's easing so a value-only edit can't
-    // silently reset Easy Ease back to Linear.
-    auto it = std::lower_bound(track.keyframes.begin(), track.keyframes.end(), frame,
-        [](const Keyframe& k, FrameNumber f) { return k.frame < f; });
-    if (it != track.keyframes.end() && it->frame == frame) {
-        it->value = value;
-        if (interp.has_value()) it->interpolation = *interp;
-        return;
-    }
-    track.keyframes.insert(it, Keyframe{frame, value,
-                                        interp.value_or(InterpolationType::Linear)});
 }
 
 bool removeKeyframeFromTrack(EffectAnimatedParameters::NamedTrack& track,
@@ -2928,6 +2926,7 @@ bool UpsertEffectKeyframeCommand::execute(Engine& engine) {
         if (!resolveEffectScriptAddr(engine, *m_scriptAddr, true, layer, m_effectEntity)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     auto& registry = engine.getRegistry();
     if (!registry.valid(m_effectEntity) || !registry.all_of<Effect>(m_effectEntity)) {
@@ -2964,7 +2963,7 @@ bool UpsertEffectKeyframeCommand::execute(Engine& engine) {
     }
 
     auto& track = getOrCreateEffectTrack(anim, hash);
-    upsertKeyframeInTrack(track, m_frame, m_newValue, m_interp);
+    track.addKeyframe(m_frame, m_newValue, m_interp);
     return true;
 }
 
@@ -2979,9 +2978,9 @@ bool UpsertEffectKeyframeCommand::undo(Engine& engine) {
 
     if (m_previousValue.has_value()) {
         // Overwrite with the prior value, restoring the easing explicitly: execute()
-        // may have overwritten it (when m_interp was set), and upsertKeyframeInTrack
+        // may have overwritten it (when m_interp was set), and addKeyframe
         // carries the interp type but not the bezier handles.
-        upsertKeyframeInTrack(*track, m_frame, *m_previousValue, m_previousInterp);
+        track->addKeyframe(m_frame, *m_previousValue, m_previousInterp);
         if (Keyframe* restored = findKeyframeAt(*track, m_frame)) {
             restored->easeIn  = m_previousEaseIn;
             restored->easeOut = m_previousEaseOut;
@@ -3038,9 +3037,10 @@ bool RemoveEffectKeyframeCommand::execute(Engine& engine) {
         if (!resolveEffectScriptAddr(engine, *m_scriptAddr, true, layer, m_effectEntity)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_effectEntity)) return false;
+    if (!registry.valid(m_effectEntity) || !registry.all_of<Effect>(m_effectEntity)) return false;
     auto* anim = registry.try_get<EffectAnimatedParameters>(m_effectEntity);
     if (!anim) return false;
     const std::uint32_t hash = effects::fnv1a32(m_paramName);
@@ -3070,12 +3070,12 @@ bool RemoveEffectKeyframeCommand::execute(Engine& engine) {
 bool RemoveEffectKeyframeCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
     auto& registry = engine.getRegistry();
+    if (!registry.valid(m_effectEntity) || !registry.all_of<Effect>(m_effectEntity)) return false;
     auto& anim = registry.get_or_emplace<EffectAnimatedParameters>(m_effectEntity);
     const std::uint32_t hash = effects::fnv1a32(m_paramName);
     auto& track = getOrCreateEffectTrack(anim, hash);
-    upsertKeyframeInTrack(track, m_frame, m_removedValue, m_removedInterp);
-    // Restore bezier tangents — upsertKeyframeInTrack only carries
-    // value + interp (matches KeyframeTrack::addKeyframe contract).
+    track.addKeyframe(m_frame, m_removedValue, m_removedInterp);
+    // addKeyframe only carries value + interp.
     for (auto& kf : track.keyframes) {
         if (kf.frame == m_frame) {
             kf.easeIn  = m_removedEaseIn;
@@ -3134,7 +3134,8 @@ std::vector<Keyframe>* resolveKeyframes(Engine& engine, const KeyframeAddr& addr
     auto& registry = engine.getRegistry();
 
     if (addr.isEffect) {
-        if (!registry.valid(addr.effectEntity)) return nullptr;
+        if (!registry.valid(addr.effectEntity) ||
+            !registry.all_of<Effect>(addr.effectEntity)) return nullptr;
         const std::uint32_t hash = effects::fnv1a32(addr.paramName);
         if (create) {
             auto& anim = registry.get_or_emplace<EffectAnimatedParameters>(addr.effectEntity);
@@ -3146,8 +3147,10 @@ std::vector<Keyframe>* resolveKeyframes(Engine& engine, const KeyframeAddr& addr
         return track ? &track->keyframes : nullptr;
     }
 
-    entt::entity layer = resolveLayer(engine, addr.trackIndex, addr.clipIndex);
-    if (layer == entt::null) return nullptr;
+    const entt::entity layer = addr.layerEntity != entt::null
+        ? addr.layerEntity
+        : layerAt(engine, addr.trackIndex, addr.clipIndex);
+    if (!registry.valid(layer) || !registry.all_of<Layer>(layer)) return nullptr;
     if (create) {
         auto& animProps = registry.get_or_emplace<AnimatedProperties>(layer);
         return &animProps.getOrCreateTrack(addr.property).keyframes;
@@ -3156,6 +3159,15 @@ std::vector<Keyframe>* resolveKeyframes(Engine& engine, const KeyframeAddr& addr
     if (!animProps) return nullptr;
     KeyframeTrack* track = animProps->getTrack(addr.property);
     return track ? &track->keyframes : nullptr;
+}
+
+// First execute: turn the track/clip indices into entities for undo and redo.
+void pinAddrs(Engine& engine, std::vector<KeyframeAddr>& addrs) {
+    for (KeyframeAddr& a : addrs) {
+        if (!a.isEffect && a.layerEntity == entt::null) {
+            a.layerEntity = layerAt(engine, a.trackIndex, a.clipIndex);
+        }
+    }
 }
 
 Keyframe* findKeyframeInVec(std::vector<Keyframe>& kfs, FrameNumber frame) {
@@ -3240,6 +3252,7 @@ nlohmann::json addrsToJson(const std::vector<KeyframeAddr>& addrs) {
 
 bool MoveKeyframesCommand::execute(Engine& engine) {
     if (m_addrs.empty() || m_delta == 0) return false;
+    pinAddrs(engine, m_addrs);
 
     // --- Validation pass. Nothing is mutated until every destination checks out,
     // so a rejected group drag can't leave half the selection moved. ---
@@ -3324,6 +3337,7 @@ CommandPtr MoveKeyframesCommand::fromJson(const nlohmann::json& j) {
 
 bool SetKeyframesInterpolationCommand::execute(Engine& engine) {
     if (m_addrs.empty()) return false;
+    pinAddrs(engine, m_addrs);
 
     if (!m_hasPreviousState) {
         m_originals.clear();
@@ -3384,6 +3398,7 @@ CommandPtr SetKeyframesInterpolationCommand::fromJson(const nlohmann::json& j) {
 
 bool SetKeyframesValueCommand::execute(Engine& engine) {
     if (m_addrs.empty()) return false;
+    pinAddrs(engine, m_addrs);
 
     if (!m_hasPreviousState) {
         m_previousValues.clear();
@@ -3436,6 +3451,7 @@ CommandPtr SetKeyframesValueCommand::fromJson(const nlohmann::json& j) {
 
 bool RemoveKeyframesCommand::execute(Engine& engine) {
     if (m_addrs.empty()) return false;
+    pinAddrs(engine, m_addrs);
 
     if (!m_hasPreviousState) {
         m_originals.clear();
@@ -3575,9 +3591,10 @@ bool ClearEffectParamKeyframesCommand::execute(Engine& engine) {
         if (!resolveEffectScriptAddr(engine, *m_scriptAddr, true, layer, m_effectEntity)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_effectEntity)) return false;
+    if (!registry.valid(m_effectEntity) || !registry.all_of<Effect>(m_effectEntity)) return false;
 
     auto* anim = registry.try_get<EffectAnimatedParameters>(m_effectEntity);
     if (!anim) return false;
@@ -3605,7 +3622,7 @@ bool ClearEffectParamKeyframesCommand::execute(Engine& engine) {
 bool ClearEffectParamKeyframesCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_effectEntity)) return false;
+    if (!registry.valid(m_effectEntity) || !registry.all_of<Effect>(m_effectEntity)) return false;
 
     auto& anim = registry.get_or_emplace<EffectAnimatedParameters>(m_effectEntity);
     auto& track = getOrCreateEffectTrack(anim, effects::fnv1a32(m_paramName));
@@ -3732,20 +3749,9 @@ bool SetClipTargetScreenCommand::execute(Engine& engine) {
     }
 
     auto& registry = engine.getRegistry();
-    const auto& tracks = timeline->getTracks();
-
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "[SetClipTargetScreen] Invalid track index: " << m_trackIndex << std::endl;
-        return false;
-    }
-
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "[SetClipTargetScreen] Invalid clip index: " << m_clipIndex << std::endl;
-        return false;
-    }
-
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipTargetScreen");
+    if (clipEntity == entt::null) return false;
     auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) {
         std::cerr << "[SetClipTargetScreen] Clip component not found!" << std::endl;
@@ -3790,16 +3796,14 @@ bool SetClipTargetScreenCommand::undo(Engine& engine) {
     if (!m_previousScreenName.has_value()) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    auto* clip = registry.try_get<Clip>(track->layers[m_clipIndex]);
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipTargetScreen");
+    if (clipEntity == entt::null) return false;
+    auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) return false;
 
     const std::string& name = *m_previousScreenName;
-    entt::entity clipEntity = track->layers[m_clipIndex];
     if (name == "All Screens" || name.empty()) {
         applyClipTargetScreen(registry, clipEntity, *clip, entt::null);
     } else {
@@ -3963,17 +3967,9 @@ bool SetContentRoutingCommand::execute(Engine& engine) {
         return false;
     }
     auto& registry = engine.getRegistry();
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "[SetContentRouting] Invalid track index: " << m_trackIndex << std::endl;
-        return false;
-    }
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "[SetContentRouting] Invalid clip index: " << m_clipIndex << std::endl;
-        return false;
-    }
-    entt::entity clipEntity = track->layers[m_clipIndex];
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetContentRouting");
+    if (clipEntity == entt::null) return false;
     auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) {
         std::cerr << "[SetContentRouting] Clip component not found!" << std::endl;
@@ -3990,14 +3986,13 @@ bool SetContentRoutingCommand::undo(Engine& engine) {
     if (!m_previousCaptured) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    auto* clip = registry.try_get<Clip>(track->layers[m_clipIndex]);
+    const entt::entity clipEntity =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetContentRouting");
+    if (clipEntity == entt::null) return false;
+    auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) return false;
-    return applyContentRoutingSpec(registry, track->layers[m_clipIndex], *clip,
+    return applyContentRoutingSpec(registry, clipEntity, *clip,
                                     m_previousMode, m_previousTargets);
 }
 
@@ -4331,24 +4326,10 @@ bool AssertFrameCacheBudgetOKCommand::execute(Engine& engine) {
 
 namespace {
 
-Clip* lookupClipByTrack(Engine& engine, int trackIndex, int clipIndex, const char* who) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) {
-        std::cerr << "[" << who << "] No timeline" << std::endl;
-        return nullptr;
-    }
-    const auto& tracks = timeline->getTracks();
-    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "[" << who << "] Invalid track index " << trackIndex << std::endl;
-        return nullptr;
-    }
-    auto& registry = engine.getRegistry();
-    auto* track = registry.try_get<TimelineTrack>(tracks[trackIndex]);
-    if (!track || clipIndex < 0 || clipIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "[" << who << "] Invalid clip index " << clipIndex << std::endl;
-        return nullptr;
-    }
-    return registry.try_get<Clip>(track->layers[clipIndex]);
+Clip* lookupClipByTrack(Engine& engine, entt::entity& pin, int trackIndex, int clipIndex,
+                        const char* who) {
+    const entt::entity e = pinLayer(engine, pin, trackIndex, clipIndex, who);
+    return e == entt::null ? nullptr : engine.getRegistry().try_get<Clip>(e);
 }
 
 const char* playbackModeName(PlaybackMode mode) {
@@ -4371,7 +4352,7 @@ std::optional<PlaybackMode> parsePlaybackMode(const std::string& s) {
 } // namespace
 
 bool SetClipPlaybackModeCommand::execute(Engine& engine) {
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipPlaybackMode");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipPlaybackMode");
     if (!clip) return false;
     if (!m_previousMode.has_value()) {
         m_previousMode = clip->playbackMode;
@@ -4385,7 +4366,7 @@ bool SetClipPlaybackModeCommand::execute(Engine& engine) {
 
 bool SetClipPlaybackModeCommand::undo(Engine& engine) {
     if (!m_previousMode.has_value()) return false;
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipPlaybackMode");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipPlaybackMode");
     if (!clip) return false;
     clip->playbackMode = *m_previousMode;
     return true;
@@ -4422,7 +4403,7 @@ bool SetClipFramerateCommand::execute(Engine& engine) {
         return false;
     }
     auto* timeline = engine.getTimeline();
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipFramerate");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipFramerate");
     if (!clip || !timeline) return false;
 
     if (!m_previousFramerate.has_value()) {
@@ -4448,7 +4429,7 @@ bool SetClipFramerateCommand::execute(Engine& engine) {
 
 bool SetClipFramerateCommand::undo(Engine& engine) {
     if (!m_previousFramerate.has_value() || !m_previousDuration.has_value()) return false;
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipFramerate");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipFramerate");
     if (!clip) return false;
     clip->framerate = *m_previousFramerate;
     clip->duration = *m_previousDuration;
@@ -4480,7 +4461,7 @@ CommandPtr SetClipFramerateCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SetClipDurationCommand::execute(Engine& engine) {
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipDuration");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipDuration");
     if (!clip) return false;
     if (m_duration == 0) {
         std::cerr << "[SetClipDuration] Duration must be > 0" << std::endl;
@@ -4498,7 +4479,7 @@ bool SetClipDurationCommand::execute(Engine& engine) {
 
 bool SetClipDurationCommand::undo(Engine& engine) {
     if (!m_previousDuration.has_value()) return false;
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipDuration");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipDuration");
     if (!clip) return false;
     clip->duration = *m_previousDuration;
     return true;
@@ -4528,35 +4509,8 @@ CommandPtr SetClipDurationCommand::fromJson(const nlohmann::json& j) {
 // SetLayerStartFrameCommand / SetLayerDurationCommand
 // ============================================================================
 
-namespace {
-
-// Look up a layer entity by (trackIndex, layerIndex). Returns entt::null and
-// logs an error on any invalid index. Works for all entity kinds on a track —
-// Clip-backed and Layer-only alike. Stays file-local: requires Engine.
-entt::entity lookupLayerByTrack(Engine& engine, int trackIndex, int layerIndex, const char* who) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) {
-        std::cerr << "[" << who << "] No timeline" << std::endl;
-        return entt::null;
-    }
-    const auto& tracks = timeline->getTracks();
-    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "[" << who << "] Invalid track index " << trackIndex << std::endl;
-        return entt::null;
-    }
-    auto& registry = engine.getRegistry();
-    const auto* track = registry.try_get<TimelineTrack>(tracks[trackIndex]);
-    if (!track || layerIndex < 0 || layerIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "[" << who << "] Invalid layer index " << layerIndex << std::endl;
-        return entt::null;
-    }
-    return track->layers[layerIndex];
-}
-
-} // anonymous namespace
-
 bool SetLayerStartFrameCommand::execute(Engine& engine) {
-    entt::entity e = lookupLayerByTrack(engine, m_trackIndex, m_layerIndex, "SetLayerStartFrame");
+    entt::entity e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex, "SetLayerStartFrame");
     if (e == entt::null) return false;
     if (m_startFrame < 0) {
         std::cerr << "[SetLayerStartFrame] start must be >= 0: " << m_startFrame << std::endl;
@@ -4575,7 +4529,7 @@ bool SetLayerStartFrameCommand::execute(Engine& engine) {
 
 bool SetLayerStartFrameCommand::undo(Engine& engine) {
     if (!m_previousStartFrame.has_value()) return false;
-    entt::entity e = lookupLayerByTrack(engine, m_trackIndex, m_layerIndex, "SetLayerStartFrame");
+    entt::entity e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex, "SetLayerStartFrame");
     if (e == entt::null) return false;
     return command::writeLayerStartFrame(engine.getRegistry(), e, *m_previousStartFrame);
 }
@@ -4601,7 +4555,7 @@ CommandPtr SetLayerStartFrameCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SetLayerDurationCommand::execute(Engine& engine) {
-    entt::entity e = lookupLayerByTrack(engine, m_trackIndex, m_layerIndex, "SetLayerDuration");
+    entt::entity e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex, "SetLayerDuration");
     if (e == entt::null) return false;
     if (m_duration < 1) {
         std::cerr << "[SetLayerDuration] Duration must be >= 1: " << m_duration << std::endl;
@@ -4620,7 +4574,7 @@ bool SetLayerDurationCommand::execute(Engine& engine) {
 
 bool SetLayerDurationCommand::undo(Engine& engine) {
     if (!m_previousDuration.has_value()) return false;
-    entt::entity e = lookupLayerByTrack(engine, m_trackIndex, m_layerIndex, "SetLayerDuration");
+    entt::entity e = pinLayer(engine, m_layerPin, m_trackIndex, m_layerIndex, "SetLayerDuration");
     if (e == entt::null) return false;
     return command::writeLayerDuration(engine.getRegistry(), e, *m_previousDuration);
 }
@@ -4650,7 +4604,7 @@ CommandPtr SetLayerDurationCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SetClipMediaStartFrameCommand::execute(Engine& engine) {
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipMediaStartFrame");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipMediaStartFrame");
     if (!clip) return false;
     if (m_mediaStartFrame < 0) {
         std::cerr << "[SetClipMediaStartFrame] Must be >= 0: " << m_mediaStartFrame << std::endl;
@@ -4673,7 +4627,7 @@ bool SetClipMediaStartFrameCommand::execute(Engine& engine) {
 
 bool SetClipMediaStartFrameCommand::undo(Engine& engine) {
     if (!m_previousMediaStartFrame.has_value()) return false;
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipMediaStartFrame");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipMediaStartFrame");
     if (!clip) return false;
     clip->mediaStartFrame = *m_previousMediaStartFrame;
     return true;
@@ -4704,7 +4658,7 @@ CommandPtr SetClipMediaStartFrameCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SetClipMediaOutFrameCommand::execute(Engine& engine) {
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipMediaOutFrame");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipMediaOutFrame");
     if (!clip) return false;
     // Inclusive out-point: must be >= mediaStartFrame (allowing 1-frame
     // playback windows) and < totalMediaFrames (last valid index is
@@ -4731,7 +4685,7 @@ bool SetClipMediaOutFrameCommand::execute(Engine& engine) {
 
 bool SetClipMediaOutFrameCommand::undo(Engine& engine) {
     if (!m_previousMediaOutFrame.has_value()) return false;
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipMediaOutFrame");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipMediaOutFrame");
     if (!clip) return false;
     clip->mediaOutFrame = *m_previousMediaOutFrame;
     return true;
@@ -4941,7 +4895,7 @@ bool SectionGoCommand::executeOnShow(Engine& engine) {
 }
 
 bool SetClipSectionBehaviorCommand::execute(Engine& engine) {
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipSectionBehavior");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipSectionBehavior");
     if (!clip) return false;
     if (!m_previousBehavior.has_value()) m_previousBehavior = clip->sectionBehavior;
     clip->sectionBehavior = m_behavior;
@@ -4953,7 +4907,7 @@ bool SetClipSectionBehaviorCommand::execute(Engine& engine) {
 
 bool SetClipSectionBehaviorCommand::undo(Engine& engine) {
     if (!m_previousBehavior.has_value()) return false;
-    Clip* clip = lookupClipByTrack(engine, m_trackIndex, m_clipIndex, "SetClipSectionBehavior");
+    Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipSectionBehavior");
     if (!clip) return false;
     clip->sectionBehavior = *m_previousBehavior;
     return true;
@@ -6741,6 +6695,26 @@ CommandPtr AssertObjectAnimationOutputCommand::fromJson(const nlohmann::json& j)
 
 namespace {
 
+bool isLayer(const entt::registry& registry, entt::entity e) {
+    return registry.valid(e) && registry.all_of<Layer>(e);
+}
+
+void setChain(entt::registry& registry, entt::entity layer,
+              const std::optional<EffectChain>& chain) {
+    if (chain) {
+        registry.emplace_or_replace<EffectChain>(layer, *chain);
+    } else {
+        registry.remove<EffectChain>(layer);
+    }
+}
+
+// Without explicit links the chain is a linear stack, and its output is the
+// last effect. Call after any edit that can leave a chain without links.
+void syncLinearOutput(EffectChain& chain) {
+    if (!chain.connections.empty()) return;
+    chain.outputNode = chain.nodes.empty() ? entt::entity{entt::null} : chain.nodes.back();
+}
+
 // Resolve a paramName to its slot index in the kind's positional schema.
 // Returns -1 if no match — caller treats that as a soft skip.
 int findParamSlotByName(const effects::EffectKind& kind, const std::string& name) {
@@ -6759,9 +6733,10 @@ bool AddEffectCommand::execute(Engine& engine) {
                                      effectUnused)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_layerEntity)) {
+    if (!isLayer(registry, m_layerEntity)) {
         std::cerr << "[AddEffect] layerEntity invalid" << std::endl;
         return false;
     }
@@ -6776,6 +6751,12 @@ bool AddEffectCommand::execute(Engine& engine) {
     if (!kind) {
         std::cerr << "[AddEffect] Unknown effect kind: " << m_kindStableId << std::endl;
         return false;
+    }
+
+    if (const auto* chain = registry.try_get<EffectChain>(m_layerEntity)) {
+        m_chainBefore = *chain;
+    } else {
+        m_chainBefore.reset();
     }
 
     // Create the effect entity and attach the standard component bundle.
@@ -6798,32 +6779,28 @@ bool AddEffectCommand::execute(Engine& engine) {
     // Append to the layer's EffectChain (create the component if absent).
     auto& chain = registry.get_or_emplace<EffectChain>(m_layerEntity);
     chain.nodes.push_back(fxEnt);
-    if (chain.outputNode == entt::null) {
-        chain.outputNode = fxEnt;
-    }
+    if (chain.outputNode == entt::null) chain.outputNode = fxEnt;
+    syncLinearOutput(chain);
 
-    m_createdEffectEntity = fxEnt;
+    m_node = captureEffectNode(registry, fxEnt);
+    m_chainAfter = chain;
     return true;
 }
 
 bool AddEffectCommand::undo(Engine& engine) {
-    if (!m_createdEffectEntity.has_value()) return false;
     auto& registry = engine.getRegistry();
-    if (auto* chain = registry.try_get<EffectChain>(m_layerEntity)) {
-        chain->nodes.erase(
-            std::remove(chain->nodes.begin(), chain->nodes.end(), *m_createdEffectEntity),
-            chain->nodes.end());
-        if (chain->outputNode == *m_createdEffectEntity) {
-            chain->outputNode = chain->nodes.empty() ? entt::null : chain->nodes.back();
-        }
-        if (chain->nodes.empty()) {
-            registry.remove<EffectChain>(m_layerEntity);
-        }
-    }
-    if (registry.valid(*m_createdEffectEntity)) {
-        registry.destroy(*m_createdEffectEntity);
-    }
-    m_createdEffectEntity.reset();
+    if (m_node.entity == entt::null || !isLayer(registry, m_layerEntity)) return false;
+    m_node = captureEffectNode(registry, m_node.entity);
+    setChain(registry, m_layerEntity, m_chainBefore);
+    parkEntity(registry, m_node.entity);
+    return true;
+}
+
+bool AddEffectCommand::redo(Engine& engine) {
+    auto& registry = engine.getRegistry();
+    if (!isLayer(registry, m_layerEntity)) return false;
+    if (!restoreEffectNode(registry, m_node, m_layerEntity)) return false;
+    setChain(registry, m_layerEntity, m_chainAfter);
     return true;
 }
 
@@ -6877,8 +6854,10 @@ bool ReorderEffectCommand::execute(Engine& engine) {
         return false;
     }
     entt::entity node = chain->nodes[static_cast<std::size_t>(m_fromIndex)];
+    m_addrTrack.reset();  // from here on, by entity
     chain->nodes.erase(chain->nodes.begin() + m_fromIndex);
     chain->nodes.insert(chain->nodes.begin() + m_toIndex, node);
+    syncLinearOutput(*chain);
     m_executed = true;
     return true;
 }
@@ -6894,6 +6873,7 @@ bool ReorderEffectCommand::undo(Engine& engine) {
     entt::entity node = chain->nodes[static_cast<std::size_t>(m_toIndex)];
     chain->nodes.erase(chain->nodes.begin() + m_toIndex);
     chain->nodes.insert(chain->nodes.begin() + m_fromIndex, node);
+    syncLinearOutput(*chain);
     return true;
 }
 
@@ -6925,6 +6905,7 @@ bool RemoveEffectCommand::execute(Engine& engine) {
                                      m_effectEntity)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     auto& registry = engine.getRegistry();
     if (!registry.valid(m_layerEntity) || !registry.valid(m_effectEntity)) {
@@ -6936,27 +6917,8 @@ bool RemoveEffectCommand::execute(Engine& engine) {
     // Capture state for undo.
     auto it = std::find(chain->nodes.begin(), chain->nodes.end(), m_effectEntity);
     if (it == chain->nodes.end()) return false;
-    m_savedPositionInChain = static_cast<std::size_t>(it - chain->nodes.begin());
-
-    if (auto* fx = registry.try_get<Effect>(m_effectEntity)) {
-        m_savedKindId  = fx->kindId;
-        m_savedEnabled = fx->enabled;
-        m_savedGraphX  = fx->graphX;
-        m_savedGraphY  = fx->graphY;
-    }
-    if (auto* params = registry.try_get<EffectParameters>(m_effectEntity)) {
-        m_savedParams = params->values;
-    }
-    if (const auto* anim = registry.try_get<EffectAnimatedParameters>(m_effectEntity)) {
-        m_savedTracks.clear();
-        m_savedTrackEnabled.clear();
-        for (const auto& t : anim->tracks) {
-            m_savedTracks.emplace_back(t.paramKeyHash, t.keyframes);
-            m_savedTrackEnabled.push_back(t.enabled);
-        }
-    }
-    m_savedConnections = chain->connections;
-    m_savedOutputNode  = chain->outputNode;
+    m_chainBefore = *chain;
+    m_node = captureEffectNode(registry, m_effectEntity);
 
     // Heal the explicit graph: bridge the removed node's first-input
     // producer through to every consumer of its output, then drop all
@@ -7005,60 +6967,17 @@ bool RemoveEffectCommand::execute(Engine& engine) {
                                                      : chain->nodes.back();
         }
     }
-    registry.destroy(m_effectEntity);
-    if (chain->nodes.empty()) {
-        registry.remove<EffectChain>(m_layerEntity);
-    }
-    m_savedExecuted = true;
+    syncLinearOutput(*chain);
+    if (chain->nodes.empty()) registry.remove<EffectChain>(m_layerEntity);
+    parkEntity(registry, m_effectEntity);
     return true;
 }
 
 bool RemoveEffectCommand::undo(Engine& engine) {
-    if (!m_savedExecuted) return false;
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_layerEntity)) return false;
-
-    // Re-create the effect entity. EnTT may not give us the same numeric ID
-    // as before — that's fine for undo since the chain refers to the new
-    // entity. JSON-recorded references to the old ID would dangle though.
-    entt::entity fxEnt = registry.create();
-    auto& fx = registry.emplace<Effect>(fxEnt);
-    fx.kindId     = m_savedKindId;
-    fx.enabled    = m_savedEnabled;
-    fx.graphX     = m_savedGraphX;
-    fx.graphY     = m_savedGraphY;
-    fx.ownerLayer = m_layerEntity;
-    auto& params = registry.emplace<EffectParameters>(fxEnt);
-    params.values = m_savedParams;
-    auto& anim = registry.emplace<EffectAnimatedParameters>(fxEnt);
-    for (std::size_t i = 0; i < m_savedTracks.size(); ++i) {
-        EffectAnimatedParameters::NamedTrack nt;
-        nt.paramKeyHash = m_savedTracks[i].first;
-        nt.keyframes    = m_savedTracks[i].second;
-        nt.enabled      = (i < m_savedTrackEnabled.size()) ? m_savedTrackEnabled[i] : true;
-        anim.tracks.push_back(std::move(nt));
-    }
-
-    auto& chain = registry.get_or_emplace<EffectChain>(m_layerEntity);
-    const std::size_t insertAt = std::min(m_savedPositionInChain, chain.nodes.size());
-    chain.nodes.insert(chain.nodes.begin() + insertAt, fxEnt);
-
-    // Restore the pre-removal topology with the destroyed entity's ID
-    // remapped to the recreated one — without this the restored links
-    // reference a dead entity and silently drop on the next bake/save.
-    chain.connections = m_savedConnections;
-    for (auto& c : chain.connections) {
-        if (c.srcNode == m_effectEntity) c.srcNode = fxEnt;
-        if (c.dstNode == m_effectEntity) c.dstNode = fxEnt;
-    }
-    chain.outputNode = (m_savedOutputNode == m_effectEntity)
-        ? fxEnt
-        : m_savedOutputNode;
-    if (chain.outputNode == entt::null && !chain.nodes.empty()) {
-        chain.outputNode = chain.nodes.back();
-    }
-    // Keep the resurrected ID for a possible redo cycle.
-    m_effectEntity = fxEnt;
+    if (!m_chainBefore || !isLayer(registry, m_layerEntity)) return false;
+    if (!restoreEffectNode(registry, m_node, m_layerEntity)) return false;
+    setChain(registry, m_layerEntity, m_chainBefore);
     return true;
 }
 
@@ -7120,6 +7039,7 @@ bool ConnectEffectCommand::execute(Engine& engine) {
             std::cerr << "[ConnectEffect] node index out of range" << std::endl;
             return false;
         }
+        m_addrTrack.reset();  // from here on, by entity
     }
     if (m_srcNode == m_dstNode && m_srcNode != entt::null) {
         std::cerr << "[ConnectEffect] refusing self-edge" << std::endl;
@@ -7135,6 +7055,7 @@ bool ConnectEffectCommand::execute(Engine& engine) {
     // First-ever graph edit: materialize the implicit linear stack so the
     // user edits the topology they were already seeing.
     if (chain->connections.empty()) {
+        syncLinearOutput(*chain);  // the output those links describe
         chain->connections = effects::materializeLinearTopology(*chain);
     }
 
@@ -7214,7 +7135,10 @@ bool DisconnectEffectCommand::execute(Engine& engine) {
     if (!registry.valid(m_layerEntity)) return false;
     auto* chain = registry.try_get<EffectChain>(m_layerEntity);
     if (!chain || chain->connections.empty()) return false;
-    if (m_addrTrack && !chainNodeAt(*chain, m_addrDst, m_dstNode)) return false;
+    if (m_addrTrack) {
+        if (!chainNodeAt(*chain, m_addrDst, m_dstNode)) return false;
+        m_addrTrack.reset();  // from here on, by entity
+    }
 
     if (!m_hasSnapshot) {
         m_prevConnections = chain->connections;
@@ -7241,6 +7165,7 @@ bool DisconnectEffectCommand::execute(Engine& engine) {
     if (m_dstNode == entt::null) {
         chain->outputNode = entt::null;
     }
+    syncLinearOutput(*chain);  // the last link gone means a linear stack again
     return true;
 }
 
@@ -7301,6 +7226,7 @@ bool SetEffectGraphTopologyCommand::execute(Engine& engine) {
             m_connections.push_back({src, dst, ic.srcSocket, ic.dstSocket});
         }
         if (!chainNodeAt(*chain, m_addrOutput, m_outputNode)) return false;
+        m_addrTrack.reset();  // from here on, by entity
     }
 
     if (!m_hasSnapshot) {
@@ -7313,6 +7239,7 @@ bool SetEffectGraphTopologyCommand::execute(Engine& engine) {
     chain->outputNode  = (m_outputNode == entt::null && !chain->nodes.empty())
         ? chain->nodes.back()
         : m_outputNode;
+    syncLinearOutput(*chain);
     return true;
 }
 
@@ -7425,9 +7352,10 @@ bool SetEffectEnabledCommand::execute(Engine& engine) {
         if (!resolveEffectScriptAddr(engine, *m_scriptAddr, true, layer, m_effectEntity)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_effectEntity)) return false;
+    if (!registry.valid(m_effectEntity) || !registry.all_of<Effect>(m_effectEntity)) return false;
     auto* fx = registry.try_get<Effect>(m_effectEntity);
     if (!fx) return false;
     if (!m_previousEnabled.has_value()) m_previousEnabled = fx->enabled;
@@ -7535,6 +7463,7 @@ bool SetEffectFloatParamCommand::execute(Engine& engine) {
         if (!resolveEffectScriptAddr(engine, *m_scriptAddr, true, layer, m_effectEntity)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     std::optional<ParamValue> prev;
     if (m_previousValue.has_value()) prev = ParamValue::makeFloat(*m_previousValue);
@@ -7584,6 +7513,7 @@ bool SetEffectParamCommand::execute(Engine& engine) {
         if (!resolveEffectScriptAddr(engine, *m_scriptAddr, true, layer, m_effectEntity)) {
             return false;
         }
+        m_scriptAddr.reset();  // from here on, by entity
     }
     return setEffectParamImpl(engine, m_effectEntity, m_paramName, m_value,
                               m_previousValue);
@@ -7686,26 +7616,8 @@ CommandPtr AssertEffectKeyframeCountCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 namespace {
-
-entt::entity resolveClipForClipboard(Engine& engine, const std::optional<uint32_t>& entityId) {
-    if (entityId.has_value()) {
-        auto e = static_cast<entt::entity>(*entityId);
-        return engine.getRegistry().valid(e) ? e : entt::null;
-    }
-    if (auto* timeline = engine.getTimeline()) {
-        return timeline->getSelectedClip();
-    }
-    return entt::null;
-}
-
-}  // namespace
-
-namespace {
-// Build a clipboard group from a set of source entities. Snapshots each
-// copyable entity, skips un-copyable kinds (OA / Signal) with a log, and sets
-// relativeStartOffset on every entry relative to the group's minimum start so
-// paste preserves the relative layout. Returns an empty vector if nothing was
-// copyable.
+// Snapshot a set of layers as one clipboard group. relativeStartOffset is
+// measured from the earliest, so a paste keeps the layout.
 std::vector<ClipClipboardSnapshot>
 buildClipboardGroup(Engine& engine, const std::vector<entt::entity>& sources) {
     std::vector<ClipClipboardSnapshot> group;
@@ -7714,18 +7626,15 @@ buildClipboardGroup(Engine& engine, const std::vector<entt::entity>& sources) {
 
     FrameNumber minStart = std::numeric_limits<FrameNumber>::max();
     for (entt::entity e : sources) {
-        auto snap = engine.snapshotClipForClipboard(e);
-        if (!snap.valid) {
-            std::cerr << "[CopyClip] Skipping entity=" << static_cast<uint32_t>(e)
-                      << " - not copyable (Signal / not on a track)" << std::endl;
-            continue;
-        }
-        minStart = std::min(minStart, snap.base.startFrame);
-        group.push_back(std::move(snap));
+        ClipClipboardSnapshot entry;
+        entry.layer = timeline->captureLayer(e);
+        if (!entry.layer.valid()) continue;
+        entry.sourceTrackIndex = timeline->clipIndices(e).first;
+        minStart = std::min(minStart, entry.layer.startFrame());
+        group.push_back(std::move(entry));
     }
-    if (group.empty()) return group;
-    for (auto& snap : group) {
-        snap.relativeStartOffset = snap.base.startFrame - minStart;
+    for (auto& entry : group) {
+        entry.relativeStartOffset = entry.layer.startFrame() - minStart;
     }
     return group;
 }
@@ -7741,7 +7650,7 @@ bool CopyClipCommand::execute(Engine& engine) {
     if (!m_entityId.has_value() && timeline->getSelectedClips().size() > 1) {
         sources = timeline->getSelectedClips();
     } else {
-        entt::entity target = resolveClipForClipboard(engine, m_entityId);
+        entt::entity target = targetOrSelection(engine, m_entityId);
         if (target == entt::null) {
             std::cerr << "[CopyClip] No clip to copy" << std::endl;
             return false;
@@ -7774,18 +7683,18 @@ CommandPtr CopyClipCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool CutClipCommand::execute(Engine& engine) {
-    entt::entity target = resolveClipForClipboard(engine, m_entityId);
+    entt::entity target = targetOrSelection(engine, m_entityId);
     if (target == entt::null) {
         std::cerr << "[CutClip] No clip to cut" << std::endl;
         return false;
     }
-    auto snap = engine.snapshotClipForClipboard(target);
-    if (!snap.valid) {
-        std::cerr << "[CutClip] Failed to snapshot clip entity="
-                  << static_cast<uint32_t>(target) << std::endl;
+    auto group = buildClipboardGroup(engine, {target});
+    if (group.empty()) {
+        std::cerr << "[CutClip] entity=" << static_cast<uint32_t>(target)
+                  << " is not on a track" << std::endl;
         return false;
     }
-    engine.setClipClipboard(std::move(snap));
+    engine.setClipClipboard(std::move(group));
 
     // Enqueue an undoable DeleteClipCommand so the Cut composes cleanly
     // with Ctrl+Z. The clipboard write itself is OOB for undo.
@@ -7860,39 +7769,34 @@ bool PasteClipCommand::execute(Engine& engine) {
     // offsets (preserves a multi-track group's vertical spread on paste).
     const int refSourceTrack = group.front().sourceTrackIndex;
 
-    m_createdEntities.clear();
-    entt::entity lastCreated = entt::null;
+    m_created.clear();
     for (const auto& snap : group) {
         const FrameNumber dstFrame = anchorFrame + snap.relativeStartOffset;
         int dstTrack = baseTrackIdx;
         if (refSourceTrack >= 0 && snap.sourceTrackIndex >= 0) {
             dstTrack = baseTrackIdx + (snap.sourceTrackIndex - refSourceTrack);
         }
-        // Clamp to the track range so an out-of-range offset doesn't drop the
-        // entry (materialize also clamps, but clamp here for the log clarity).
-        if (dstTrack < 0) dstTrack = 0;
-        if (dstTrack >= trackCount) dstTrack = trackCount - 1;
+        // An out-of-range offset must not drop the entry.
+        dstTrack = std::max(0, std::min(dstTrack, trackCount - 1));
 
-        entt::entity created = engine.materializeClipFromSnapshot(snap, dstFrame, dstTrack);
+        const entt::entity created =
+            timeline->cloneLayer(snap.layer, trackAt(engine, dstTrack), dstFrame);
         if (created == entt::null) {
-            std::cerr << "[PasteClip] Skipped one entry (materialize failed) at frame="
+            std::cerr << "[PasteClip] Skipped one entry at frame="
                       << dstFrame << " track=" << dstTrack << std::endl;
             continue;
         }
-        m_createdEntities.push_back(created);
-        lastCreated = created;
+        m_created.push_back(created);
     }
 
-    if (m_createdEntities.empty()) {
+    if (m_created.empty()) {
         std::cerr << "[PasteClip] Nothing pasted (all entries failed)" << std::endl;
         return false;
     }
 
     // Select the whole pasted group; primary = last created.
-    timeline->setSelection(m_createdEntities);
-    (void)lastCreated;
-    m_executed = true;
-    std::cout << "[PasteClip] pasted " << m_createdEntities.size()
+    timeline->setSelection(m_created);
+    std::cout << "[PasteClip] pasted " << m_created.size()
               << " clip(s) at anchor frame=" << anchorFrame << std::endl;
     return true;
 }
@@ -7914,19 +7818,16 @@ CommandPtr PasteClipCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool PasteClipCommand::undo(Engine& engine) {
-    if (!m_executed || m_createdEntities.empty()) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    // Remove every pasted entity as one step.
-    for (entt::entity e : m_createdEntities) {
-        if (engine.getRegistry().valid(e)) {
-            timeline->deleteClip(e);
-        }
-    }
+    m_removed = removeLayers(*timeline, m_created);
     timeline->setSelectedClip(entt::null);
-    m_executed = false;
-    m_createdEntities.clear();
-    return true;
+    return !m_removed.empty();
+}
+
+bool PasteClipCommand::redo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    return timeline && restoreLayers(*timeline, m_removed);
 }
 
 // ============================================================================
@@ -7936,18 +7837,10 @@ bool PasteClipCommand::undo(Engine& engine) {
 bool SetClipMediaCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) {
-        std::cerr << "[SetClipMedia] Track index out of range: " << m_trackIndex << std::endl;
-        return false;
-    }
     auto& reg = engine.getRegistry();
-    auto* track = reg.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) {
-        std::cerr << "[SetClipMedia] Clip index out of range: " << m_clipIndex << std::endl;
-        return false;
-    }
-    entt::entity clipEnt = track->layers[m_clipIndex];
+    const entt::entity clipEnt =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipMedia");
+    if (clipEnt == entt::null) return false;
     auto* clip = reg.try_get<Clip>(clipEnt);
     if (!clip) {
         std::cerr << "[SetClipMedia] Entity has no Clip component" << std::endl;
@@ -8055,12 +7948,10 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     if (!m_captured) return false;
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const auto& tracks = timeline->getTracks();
-    if (m_trackIndex < 0 || m_trackIndex >= static_cast<int>(tracks.size())) return false;
     auto& reg = engine.getRegistry();
-    auto* track = reg.try_get<TimelineTrack>(tracks[m_trackIndex]);
-    if (!track || m_clipIndex < 0 || m_clipIndex >= static_cast<int>(track->layers.size())) return false;
-    entt::entity clipEnt = track->layers[m_clipIndex];
+    const entt::entity clipEnt =
+        pinLayer(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipMedia");
+    if (clipEnt == entt::null) return false;
     auto* clip = reg.try_get<Clip>(clipEnt);
     if (!clip) return false;
 
@@ -8336,6 +8227,7 @@ bool SetSolidColorCommand::execute(Engine& engine) {
                       << " clip=" << m_addrClip << std::endl;
             return false;
         }
+        m_addrTrack.reset();  // from here on, by entity
     }
     auto* s = engine.getRegistry().try_get<SolidLayerState>(m_layerEntity);
     if (!s) return false;
@@ -8702,6 +8594,44 @@ bool UndoCommand::execute(Engine& engine) {
 
 CommandPtr UndoCommand::fromJson(const nlohmann::json& /*j*/) {
     return std::make_unique<UndoCommand>();
+}
+
+bool AssertLayerPlacementCommand::execute(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline) return false;
+    const auto p = timeline->placementOf(layerAt(engine, m_trackIndex, m_layerIndex));
+    const bool ok = p && p->startFrame == m_startFrame && p->duration == m_duration;
+    (ok ? std::cout : std::cerr)
+        << "[AssertLayerPlacement] " << (ok ? "OK" : "FAIL") << ": track " << m_trackIndex
+        << " layer " << m_layerIndex << " expected " << m_startFrame << "+" << m_duration
+        << ", got " << (p ? std::to_string(p->startFrame) + "+" + std::to_string(p->duration)
+                          : std::string("no layer")) << std::endl;
+    return ok;
+}
+
+nlohmann::json AssertLayerPlacementCommand::toJson() const {
+    return {{"type", "AssertLayerPlacement"}, {"trackIndex", m_trackIndex},
+            {"layerIndex", m_layerIndex}, {"startFrame", m_startFrame},
+            {"duration", m_duration}};
+}
+
+CommandPtr AssertLayerPlacementCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<AssertLayerPlacementCommand>(
+        j.value("trackIndex", 0), j.value("layerIndex", 0),
+        j.value("startFrame", FrameNumber{0}), j.value("duration", FrameNumber{0}));
+}
+
+bool RedoCommand::execute(Engine& engine) {
+    auto* dispatcher = engine.getCommandDispatcher();
+    if (!dispatcher || !dispatcher->redo(engine)) {
+        std::cerr << "[Redo] FAIL: nothing to redo, or redo() returned false" << std::endl;
+        return false;
+    }
+    return true;
+}
+
+CommandPtr RedoCommand::fromJson(const nlohmann::json& /*j*/) {
+    return std::make_unique<RedoCommand>();
 }
 
 // ============================================================================

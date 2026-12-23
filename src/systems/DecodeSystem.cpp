@@ -746,6 +746,12 @@ bool DecodeSystem::isClipReadyAt(entt::entity clipEntity, FrameNumber mediaFrame
 }
 
 void DecodeSystem::createWorker(entt::entity entity, entt::registry& registry, FrameNumber initialFrame) {
+    // Undoing a delete brings the clip back on the same entity (ADR-0030). Its
+    // old worker must not evict the cache this one is about to fill.
+    for (auto& r : m_retiredWorkers) {
+        if (r.entity == entity) r.evictOnReap = false;
+    }
+
     auto totalStart = std::chrono::high_resolution_clock::now();
 
     auto* clip = registry.try_get<Clip>(entity);
@@ -862,7 +868,8 @@ void DecodeSystem::reapRetiredWorkers() {
             // time. Safe to fire after the entity is destroyed — FrameCache
             // keys by the full entt::entity handle (index + version), so a
             // recycled clip can't be evicted by a stale handle (see
-            // FrameCache::Key). Distance-retires (evictOnReap=false) keep
+            // FrameCache::Key), and createWorker clears the flag when an undo
+            // brings the same clip back. Distance-retires (evictOnReap=false) keep
             // their frames: the clip is alive, re-entry rides the seek
             // fast-path, and a re-warmed clip's NEW worker may already be
             // refilling the cache this reap must not clobber.
@@ -882,6 +889,13 @@ void DecodeSystem::destroyClipWorker(entt::entity entity) {
     // swap (SetClipMediaCommand) would serve stale frames from the old
     // source after the worker is torn down. Mirrors the per-tick
     // destroy path's eviction order in update().
+    // A worker retired by a delete that was then undone may still be landing
+    // frames of the old source; wait for it before evicting.
+    std::erase_if(m_retiredWorkers, [entity](RetiredWorker& r) {
+        if (r.entity != entity) return false;
+        if (r.worker && r.worker->thread.joinable()) r.worker->thread.join();
+        return true;
+    });
     if (m_frameCache) {
         m_frameCache->evictClip(entity);
     }

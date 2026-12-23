@@ -1,0 +1,57 @@
+{
+    "version": 1,
+    "description": "Undo and redo act on the layer that was edited, wherever it sits by then (#122). Creating a layer isn't undoable, so it shifts the indices under a pending undo. Also covers track add/delete and MoveLayers (what a drag or trim emits) as undo steps, and split.",
+    "commands": [
+        {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 0, "duration": 100},
+        {"type": "CreateSolidLayer", "trackIndex": 1, "startFrame": 200, "duration": 100},
+
+        {"type": "SetLayerDuration", "trackIndex": 1, "layerIndex": 0, "duration": 50},
+        {"type": "CreateSolidLayer", "trackIndex": 1, "startFrame": 0, "duration": 80},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 1, "startFrame": 200, "duration": 50},
+        {"type": "Undo"},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 0, "startFrame": 0, "duration": 80},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 1, "startFrame": 200, "duration": 100},
+        {"type": "Redo"},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 0, "startFrame": 0, "duration": 80},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 1, "startFrame": 200, "duration": 50},
+
+        {"type": "AddTrack", "index": 0},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 0},
+        {"type": "AssertTrackLayerCount", "trackIndex": 2, "count": 2},
+        {"type": "Undo"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 2},
+        {"type": "Undo"},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 1, "startFrame": 200, "duration": 100},
+        {"type": "Redo"},
+        {"type": "Redo"},
+        {"type": "AssertLayerPlacement", "trackIndex": 2, "layerIndex": 1, "startFrame": 200, "duration": 50},
+
+        {"type": "DeleteTrack", "trackIndex": 2},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 1},
+        {"type": "Undo"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 2, "count": 2},
+
+        {"type": "MoveLayers", "layers": [
+            {"trackIndex": 2, "layerIndex": 0, "startFrame": 300, "duration": 10},
+            {"trackIndex": 1, "layerIndex": 0, "toTrackIndex": 0}]},
+        {"type": "AssertLayerPlacement", "trackIndex": 2, "layerIndex": 1, "startFrame": 300, "duration": 10},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 1},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 0},
+        {"type": "Undo"},
+        {"type": "AssertLayerPlacement", "trackIndex": 2, "layerIndex": 0, "startFrame": 0, "duration": 80},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 0, "startFrame": 0, "duration": 100},
+
+        {"type": "SelectClip", "trackIndex": 1, "clipIndex": 0},
+        {"type": "Seek", "time": 1000000},
+        {"type": "WaitFrames", "count": 3},
+        {"type": "SplitClip"},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 0, "startFrame": 0, "duration": 30},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 1, "startFrame": 30, "duration": 70},
+        {"type": "Undo"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 1},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 0, "startFrame": 0, "duration": 100},
+        {"type": "Redo"},
+        {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 1, "startFrame": 30, "duration": 70},
+        {"type": "Exit"}
+    ]
+}

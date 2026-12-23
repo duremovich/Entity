@@ -14,6 +14,8 @@ add_executable(EntityMediaTests
     unit/TrackInsertTests.cpp
     unit/DeleteClipUndoTests.cpp
     unit/DeleteClipsCommandTests.cpp
+    unit/LayerSnapshotTests.cpp
+    unit/LayerEditUndoTests.cpp
     unit/ObjectAnimationLayerTests.cpp
     unit/CueTagTests.cpp
     unit/SectionBreakTests.cpp
@@ -178,6 +180,10 @@ entity_add_integration_test(blend              blend.json)
 entity_add_integration_test(blend_difference   blend_difference.json)
 # Effect render golden — first GPU coverage of PASS 1.5 (blur on a still).
 entity_add_integration_test(effect_blur        effect_blur.json)
+# Undo, split, duplicate and delete on the timeline (#122, #123).
+entity_add_integration_test(undo_layer_identity undo_layer_identity.json)
+entity_add_integration_test(undo_clip_render    undo_clip_render.json)
+entity_add_integration_test(undo_managed_media  undo_managed_media.json)
 # Solid layer golden — PASS 1 Kind::Solid fill through the PASS 2 blit.
 entity_add_integration_test(solid_layer_create solid_layer_create.json)
 # Alpha / layer order / effect input decoding. Several captures share one golden
@@ -440,6 +446,7 @@ if(ENTITY_ENABLE_UI_TESTS)
     # #109 acceptance: a UI click's enqueued command must be observable by
     # the next script command (runtime/script queue split).
     entity_add_integration_test(ui_stopwatch_clear ui_stopwatch_clear.json)
+    entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
 endif()
 
 # #90 — cross-tick stale-cached-snapshot guard. A show tick built from a

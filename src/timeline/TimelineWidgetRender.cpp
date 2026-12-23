@@ -2235,19 +2235,7 @@ float TimelineWidget::renderClipPropertyPanel(entt::entity clipEntity, float row
                         {
                             for (auto& nt : eap->tracks) {
                                 if (nt.paramKeyHash == row.paramHash) {
-                                    bool found = false;
-                                    for (auto& kf : nt.keyframes) {
-                                        if (kf.frame == localFrame) {
-                                            kf.value = writtenVal; found = true; break;
-                                        }
-                                    }
-                                    if (!found) {
-                                        Keyframe kf;
-                                        kf.frame = localFrame;
-                                        kf.value = writtenVal;
-                                        kf.interpolation = InterpolationType::Linear;
-                                        nt.keyframes.push_back(kf);
-                                    }
+                                    nt.addKeyframe(localFrame, writtenVal);
                                     break;
                                 }
                             }
@@ -2424,22 +2412,23 @@ float TimelineWidget::renderClipPropertyPanel(entt::entity clipEntity, float row
                     if (prevFrame >= 0) m_timeline->seekToFrame(prevFrame + layerStart);
                 }
 
-                // Diamond click (add/remove keyframe). Transform path
-                // uses direct AnimatedProperties writes (matches the
-                // existing un-commanded UI shape). EffectParam path
-                // dispatches the new undoable commands.
+                // Diamond click (add/remove keyframe).
                 if (mp.x >= diamondX - diamondSize - 4 && mp.x <= diamondX + diamondSize + 4 &&
                     mp.y >= centerY - diamondSize - 4 && mp.y <= centerY + diamondSize + 4)
                 {
                     if (row.source == TimelinePropertyDef::Source::Transform) {
-                        if (atKeyframe && animProps) {
-                            if (auto* mt = animProps->getTrack(row.prop)) {
-                                mt->removeKeyframe(localFrame);
+                        const auto idx = renderFindClipIndices(m_timeline, clipEntity);
+                        if (m_commandDispatcher && idx && localFrame >= 0) {
+                            if (atKeyframe) {
+                                m_commandDispatcher->enqueue(
+                                    std::make_unique<RemoveKeyframeCommand>(
+                                        idx->first, idx->second, row.prop, localFrame));
+                            } else {
+                                m_commandDispatcher->enqueue(
+                                    std::make_unique<UpsertKeyframeCommand>(
+                                        idx->first, idx->second, row.prop,
+                                        localFrame, currentValue));
                             }
-                        } else {
-                            auto& props = registry.get_or_emplace<AnimatedProperties>(clipEntity);
-                            props.addKeyframe(row.prop, localFrame, currentValue,
-                                              InterpolationType::Linear);
                         }
                     } else { // EffectParam
                         if (m_commandDispatcher && localFrame >= 0 &&

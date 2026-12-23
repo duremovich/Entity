@@ -25,7 +25,9 @@ struct TimelineTrack {
 
     // Sort layers by start frame. All entities carry Layer post-3.2.
     void sortLayers(entt::registry& registry) {
-        std::sort(layers.begin(), layers.end(), [&registry](entt::entity a, entt::entity b) {
+        // Stable: layers on the same start frame keep their order, which is
+        // what index-addressed commands rely on.
+        std::stable_sort(layers.begin(), layers.end(), [&registry](entt::entity a, entt::entity b) {
             const auto* layA = registry.try_get<Layer>(a);
             const auto* layB = registry.try_get<Layer>(b);
             if (!layA || !layB) return false;  // degenerate: preserve order

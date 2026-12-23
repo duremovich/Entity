@@ -52,6 +52,14 @@ public:
     void enqueue(CommandPtr command);
 
     /**
+     * While blocked, enqueue() ignores transport commands (with a log line).
+     * Held during a project load or close: a GO pressed then was meant for the
+     * show that is going away, and must not fire on the next one. Commands
+     * queued before the block still run. Nests; thread-safe.
+     */
+    void blockTransport(bool block);
+
+    /**
      * Enqueue a command by type name and JSON parameters.
      * @param typeName Command type (e.g., "ImportVideo")
      * @param params JSON object with command parameters
@@ -268,6 +276,7 @@ private:
     std::deque<CommandPtr> m_commandQueue;
     std::deque<CommandPtr> m_scriptQueue;
     mutable std::mutex m_queueMutex;
+    int m_transportBlocks{0};  // under m_queueMutex; see blockTransport()
 
     std::unordered_map<std::string, CommandFactory> m_factories;
 

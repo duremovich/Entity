@@ -162,6 +162,42 @@ void UiTestHarness::runSession(void* testContext) {
         case UiAction::Kind::FocusWindow:
             ctx->WindowFocus(action.ref.c_str());
             break;
+        case UiAction::Kind::Drag: {
+            // For custom-drawn areas (the timeline lanes) that have no items.
+            const ImGuiTestItemInfo* info =
+                ctx->WindowInfo(action.ref.c_str(), ImGuiTestOpFlags_NoError);
+            ImGuiWindow* window = info ? info->Window : nullptr;
+            if (!window) {
+                ok = false;
+                err = "window not found: " + action.ref;
+                break;
+            }
+            const ImVec2 from(window->Pos.x + action.from[0], window->Pos.y + action.from[1]);
+            const ImVec2 to(window->Pos.x + action.to[0], window->Pos.y + action.to[1]);
+            ctx->WindowFocus(window->RootWindow->ID);
+            ctx->MouseMoveToPos(from);
+            ctx->Yield();
+            if (const ImGuiWindow* hovered = ctx->UiContext->HoveredWindow; hovered != window) {
+                ok = false;
+                err = "UiDrag start in " + action.ref + " is covered by " +
+                      (hovered ? hovered->Name : "nothing");
+                break;
+            }
+            ctx->MouseDown(0);
+            ctx->Yield(2);
+            if (from.x != to.x || from.y != to.y) {
+                // In steps: the drag threshold has to be seen being crossed.
+                for (int i = 1; i <= 4; ++i) {
+                    const float t = static_cast<float>(i) / 4.0f;
+                    ctx->MouseMoveToPos(ImVec2(from.x + (to.x - from.x) * t,
+                                               from.y + (to.y - from.y) * t));
+                    ctx->Yield();
+                }
+            }
+            ctx->MouseUp(0);
+            ctx->Yield(2);
+            break;
+        }
         case UiAction::Kind::AssertItemExists: {
             ImGuiTestItemInfo* info =
                 ctx->ItemInfo(action.ref.c_str(), ImGuiTestOpFlags_NoError);

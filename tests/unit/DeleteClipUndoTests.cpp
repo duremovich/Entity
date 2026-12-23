@@ -16,7 +16,7 @@ namespace {
 // Standalone Timeline + registry, no Engine. Exercises the snapshot/restore
 // helpers DeleteClipCommand wraps. The clip-created callback that the
 // command relies on for decoder + GPU resource setup is intentionally NOT
-// invoked here -- restoreDeletedClip fires it but a unit test under bare
+// invoked here -- restoreLayer fires it but a unit test under bare
 // Timeline can't validate that side. The user-visible "did the clip come
 // back with the same component values" check belongs at this level.
 class DeleteClipUndoTest : public ::testing::Test {
@@ -82,59 +82,16 @@ protected:
 
 }  // namespace
 
-TEST_F(DeleteClipUndoTest, SnapshotCapturesAllRelevantState) {
-    auto clipEnt = buildClip(60, 120);
-
-    auto snap = timeline->snapshotClipForDelete(clipEnt);
-
-    ASSERT_TRUE(snap.valid());
-    EXPECT_EQ(static_cast<uint32_t>(snap.trackEntity), static_cast<uint32_t>(track));
-    EXPECT_EQ(snap.filepath, "C:/fake/clip.mov");
-    EXPECT_EQ(snap.mediaType, MediaType::VideoProRes4444);
-    EXPECT_EQ(snap.startFrame, 60);
-    EXPECT_EQ(snap.duration, 120);
-    EXPECT_EQ(snap.mediaStartFrame, 5);
-    EXPECT_EQ(snap.mediaOutFrame, 95);
-    EXPECT_EQ(snap.totalMediaFrames, 100);
-    EXPECT_DOUBLE_EQ(snap.framerate, 24.0);
-    EXPECT_EQ(snap.playbackMode, PlaybackMode::Loop);
-    EXPECT_EQ(snap.sectionBehavior, SectionBehavior::Locked);
-    EXPECT_EQ(snap.width, 1920u);
-    EXPECT_EQ(snap.height, 1080u);
-    EXPECT_TRUE(snap.hasAlpha);
-    EXPECT_TRUE(snap.frameBlending);
-
-    EXPECT_TRUE(snap.hadTransform);
-    EXPECT_FLOAT_EQ(snap.transform.position.x, 1.5f);
-    EXPECT_FLOAT_EQ(snap.transform.rotation.y, 20.0f);
-    EXPECT_FLOAT_EQ(snap.transform.scale.z, 1.0f);
-
-    EXPECT_TRUE(snap.hadMediaLayer);
-    EXPECT_EQ(snap.mediaLayer.zOrder, 7u);
-    EXPECT_FLOAT_EQ(snap.mediaLayer.opacity, 0.42f);
-    EXPECT_EQ(snap.mediaLayer.blendMode, BlendMode::Add);
-    EXPECT_FALSE(snap.mediaLayer.visible);
-
-    EXPECT_TRUE(snap.hadVideoTexture);
-    EXPECT_EQ(snap.videoTexWidth, 1920u);
-    EXPECT_EQ(snap.videoTexHeight, 1080u);
-
-    EXPECT_TRUE(snap.hadFrameBuffer);
-    EXPECT_TRUE(snap.hadAnimatedProperties);
-    ASSERT_EQ(snap.animatedProperties.tracks.size(), 1u);
-    EXPECT_EQ(snap.animatedProperties.tracks[0].keyframes.size(), 2u);
-}
-
 TEST_F(DeleteClipUndoTest, SnapshotInvalidForUnknownEntity) {
     entt::entity orphan = registry.create();
-    auto snap = timeline->snapshotClipForDelete(orphan);
+    auto snap = timeline->captureLayer(orphan);
     EXPECT_FALSE(snap.valid());
 }
 
 TEST_F(DeleteClipUndoTest, SnapshotInvalidForClipNotInAnyTrack) {
     entt::entity floating = registry.create();
     registry.emplace<Clip>(floating);
-    auto snap = timeline->snapshotClipForDelete(floating);
+    auto snap = timeline->captureLayer(floating);
     EXPECT_FALSE(snap.valid());
 }
 
@@ -142,18 +99,15 @@ TEST_F(DeleteClipUndoTest, RestoreRoundTripsAllComponentValues) {
     auto clipEnt = buildClip(60, 120);
     const auto originalEntityId = clipEnt;
 
-    auto snap = timeline->snapshotClipForDelete(clipEnt);
+    auto snap = timeline->captureLayer(clipEnt);
     ASSERT_TRUE(snap.valid());
 
-    timeline->deleteClip(clipEnt);
-    ASSERT_FALSE(registry.valid(clipEnt));
+    timeline->parkLayer(clipEnt);
+    ASSERT_FALSE(registry.all_of<Clip>(clipEnt));
     EXPECT_EQ(registry.get<TimelineTrack>(track).layers.size(), 0u);
 
-    entt::entity restored = timeline->restoreDeletedClip(snap);
-    ASSERT_TRUE(restored != entt::null);
-
-    // Fresh entity ID expected — we don't promise ID stability across delete.
-    EXPECT_NE(static_cast<uint32_t>(restored), static_cast<uint32_t>(originalEntityId));
+    ASSERT_TRUE(timeline->restoreLayer(snap));
+    const entt::entity restored = originalEntityId;  // same entity comes back
     ASSERT_TRUE(registry.valid(restored));
 
     const auto& trackComp = registry.get<TimelineTrack>(track);
@@ -188,9 +142,6 @@ TEST_F(DeleteClipUndoTest, RestoreRoundTripsAllComponentValues) {
     EXPECT_TRUE(registry.all_of<AnimatedProperties>(restored));
     ASSERT_EQ(registry.get<AnimatedProperties>(restored).tracks.size(), 1u);
     EXPECT_EQ(registry.get<AnimatedProperties>(restored).tracks[0].keyframes.size(), 2u);
-
-    EXPECT_EQ(static_cast<uint32_t>(timeline->getSelectedClip()),
-              static_cast<uint32_t>(restored));
 }
 
 TEST_F(DeleteClipUndoTest, RestoreInsertsInStartFrameOrder) {
@@ -200,12 +151,12 @@ TEST_F(DeleteClipUndoTest, RestoreInsertsInStartFrameOrder) {
     auto b = buildClip(150, 100);
     auto c = buildClip(300, 100);
 
-    auto snap = timeline->snapshotClipForDelete(b);
+    auto snap = timeline->captureLayer(b);
     ASSERT_TRUE(snap.valid());
-    timeline->deleteClip(b);
+    timeline->parkLayer(b);
 
-    auto restoredB = timeline->restoreDeletedClip(snap);
-    ASSERT_TRUE(restoredB != entt::null);
+    ASSERT_TRUE(timeline->restoreLayer(snap));
+    const auto restoredB = b;
 
     const auto& trackClips = registry.get<TimelineTrack>(track).layers;
     ASSERT_EQ(trackClips.size(), 3u);
@@ -216,22 +167,22 @@ TEST_F(DeleteClipUndoTest, RestoreInsertsInStartFrameOrder) {
 
 TEST_F(DeleteClipUndoTest, RestoreFailsGracefullyWhenTrackGone) {
     auto clipEnt = buildClip(0, 100);
-    auto snap = timeline->snapshotClipForDelete(clipEnt);
+    auto snap = timeline->captureLayer(clipEnt);
     ASSERT_TRUE(snap.valid());
-    timeline->deleteClip(clipEnt);
+    timeline->parkLayer(clipEnt);
 
     // Simulate the track itself being removed before the user hit undo --
     // restore should refuse rather than crash.
     registry.destroy(track);
 
-    EXPECT_TRUE(timeline->restoreDeletedClip(snap) == entt::null);
+    EXPECT_FALSE(timeline->restoreLayer(snap));
 }
 
 TEST_F(DeleteClipUndoTest, RestoreFiresClipCreatedCallback) {
     auto clipEnt = buildClip(0, 100);
-    auto snap = timeline->snapshotClipForDelete(clipEnt);
+    auto snap = timeline->captureLayer(clipEnt);
     ASSERT_TRUE(snap.valid());
-    timeline->deleteClip(clipEnt);
+    timeline->parkLayer(clipEnt);
 
     int callbackCount = 0;
     entt::entity callbackEntity = entt::null;
@@ -243,8 +194,8 @@ TEST_F(DeleteClipUndoTest, RestoreFiresClipCreatedCallback) {
             callbackPath   = p;
         });
 
-    auto restored = timeline->restoreDeletedClip(snap);
-    ASSERT_TRUE(restored != entt::null);
+    ASSERT_TRUE(timeline->restoreLayer(snap));
+    const auto restored = clipEnt;
     EXPECT_EQ(callbackCount, 1);
     EXPECT_EQ(static_cast<uint32_t>(callbackEntity), static_cast<uint32_t>(restored));
     EXPECT_EQ(callbackPath, "C:/fake/clip.mov");

@@ -613,6 +613,17 @@ std::uint32_t CompositorSystem::ensureGenerativeRenderTarget(
         return slot;
     }
 
+    const auto sendAck = [&](std::uint32_t slot) {
+        if (!m_transport) return;
+        bus::GenerativeLayerRenderTargetAllocated reply{};
+        reply.entity = gl.entity;
+        reply.slot   = slot;
+        reply.width  = width;
+        reply.height = height;
+        m_transport->send(bus::Direction::R2D,
+                          bus::serialize(bus::Message{reply}));
+    };
+
     // 2. Pending allocation — reuse cached slot to avoid double-allocating.
     //    Unconditional call for the same #75 reasons as path 1.
     if (auto it = m_pendingGenerativeAllocations.find(entity);
@@ -623,6 +634,9 @@ std::uint32_t CompositorSystem::ensureGenerativeRenderTarget(
             cached.width  = width;
             cached.height = height;
         }
+        // The editor drops the ack if the layer was removed at that moment, and
+        // an undo can bring it back before we notice. Repeat it now and then.
+        if (++cached.unacknowledgedTicks % 30 == 0) sendAck(cached.slot);
         return cached.slot;
     }
 
@@ -639,16 +653,7 @@ std::uint32_t CompositorSystem::ensureGenerativeRenderTarget(
               << " (" << width << "x" << height << ")" << std::endl;
 
     m_pendingGenerativeAllocations[entity] = { slot, width, height };
-
-    if (m_transport) {
-        bus::GenerativeLayerRenderTargetAllocated reply{};
-        reply.entity = gl.entity;
-        reply.slot   = slot;
-        reply.width  = width;
-        reply.height = height;
-        m_transport->send(bus::Direction::R2D,
-                          bus::serialize(bus::Message{reply}));
-    }
+    sendAck(slot);
 
     return slot;
 }

@@ -17,8 +17,8 @@ using namespace entity;
 // existing command-test convention (RenameTrackCommandTests, DeleteClipUndoTests):
 //   - JSON shape is tested on the command directly.
 //   - The execute/undo SEQUENCE is exercised against a bare Timeline using the
-//     exact helpers the command calls (snapshotClipForDelete -> deleteClip;
-//     restoreDeletedClip), which is where all the group-delete behavior lives.
+//     exact helpers the command calls (captureLayer -> parkLayer; restoreLayer
+//     in reverse), which is where all the group-delete behavior lives.
 namespace {
 
 class DeleteClipsTest : public ::testing::Test {
@@ -60,21 +60,19 @@ protected:
         return e;
     }
 
-    // Mirror of DeleteClipsCommand::execute over a bare Timeline: snapshot all
-    // (skipping un-snapshottable kinds), delete the snapshottable ones.
-    std::vector<Timeline::DeletedClipSnapshot>
-    groupDelete(const std::vector<entt::entity>& targets, int& skipped) {
-        skipped = 0;
-        std::vector<Timeline::DeletedClipSnapshot> snaps;
-        std::vector<entt::entity> toDelete;
+    // Mirrors of the command's execute and undo.
+    std::vector<LayerSnapshot> groupDelete(const std::vector<entt::entity>& targets) {
+        std::vector<LayerSnapshot> removed;
         for (entt::entity e : targets) {
-            auto s = timeline->snapshotClipForDelete(e);
-            if (!s.valid()) { ++skipped; continue; }
-            snaps.push_back(std::move(s));
-            toDelete.push_back(e);
+            removed.push_back(timeline->captureLayer(e));
+            timeline->parkLayer(e);
         }
-        for (entt::entity e : toDelete) timeline->deleteClip(e);
-        return snaps;
+        return removed;
+    }
+    void undoDelete(const std::vector<LayerSnapshot>& removed) {
+        for (auto it = removed.rbegin(); it != removed.rend(); ++it) {
+            EXPECT_TRUE(timeline->restoreLayer(*it));
+        }
     }
 };
 
@@ -122,66 +120,25 @@ TEST(DeleteClipsCommandJson, FromJsonEmptyWhenNoClips) {
 
 // ---- Group snapshot / delete / restore (execute+undo sequence) ---------------
 
-TEST_F(DeleteClipsTest, DeletesMultipleClipsAcrossTracks) {
-    auto a = addClip(trackA, 0,   100);
-    auto b = addClip(trackB, 200, 100);
-    auto c = addClip(trackA, 400, 50);
+TEST_F(DeleteClipsTest, UndoRestoresEveryLayerWhereItWas) {
+    auto a   = addClip(trackA, 0,   100);
+    auto sig = addSignal(trackA, 100, 20);
+    auto c   = addClip(trackA, 200, 50);
+    auto b   = addClip(trackB, 200, 100);
+    const auto trackABefore = registry.get<TimelineTrack>(trackA).layers;
 
-    int skipped = 0;
-    auto snaps = groupDelete({a, b, c}, skipped);
-
-    EXPECT_EQ(skipped, 0);
-    ASSERT_EQ(snaps.size(), 3u);
-    EXPECT_FALSE(registry.valid(a));
-    EXPECT_FALSE(registry.valid(b));
-    EXPECT_FALSE(registry.valid(c));
+    const auto removed = groupDelete({a, b, c, sig});
+    ASSERT_EQ(removed.size(), 4u);
     EXPECT_TRUE(registry.get<TimelineTrack>(trackA).layers.empty());
     EXPECT_TRUE(registry.get<TimelineTrack>(trackB).layers.empty());
-}
+    EXPECT_FALSE(registry.all_of<Layer>(a));
 
-TEST_F(DeleteClipsTest, UndoRestoresAllClipsToOriginalTracks) {
-    auto a = addClip(trackA, 0,   100);
-    auto b = addClip(trackB, 200, 100);
-
-    int skipped = 0;
-    auto snaps = groupDelete({a, b}, skipped);
-    ASSERT_EQ(snaps.size(), 2u);
-
-    // Undo: restore every snapshot (single logical step). Check validity via
-    // registry.valid (not EXPECT_NE on entt::entity — that forces the
-    // entt_traits<__int64> pretty-print instantiation).
-    for (const auto& s : snaps) {
-        entt::entity restored = timeline->restoreDeletedClip(s);
-        EXPECT_TRUE(registry.valid(restored));
-    }
-
-    const auto& aLayers = registry.get<TimelineTrack>(trackA).layers;
-    const auto& bLayers = registry.get<TimelineTrack>(trackB).layers;
-    ASSERT_EQ(aLayers.size(), 1u);
-    ASSERT_EQ(bLayers.size(), 1u);
-    EXPECT_EQ(registry.get<Clip>(aLayers[0]).startFrame, 0);
-    EXPECT_EQ(registry.get<Clip>(aLayers[0]).duration, 100);
-    EXPECT_EQ(registry.get<Clip>(bLayers[0]).startFrame, 200);
-    EXPECT_EQ(registry.get<Clip>(bLayers[0]).duration, 100);
-}
-
-TEST_F(DeleteClipsTest, SkipsSignalLayerButDeletesTheRest) {
-    auto a   = addClip(trackA, 0, 100);
-    auto sig = addSignal(trackA, 200, 50);  // not snapshottable -> skipped
-    auto b   = addClip(trackB, 0, 100);
-
-    int skipped = 0;
-    auto snaps = groupDelete({a, sig, b}, skipped);
-
-    EXPECT_EQ(skipped, 1);             // the Signal layer
-    ASSERT_EQ(snaps.size(), 2u);       // a and b
-    EXPECT_FALSE(registry.valid(a));
-    EXPECT_FALSE(registry.valid(b));
-    EXPECT_TRUE(registry.valid(sig));  // Signal survives
-    // sig is still on its track.
-    const auto& aLayers = registry.get<TimelineTrack>(trackA).layers;
-    ASSERT_EQ(aLayers.size(), 1u);
-    EXPECT_EQ(static_cast<uint32_t>(aLayers[0]), static_cast<uint32_t>(sig));
+    undoDelete(removed);
+    EXPECT_TRUE(registry.get<TimelineTrack>(trackA).layers == trackABefore);
+    ASSERT_EQ(registry.get<TimelineTrack>(trackB).layers.size(), 1u);
+    EXPECT_TRUE(registry.get<TimelineTrack>(trackB).layers[0] == b);
+    EXPECT_EQ(registry.get<Clip>(b).startFrame, 200);
+    EXPECT_TRUE(registry.all_of<SignalLayer>(sig));
 }
 
 // ---- Timeline multi-select API (the set the command reads) -------------------

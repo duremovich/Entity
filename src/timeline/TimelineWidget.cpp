@@ -528,10 +528,8 @@ void TimelineWidget::render() {
     ImGui::SameLine();
 
     // Add Track button
-    if (ImGui::Button("+ Add Track")) {
-        std::ostringstream trackName;
-        trackName << "Video Track " << (m_timeline->getTrackCount() + 1);
-        m_timeline->createTrack(trackName.str());
+    if (ImGui::Button("+ Add Track") && m_commandDispatcher) {
+        m_commandDispatcher->enqueue(std::make_unique<AddTrackCommand>());
     }
 
     // Per-clip buffer-fill indicator removed in Phase C.10 — frames now

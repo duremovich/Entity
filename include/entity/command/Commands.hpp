@@ -186,7 +186,7 @@ public:
     static CommandPtr fromJson(const nlohmann::json& j);
 };
 
-class SplitClipCommand : public Command {
+class SplitClipCommand : public UndoableCommand {
 public:
     // Split selected clip at playhead (default)
     SplitClipCommand() = default;
@@ -196,6 +196,8 @@ public:
         : m_entityId(entityId), m_frame(frame) {}
 
     bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "SplitClip"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
@@ -205,6 +207,11 @@ public:
 private:
     std::optional<uint32_t> m_entityId;
     std::optional<FrameNumber> m_frame;
+
+    LayerTiming                m_before;  // the left half's layer, unsplit
+    LayerTiming                m_after;
+    entt::entity               m_rightEntity{entt::null};
+    std::vector<LayerSnapshot> m_right;   // while undone
 };
 
 class DuplicateClipCommand : public UndoableCommand {
@@ -217,6 +224,7 @@ public:
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
+    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "DuplicateClip"; }
     nlohmann::json toJson() const override;
 
@@ -224,10 +232,8 @@ public:
 
 private:
     std::optional<uint32_t> m_entityId;
-    // Created entity, recorded for undo. m_executed gates undo so a
-    // never-executed instance is a no-op rather than destroying a stale id.
-    entt::entity m_createdEntity{entt::null};
-    bool         m_executed{false};
+    std::vector<entt::entity>  m_created;
+    std::vector<LayerSnapshot> m_removed;  // while undone
 };
 
 // ============================================================================
@@ -289,6 +295,7 @@ public:
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
+    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "PasteClip"; }
     nlohmann::json toJson() const override;
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -296,10 +303,9 @@ public:
 private:
     std::optional<FrameNumber> m_targetFrame;
     std::optional<int>         m_targetTrack;
-    // Phase 13: a paste of a multi-clip clipboard creates N entities; undo
-    // removes them all as one step.
-    std::vector<entt::entity> m_createdEntities;
-    bool         m_executed{false};
+    // A group paste creates several layers; undo removes them as one step.
+    std::vector<entt::entity>  m_created;
+    std::vector<LayerSnapshot> m_removed;  // while undone
 };
 
 // ============================================================================
@@ -358,7 +364,6 @@ public:
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
-    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "DeleteClip"; }
     nlohmann::json toJson() const override;
 
@@ -366,12 +371,7 @@ public:
 
 private:
     std::optional<uint32_t> m_entityId;
-    // Pre-delete snapshot, captured on first execute(). Empty until then;
-    // undo() reads it to recreate the clip with a fresh entity ID + GPU
-    // resources. redo() retargets m_entityId to the restored entity so the
-    // re-execute deletes the right clip.
-    bool                        m_captured{false};
-    Timeline::DeletedClipSnapshot m_snapshot;
+    std::vector<LayerSnapshot> m_removed;
 };
 
 // Group delete (Phase 12). Deletes N clips as a SINGLE undoable step,
@@ -380,8 +380,6 @@ private:
 // unlike runtime entity ids — so a serialized/replayed command resolves
 // deterministically (same addressing as SelectClipCommand). An empty target
 // list means "use the timeline's current multi-selection at execute time".
-// Layer kinds with no DeletedLayerKind entry (Signal) can't be snapshotted and
-// are skipped with a log — the rest still delete.
 class DeleteClipsCommand : public UndoableCommand {
 public:
     using TrackClip = std::pair<int, int>;  // (trackIndex, layerIndex)
@@ -392,7 +390,6 @@ public:
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
-    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "DeleteClips"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
@@ -404,10 +401,8 @@ private:
     // execute time" (which execute() resolves + records here so toJson/redo
     // stay deterministic).
     std::vector<TrackClip> m_targets;
-    // One snapshot per successfully-deleted clip, in delete order. undo()
-    // restores them; redo() re-runs execute() against the recorded m_targets.
-    bool m_captured{false};
-    std::vector<Timeline::DeletedClipSnapshot> m_snapshots;
+    std::vector<entt::entity>  m_layers;   // m_targets, resolved on first execute
+    std::vector<LayerSnapshot> m_removed;  // in delete order
 };
 
 // ============================================================================
@@ -549,18 +544,81 @@ private:
 // Timeline Structure Commands
 // ============================================================================
 
-class AddTrackCommand : public Command {
+/** JSON: { "type": "AddTrack", "index": 0 }. Without an index: at the bottom. */
+class AddTrackCommand : public UndoableCommand {
 public:
     AddTrackCommand() = default;
+    explicit AddTrackCommand(int index) : m_index(index) {}
 
     bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "AddTrack"; }
-    nlohmann::json toJson() const override { return {{"type", "AddTrack"}}; }
+    nlohmann::json toJson() const override;
     std::string getDescription() const override { return "Add track"; }
-    Affinity getAffinity() const override { return Affinity::Editor; }
-    static CommandPtr fromJson(const nlohmann::json&) {
-        return std::make_unique<AddTrackCommand>();
-    }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::optional<int> m_index;
+    TrackSnapshot      m_removed;  // while undone
+};
+
+/** Delete a track and every layer on it. JSON: { "type": "DeleteTrack", "trackIndex": 0 } */
+class DeleteTrackCommand : public UndoableCommand {
+public:
+    explicit DeleteTrackCommand(int trackIndex) : m_trackIndex(trackIndex) {}
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "DeleteTrack"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    int           m_trackIndex;
+    TrackSnapshot m_removed;
+};
+
+/**
+ * Move and/or resize layers as one undo step: a drag, a group drag or a trim.
+ * All or nothing.
+ *
+ * JSON format (indices are those before the move; omitted fields don't change):
+ * {
+ *     "type": "MoveLayers",
+ *     "layers": [ { "trackIndex": 0, "layerIndex": 1,
+ *                   "toTrackIndex": 2, "startFrame": 100, "duration": 50 } ]
+ * }
+ */
+class MoveLayersCommand : public UndoableCommand {
+public:
+    using Placements = std::vector<std::pair<entt::entity, LayerPlacement>>;
+    struct Address {
+        int trackIndex{-1};
+        int layerIndex{-1};
+        std::optional<int>         toTrackIndex;
+        std::optional<FrameNumber> startFrame;
+        std::optional<FrameNumber> duration;
+    };
+
+    explicit MoveLayersCommand(std::vector<Address> addresses)
+        : m_addresses(std::move(addresses)) {}
+    // For a gesture that has already applied `after`. Same layers in both.
+    MoveLayersCommand(Placements before, Placements after)
+        : m_before(std::move(before)), m_after(std::move(after)) {}
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "MoveLayers"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::vector<Address> m_addresses;
+    Placements           m_before;
+    Placements           m_after;
 };
 
 // ============================================================================
@@ -661,7 +719,7 @@ private:
 /**
  * Ui* — drive real editor widgets through the ImGui Test Engine harness
  * (ENTITY_ENABLE_UI_TESTS builds; on other builds these fail with a clear
- * error). One class, seven type names:
+ * error). One class, eight type names:
  *
  *   UiSetRef            {ref}                 set path prefix for later ops
  *   UiClick             {ref}                 click item by path
@@ -672,6 +730,10 @@ private:
  *   UiFocusWindow       {ref}                 raise window (pair with
  *                                             CaptureScreenshot fullWindow)
  *   UiAssertItemExists  {ref}                 fail if item path unresolvable
+ *   UiDrag              {ref, from, to}       left-drag inside a window; ref is
+ *                                             the window, from/to are [x, y] in
+ *                                             pixels from its top left. The same
+ *                                             point twice is a click.
  *
  * All accept optional timeoutSeconds (default 10). Completion rides the
  * dispatcher wait-predicate: the command returns after enqueueing and the
@@ -697,6 +759,8 @@ public:
     int         m_valueKind{0};   // 0 none, 1 int, 2 float, 3 text
     double      m_numericValue{0.0};
     std::string m_textValue;
+    std::array<float, 2> m_from{};
+    std::array<float, 2> m_to{};
 
 private:
     std::string m_typeName;
@@ -3568,6 +3632,7 @@ public:
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
+    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "AddEffect"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
@@ -3578,7 +3643,10 @@ private:
     std::string  m_kindStableId;
     std::optional<EffectScriptAddr> m_scriptAddr;
     std::optional<float> m_graphX, m_graphY;
-    std::optional<entt::entity> m_createdEffectEntity;
+
+    LayerSnapshot::EffectNode  m_node;         // the created effect
+    std::optional<EffectChain> m_chainBefore;  // nullopt: the layer had none
+    std::optional<EffectChain> m_chainAfter;
 };
 
 /**
@@ -3611,23 +3679,8 @@ private:
     entt::entity m_effectEntity;
     std::optional<EffectScriptAddr> m_scriptAddr;
 
-    // Captured on execute, replayed on undo.
-    bool                    m_savedExecuted{false};
-    std::uint32_t           m_savedKindId{0};
-    bool                    m_savedEnabled{true};
-    float                   m_savedGraphX{0.0f};
-    float                   m_savedGraphY{0.0f};
-    std::vector<ParamValue> m_savedParams;
-    std::size_t             m_savedPositionInChain{0};
-    // Graph topology + animated tracks snapshot. Execute heals the graph
-    // (bridges the removed node's first input through to its consumers);
-    // undo restores the snapshot with the removed node's entity ID
-    // remapped to the recreated one (EnTT may hand back a different ID —
-    // without the remap, restored links would silently dangle).
-    std::vector<EffectConnection> m_savedConnections;
-    entt::entity                  m_savedOutputNode{entt::null};
-    std::vector<std::pair<std::uint32_t, std::vector<Keyframe>>> m_savedTracks;
-    std::vector<bool>             m_savedTrackEnabled;
+    LayerSnapshot::EffectNode  m_node;
+    std::optional<EffectChain> m_chainBefore;
 };
 
 // ============================================================================
@@ -4262,6 +4315,41 @@ public:
     const char* getTypeName() const override { return "Undo"; }
     nlohmann::json toJson() const override { return {{"type", "Undo"}}; }
     std::string getDescription() const override { return "Undo last command"; }
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+};
+
+/**
+ * Assert where a layer sits.
+ * JSON: { "type": "AssertLayerPlacement", "trackIndex": 0, "layerIndex": 0,
+ *         "startFrame": 0, "duration": 100 }
+ */
+class AssertLayerPlacementCommand : public Command {
+public:
+    AssertLayerPlacementCommand(int trackIndex, int layerIndex,
+                                FrameNumber startFrame, FrameNumber duration)
+        : m_trackIndex(trackIndex), m_layerIndex(layerIndex),
+          m_startFrame(startFrame), m_duration(duration) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertLayerPlacement"; }
+    nlohmann::json toJson() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    int         m_trackIndex;
+    int         m_layerIndex;
+    FrameNumber m_startFrame;
+    FrameNumber m_duration;
+};
+
+/** Script counterpart of Ctrl+Shift+Z. JSON: { "type": "Redo" } */
+class RedoCommand : public Command {
+public:
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "Redo"; }
+    nlohmann::json toJson() const override { return {{"type", "Redo"}}; }
+    std::string getDescription() const override { return "Redo last undone command"; }
     Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 };

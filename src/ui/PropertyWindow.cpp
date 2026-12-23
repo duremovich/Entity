@@ -1268,15 +1268,7 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
                                 a.tracks.back().paramKeyHash = paramHash;
                                 t = &a.tracks.back();
                             }
-                            // Binary-search insert / replace at localFrame.
-                            auto it = std::lower_bound(t->keyframes.begin(), t->keyframes.end(),
-                                localFrame,
-                                [](const Keyframe& k, FrameNumber f) { return k.frame < f; });
-                            if (it != t->keyframes.end() && it->frame == localFrame) {
-                                it->value = v;
-                            } else {
-                                t->keyframes.insert(it, Keyframe{localFrame, v, InterpolationType::Linear});
-                            }
+                            t->addKeyframe(localFrame, v);
                         }
                     }
                     if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {

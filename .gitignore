@@ -141,6 +141,7 @@ scripts/perf_diag_*.json
 *.bak
 *.tmp
 *.autosave.entity
+*.autosave.entity.*
 /project.entity
 
 # Entity project caches — machine-local, regenerable. ADR-0009: any

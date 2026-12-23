@@ -83,6 +83,12 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
         const uint32_t slot = static_cast<uint32_t>(ac.slot);
 
         ClipDisplayState& display = m_clipDisplayState[entity];
+        if (display.slot != ac.slot || display.slotGeneration != ac.slotGeneration) {
+            display.slot              = ac.slot;
+            display.slotGeneration    = ac.slotGeneration;
+            display.lastDecodedFrame  = UINT32_MAX;
+            display.lastUploadedFrame = INVALID_FRAME;
+        }
 
         // Skip if the frame number hasn't changed since last upload --
         // the GPU texture is rendered every tick but only needs re-upload

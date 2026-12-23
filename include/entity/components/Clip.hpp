@@ -173,6 +173,28 @@ struct Clip {
 
     // Default constructor
     Clip() = default;
+
+    // Everything except the FFmpeg handles and load state, for copying a clip
+    // onto another entity. A new field above belongs in here too.
+    Clip authoredCopy() const {
+        Clip c;
+        c.filepath         = filepath;
+        c.mediaType        = mediaType;
+        c.startFrame       = startFrame;
+        c.duration         = duration;
+        c.mediaStartFrame  = mediaStartFrame;
+        c.mediaOutFrame    = mediaOutFrame;
+        c.totalMediaFrames = totalMediaFrames;
+        c.framerate        = framerate;
+        c.playbackMode     = playbackMode;
+        c.sectionBehavior  = sectionBehavior;
+        c.width            = width;
+        c.height           = height;
+        c.hasAlpha         = hasAlpha;
+        c.frameBlending    = frameBlending;
+        c.targetScreen     = targetScreen;
+        return c;
+    }
 };
 
 // Source-frame span actually served by the decoder for this clip.

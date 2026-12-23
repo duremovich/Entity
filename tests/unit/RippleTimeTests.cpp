@@ -42,7 +42,6 @@ protected:
     }
 
     // A Layer-only entity (Signal archetype: Layer + SignalLayer, no Clip).
-    // Cannot be snapshot-deleted, so it drives the delete pre-flight abort.
     entt::entity addSignalLayer(FrameNumber start, FrameNumber duration) {
         entt::entity e = registry.create();
         auto& lay = registry.emplace<Layer>(e);
@@ -237,7 +236,7 @@ TEST_F(RippleTimeTest, DeleteCleanRange_UndoRestores) {
     EXPECT_EQ(clipOf(b).startFrame, 300);
 }
 
-// --- Delete: fully-inside entity is snapshot-deleted ------------------------
+// --- Delete: fully-inside entity is removed ------------------------
 
 TEST_F(RippleTimeTest, DeleteFullyInside_RemovesEntity) {
     auto a = addClip(60, 30);   // entirely inside [50, 100)
@@ -245,14 +244,14 @@ TEST_F(RippleTimeTest, DeleteFullyInside_RemovesEntity) {
     ASSERT_TRUE(rec.success);
     ASSERT_EQ(rec.deleted.size(), 1u);
 
-    // Entity destroyed and removed from the track.
-    EXPECT_FALSE(registry.valid(a));
+    EXPECT_FALSE(registry.all_of<Clip>(a));
     EXPECT_TRUE(registry.get<TimelineTrack>(track).layers.empty());
 
-    // Undo re-creates it (fresh entity id) at the original placement.
+    // Undo brings back the same entity at the original placement.
     timeline->undoRippleDeleteTime(rec);
     const auto& layers = registry.get<TimelineTrack>(track).layers;
     ASSERT_EQ(layers.size(), 1u);
+    EXPECT_TRUE(layers[0] == a);
     EXPECT_EQ(clipOf(layers[0]).startFrame, 60);
     EXPECT_EQ(clipOf(layers[0]).duration, 30);
 }
@@ -359,17 +358,19 @@ TEST_F(RippleTimeTest, DeleteShiftsAndRemovesCuesAndSections) {
     EXPECT_EQ(secs2[2].breakFrame, 350);
 }
 
-// --- Delete: aborts when a fully-contained entity can't be snapshotted ------
+// --- Delete: a contained Signal layer goes and comes back like any other -----
 
-TEST_F(RippleTimeTest, DeleteAbortsOnContainedSignalLayer) {
-    auto clip = addClip(300, 50);              // after the range; would shift
-    auto sig  = addSignalLayer(60, 30);        // fully inside [50, 100) — can't snapshot
+TEST_F(RippleTimeTest, DeleteAndUndoContainedSignalLayer) {
+    auto clip = addClip(300, 50);
+    auto sig  = addSignalLayer(60, 30);  // fully inside [50, 100)
 
     auto rec = timeline->rippleDeleteTime(50, 100);
-    EXPECT_FALSE(rec.success);
+    ASSERT_TRUE(rec.success);
+    EXPECT_FALSE(registry.all_of<SignalLayer>(sig));
+    EXPECT_EQ(clipOf(clip).startFrame, 250);
 
-    // Nothing mutated — the abort happens before any writes.
+    timeline->undoRippleDeleteTime(rec);
     EXPECT_EQ(clipOf(clip).startFrame, 300);
+    ASSERT_TRUE(registry.all_of<SignalLayer>(sig));
     EXPECT_EQ(layerOf(sig).startFrame, 60);
-    EXPECT_TRUE(registry.valid(sig));
 }

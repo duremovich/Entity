@@ -12,6 +12,8 @@
         {"type": "WaitSeconds", "count": 0.5},
         {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/hap_q_invert.hash", "goldenFilepath": "tests/goldens/layer_alpha/hap_q_invert.hash", "composeSlot": 0},
         {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureScreenshot", "filepath": "test_output/layer_alpha/hap_q_invert.png"},
+        {"type": "WaitSeconds", "count": 0.5},
         {"type": "Exit"}
     ]
 }
