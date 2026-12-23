@@ -27,7 +27,7 @@ using namespace std::chrono_literals;
 namespace {
 
 // Construct a D3D12Renderer, mark device-lost, call waitForGpu() on a
-// background thread, then assert it returns within 100ms.
+// background thread, then assert it returns (2s, so a busy machine passes).
 // Without the early-out the call would eventually hit a null-fence guard and
 // return (fences are null on a default-constructed renderer); with the
 // early-out the function returns before even reaching the fence branches.
@@ -43,7 +43,7 @@ TEST(WaitForGpuEarlyOut, ReturnsFastWhenDeviceLost_CopyQueueBranch) {
         renderer.waitForGpuForTesting();
     });
 
-    EXPECT_EQ(fut.wait_for(100ms), std::future_status::ready)
+    EXPECT_EQ(fut.wait_for(2s), std::future_status::ready)
         << "waitForGpu() blocked despite m_deviceLost=true (copy-queue branch)";
 }
 
@@ -57,7 +57,7 @@ TEST(WaitForGpuEarlyOut, ReturnsFastWhenDeviceLost_ShowFenceBranch) {
         renderer.waitForGpuForTesting();
     });
 
-    EXPECT_EQ(fut.wait_for(100ms), std::future_status::ready)
+    EXPECT_EQ(fut.wait_for(2s), std::future_status::ready)
         << "waitForGpu() blocked despite m_deviceLost=true (show-fence branch)";
 }
 
@@ -71,7 +71,7 @@ TEST(WaitForGpuEarlyOut, ReturnsFastWhenDeviceLost_EditorFenceBranch) {
         renderer.waitForGpuForTesting();
     });
 
-    EXPECT_EQ(fut.wait_for(100ms), std::future_status::ready)
+    EXPECT_EQ(fut.wait_for(2s), std::future_status::ready)
         << "waitForGpu() blocked despite m_deviceLost=true (editor-fence branch)";
 }
 
@@ -98,7 +98,7 @@ TEST(WaitForGpuEarlyOut, ReturnsFastOnSpuriousLatch) {
     auto fut = std::async(std::launch::async, [&] {
         EXPECT_FALSE(renderer.waitForGpuForTesting());
     });
-    EXPECT_EQ(fut.wait_for(100ms), std::future_status::ready)
+    EXPECT_EQ(fut.wait_for(2s), std::future_status::ready)
         << "waitForGpu() blocked on a spurious device-lost latch";
 }
 

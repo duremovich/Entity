@@ -160,7 +160,15 @@ void CaptureBroker::handleCaptureCompleted(const bus::CaptureCompleted& reply) {
     }
     std::string golden((std::istreambuf_iterator<char>(gf)),
                         std::istreambuf_iterator<char>());
-    if (golden != reply.hexHash) {
+    // Usually one line. A second one is a picture checked to differ only by
+    // rounding between WARP versions (Windows 11 vs the CI's Windows Server).
+    bool matches = false;
+    std::istringstream goldenLines(golden);
+    for (std::string line; std::getline(goldenLines, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        matches |= !line.empty() && line + "\n" == reply.hexHash;
+    }
+    if (!matches) {
         std::ostringstream oss;
         oss << "[CaptureHash] FAIL mismatch\n  got:    " << reply.hexHash
             << "  golden: " << golden;
