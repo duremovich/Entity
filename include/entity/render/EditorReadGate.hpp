@@ -39,11 +39,11 @@ namespace entity {
 // the closed gate. Plain acquire/release gives no such cross-variable
 // guarantee. On x86 the cost is one locked RMW per editor frame — noise.
 //
-// Not to be confused with EditorFrameRing (EditorFrameRing.hpp): that is
+// Not to be confused with FrameFenceRing (FrameFenceRing.hpp): that is
 // single-threaded fence-ring bookkeeping for allocator/ImGui-buffer reuse.
 // This tracker counts the same begin/end events but exists for cross-thread
 // mutation gating and deliberately counts device-lost/failed frames too —
-// the two cannot be merged (see the m_editorFrameCounter comment in
+// the two cannot be merged (see the m_editorRing comment in
 // D3D12Renderer.hpp).
 
 class EditorFrameTracker {

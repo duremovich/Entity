@@ -4,7 +4,7 @@ find_package(GTest CONFIG REQUIRED)
 
 add_executable(EntityMediaTests
     unit/FrameCacheTests.cpp
-    unit/EditorFrameRingTests.cpp
+    unit/FrameFenceRingTests.cpp
     unit/EditorReadGateTests.cpp
     unit/TextureUploaderGenerationTests.cpp
     unit/KeyframeRoundtripTests.cpp

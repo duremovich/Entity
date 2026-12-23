@@ -104,10 +104,6 @@ D3D12Renderer::D3D12Renderer()
     , m_showFenceEvent(nullptr)
     , m_constantBufferData(nullptr)
 {
-    for (uint32_t i = 0; i < FRAME_COUNT; ++i) {
-        m_editorFenceValues[i] = 1;
-        m_showFenceValues[i]   = 1;
-    }
     m_vertexBufferView = {};
 }
 
@@ -496,6 +492,7 @@ void D3D12Renderer::shutdown() {
     m_swapChain.Reset();
     m_editorFence.Reset();
     m_showFence.Reset();
+    m_drainFence.Reset();
     m_uploadFence.Reset();
     // Destroy Tracy GPU context before releasing the device + queue.
     // GPU must be idle (waitForGpu called above) before destroy.
@@ -540,6 +537,13 @@ Result D3D12Renderer::resize(uint32_t width, uint32_t height) {
     );
 
     if (FAILED(hr)) {
+        // A dead device is device loss, not a resize problem: latch it so the
+        // recovery path runs (#81).
+        const HRESULT removed = m_gpu->device()->GetDeviceRemovedReason();
+        if (removed != S_OK) {
+            handleDeviceLost(removed, "ResizeBuffers");
+            return Result::Failure;
+        }
         // Hard failure, NOT a deferral: the render targets above are already
         // Reset() at this point, so the swap chain is in a torn-down state.
         // Return Failure (not NotReady) so Engine gives up instead of retrying
@@ -587,29 +591,22 @@ bool D3D12Renderer::beginShowFrame() {
     // Show thread rotates its own ring slot independently — never calls
     // GetCurrentBackBufferIndex(), which is not thread-safe to call
     // concurrently with the editor thread on the same IDXGISwapChain3.
-    m_showBackBufferIndex = (m_showBackBufferIndex + 1) % FRAME_COUNT;
+    m_showRing.advance();
 
-    // Wait for the show fence for this ring slot before resetting its allocator.
-    // m_showFenceValues[slot] holds the NEXT value to signal (pending), so the
-    // last signaled value for this slot is showFenceValues[slot]-1. On the very
-    // first frame that value is 0 which equals the fence's initial completed
-    // value — so no wait occurs. After each endShowFrame the pending value
-    // advances by 1, and the gate fires only if the previous submission for this
-    // slot is still in-flight (safe even at 120 Hz show / 60 Hz editor).
+    // Wait for this slot's previous frame before resetting its allocators (and
+    // before overwriting its constant-buffer regions).
     // Stage 3: show thread uses m_showFenceEvent; editor uses m_fenceEvent.
     // Never share — concurrent SetEventOnCompletion on one handle is UB.
-    if (m_showFence && m_showFenceValues[m_showBackBufferIndex] > 0) {
-        const uint64_t lastSignaled = m_showFenceValues[m_showBackBufferIndex] - 1;
-        if (m_showFence->GetCompletedValue() < lastSignaled) {
-            ZoneScopedNC("GPU fence wait", 0xCC4444);
-            if (!waitFenceOrDeviceLost(m_showFence.Get(), lastSignaled,
-                                       m_showFenceEvent,
-                                       "beginShowFrame show fence wait timeout")) {
-                // Device-lost is latched (confirmed, or S_OK when the retry
-                // budget ran out on a live device). tl_activeCmdList stays
-                // null: the caller must skip the rest of the tick.
-                return false;
-            }
+    const uint64_t slotFence = m_showRing.waitValue(m_showRing.slot());
+    if (m_showFence && m_showFence->GetCompletedValue() < slotFence) {
+        ZoneScopedNC("GPU fence wait", 0xCC4444);
+        if (!waitFenceOrDeviceLost(m_showFence.Get(), slotFence,
+                                   m_showFenceEvent,
+                                   "beginShowFrame show fence wait timeout")) {
+            // Device-lost is latched (confirmed, or S_OK when the retry
+            // budget ran out on a live device). tl_activeCmdList stays
+            // null: the caller must skip the rest of the tick.
+            return false;
         }
     }
 
@@ -625,10 +622,8 @@ bool D3D12Renderer::beginShowFrame() {
     //     queue AFTER all work that could reference the slot: copy queue at
     //     retire (uploads), direct queue at mayMutate (show draws AND the
     //     editor lists mayMutate proved submitted — both run on the one direct
-    //     queue). Dedicated fences with monotonic show-thread counters: the
-    //     per-frame fences signal DUPLICATED per-ring-slot values, so their
-    //     completed value is ambiguous as a witness; and the per-ring-slot
-    //     fence wait above covers only frame N-FRAME_COUNT regardless.
+    //     queue). Dedicated fences with show-thread counters: the per-slot
+    //     fence wait above covers only frame N-FRAME_COUNT.
     // Deliberately NON-blocking: no waitForGpu on this path. Clip teardown at
     // section breaks is show-critical; a GPU drain here hitches the output
     // (and blew the suite's playhead-pacing assertions under loaded WARP).
@@ -725,12 +720,12 @@ bool D3D12Renderer::beginShowFrame() {
     m_effectOverflowed  = false;
 
     // Reset show-side allocator + command list
-    m_showAllocators[m_showBackBufferIndex]->Reset();
-    m_showCmdList->Reset(m_showAllocators[m_showBackBufferIndex].Get(), nullptr);
+    m_showAllocators[m_showRing.slot()]->Reset();
+    m_showCmdList->Reset(m_showAllocators[m_showRing.slot()].Get(), nullptr);
 
     // Phase C.11: reset the COPY queue's allocator + list for this frame.
-    m_copyCommandAllocators[m_showBackBufferIndex]->Reset();
-    m_copyCommandList->Reset(m_copyCommandAllocators[m_showBackBufferIndex].Get(), nullptr);
+    m_copyCommandAllocators[m_showRing.slot()]->Reset();
+    m_copyCommandList->Reset(m_copyCommandAllocators[m_showRing.slot()].Get(), nullptr);
     m_uploadsRecordedThisFrame = false;
 
     // Reset descriptor heap cache (command list state is reset)
@@ -866,18 +861,10 @@ void D3D12Renderer::endShowFrame() {
         ow.currentBackBufferIndex = ow.swapChain->GetCurrentBackBufferIndex();
     }
 
-    // Signal show fence for this slot. m_showFenceValues[slot] holds the
-    // next value to signal; after signaling we advance to slot+1 for the
-    // next time this slot comes around. beginShowFrame gates on
-    // showFenceValues[slot]-1 (the value just signaled) not the pending value.
-    const uint64_t showValue = m_showFenceValues[m_showBackBufferIndex];
-    m_gpu->commandQueue()->Signal(m_showFence.Get(), showValue);
-    m_showFenceValues[m_showBackBufferIndex] = showValue + 1;
-    // #89: floor for waitForGpu's show-fence drain value — its
-    // GetCompletedValue()+1 alone can collide with this in-flight signal.
-    // NOT a completion witness: per-ring-slot values are duplicated across
-    // consecutive frames (see the retire fences in D3D12Renderer.hpp).
-    m_lastSignaledShowFence.store(showValue, std::memory_order_release);
+    // Mark this frame's end on the show fence. beginShowFrame waits for this
+    // value before reusing the slot, and upload buffers recorded this frame
+    // were stamped with it (m_showRing.currentValue()).
+    m_gpu->commandQueue()->Signal(m_showFence.Get(), m_showRing.submit());
 
     // Collect Tracy GPU timestamp results for this frame.
     TracyD3D12Collect(m_tracyD3D12Ctx);
@@ -923,13 +910,13 @@ bool D3D12Renderer::beginEditorFrame() {
     // (used by clear() and endEditorFrame()'s present-state barrier) — keep it.
     m_currentBackBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
 
-    // Ring slot drives allocator + fence reuse. Monotonic key matches ImGui's
-    // FrameRenderBuffers ring (FrameIndex % numFramesInFlight) so the slot we
-    // fence below in moveToNextFrame is exactly the slot ImGui reuses. Keying
-    // on the back-buffer index instead desynced from ImGui under no-flip
-    // presents and freed a live ImGui buffer (docs/perf/device-hung-2026-06).
-    ++m_editorFrameCounter;
-    m_editorRingSlot = static_cast<uint32_t>(m_editorFrameCounter % FRAME_COUNT);
+    // The ring slot drives allocator + fence reuse and matches ImGui's own
+    // buffer ring; keying on the back-buffer index instead freed a live ImGui
+    // buffer (docs/perf/device-hung-2026-06). moveToNextFrame has normally
+    // waited for this slot already; this covers a frame that bailed out before
+    // reaching it.
+    m_editorRing.advance();
+    if (!waitForEditorSlot(m_editorRing.slot())) return false;
 
     // Reap deferred mesh slot frees whose fence value the GPU has passed.
     if (m_meshUploader) {
@@ -937,8 +924,8 @@ bool D3D12Renderer::beginEditorFrame() {
     }
 
     // Reset editor-side allocator + command list
-    m_editorAllocators[m_editorRingSlot]->Reset();
-    m_editorCmdList->Reset(m_editorAllocators[m_editorRingSlot].Get(), nullptr);
+    m_editorAllocators[m_editorRing.slot()]->Reset();
+    m_editorCmdList->Reset(m_editorAllocators[m_editorRing.slot()].Get(), nullptr);
 
     // Reset descriptor heap cache for editor recording
     tl_currentDescriptorHeap = nullptr;
@@ -1662,10 +1649,15 @@ Result D3D12Renderer::createFence() {
         return Result::Failure;
     }
 
-    for (uint32_t i = 0; i < FRAME_COUNT; ++i) {
-        m_editorFenceValues[i] = 1;
-        m_showFenceValues[i]   = 1;
+    hr = m_gpu->device()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_drainFence));
+    if (FAILED(hr)) {
+        std::cerr << "Failed to create drain fence!" << std::endl;
+        return Result::Failure;
     }
+
+    m_editorRing.reset();
+    m_showRing.reset();
+    m_drainFenceValue = 0;
 
     // Phase C.11: separate fence for cross-queue ordering (copy → direct).
     // Monotonic value, not per-frame; copy queue Signals after each frame's
@@ -1676,6 +1668,8 @@ Result D3D12Renderer::createFence() {
         return Result::Failure;
     }
     m_uploadFenceValue = 0;
+    m_editorCopySlot = 0;
+    for (uint64_t& v : m_editorCopyFenceValues) v = 0;
 
     // #89: retire witness fences (see D3D12Renderer.hpp) — signaled only by
     // the show thread's free drain with strictly monotonic counters.
@@ -1728,7 +1722,7 @@ bool D3D12Renderer::gpuIdleForDestroy() {
            m_deviceLostReason.load(std::memory_order_acquire) != S_OK;
 }
 
-// Returns true only if all three drains (copy, show, editor fences) completed —
+// Returns true only if both drains (copy queue, direct queue) completed —
 // i.e. the GPU is provably idle. false = device lost mid-drain, or a healthy
 // device starved past the watchdog (drain abandoned). Callers that are about to
 // destroy resources MUST NOT proceed on false (except when the removal is
@@ -1800,55 +1794,27 @@ bool D3D12Renderer::drainGpuQueues(bool drainOnSpuriousLatch) {
 
     if (!m_gpu) { CloseHandle(localEvent); return false; }
 
-    // Drain both show and editor fences so all direct-queue work is complete.
-    // Use a fresh monotonic value (GetCompletedValue + 1) so the Signal is
-    // always strictly greater than the last signaled value — re-signaling the
-    // same value is E_INVALIDARG in D3D12. Per-slot fence values
-    // (m_showFenceValues / m_editorFenceValues) are NOT updated here; they are
-    // owned by endShowFrame / moveToNextFrame and must be left intact so the
-    // per-frame allocator-reuse gate still works correctly after this call.
-    if (m_showFence) {
+    // Drain the direct queue. Both frame loops submit to it, so one Signal
+    // enqueued now completes after everything either of them has submitted.
+    // It goes on the drain's own fence: signaling the frame fences here made
+    // their slots look finished before the frame that used them had run (#131).
+    if (m_drainFence) {
         if (drainAborted()) { CloseHandle(localEvent); return false; }
-        // Floor above every already-enqueued signal, not just the completed
-        // value: with 2+ frames in flight, GetCompletedValue()+1 can EQUAL an
-        // in-flight per-frame signal, so the wait would fire when that earlier
-        // signal executes — before later-enqueued lists finish — and this
-        // function would claim idle without being it (#89 review).
-        const uint64_t drainValue =
-            std::max(m_showFence->GetCompletedValue() + 1,
-                     m_lastSignaledShowFence.load(std::memory_order_acquire) + 1);
-        m_gpu->commandQueue()->Signal(m_showFence.Get(), drainValue);
-        m_showFence->SetEventOnCompletion(drainValue, localEvent);
-        DWORD result = WaitForSingleObject(localEvent, fenceWaitTimeoutMs());
-        if (result == WAIT_TIMEOUT || result == WAIT_FAILED) {
-            HRESULT removedReason = removedReasonAfterTimeout();
-            if (removedReason == S_OK) {
-                std::cerr << "[D3D12] waitForGpu show-fence drain timed out but"
-                             " device is healthy (S_OK) — abandoning drain" << std::endl;
-            } else {
-                handleDeviceLost(removedReason, "waitForGpu show-fence drain timeout");
-            }
-            CloseHandle(localEvent);
-            return false;
+        uint64_t drainValue = 0;
+        {
+            std::lock_guard<std::mutex> lk(m_drainFenceSignalMutex);
+            drainValue = ++m_drainFenceValue;
+            m_gpu->commandQueue()->Signal(m_drainFence.Get(), drainValue);
         }
-    }
-
-    if (m_editorFence) {
-        if (drainAborted()) { CloseHandle(localEvent); return false; }
-        // Same floor rationale as the show-fence drain above.
-        const uint64_t drainValue =
-            std::max(m_editorFence->GetCompletedValue() + 1,
-                     m_lastSignaledEditorFence.load(std::memory_order_acquire) + 1);
-        m_gpu->commandQueue()->Signal(m_editorFence.Get(), drainValue);
-        m_editorFence->SetEventOnCompletion(drainValue, localEvent);
+        m_drainFence->SetEventOnCompletion(drainValue, localEvent);
         DWORD result = WaitForSingleObject(localEvent, fenceWaitTimeoutMs());
         if (result == WAIT_TIMEOUT || result == WAIT_FAILED) {
             HRESULT removedReason = removedReasonAfterTimeout();
             if (removedReason == S_OK) {
-                std::cerr << "[D3D12] waitForGpu editor-fence drain timed out but"
+                std::cerr << "[D3D12] waitForGpu direct-queue drain timed out but"
                              " device is healthy (S_OK) — abandoning drain" << std::endl;
             } else {
-                handleDeviceLost(removedReason, "waitForGpu editor-fence drain timeout");
+                handleDeviceLost(removedReason, "waitForGpu direct-queue drain timeout");
             }
             CloseHandle(localEvent);
             return false;
@@ -1861,58 +1827,64 @@ bool D3D12Renderer::drainGpuQueues(bool drainOnSpuriousLatch) {
 
 void D3D12Renderer::moveToNextFrame() {
     ZoneScopedN("moveToNextFrame");
-    // Frame-pacing keyed on the MONOTONIC ring slot (m_editorRingSlot), not the
-    // swap-chain back-buffer index. m_editorFenceValues[slot] is the high-water
-    // "next value to signal" for that slot. We:
-    //   1. Signal currentFenceValue for the slot we just recorded,
-    //   2. Wait until the GPU has finished the slot the NEXT frame will reuse,
-    //   3. Then record nextSlot's high-water value (currentFenceValue + 1) for
-    //      that next frame's wait gate.
-    //
-    // The wait target is computed from the counter ((counter+1) % FRAME_COUNT),
-    // not from GetCurrentBackBufferIndex(). That is the whole point of the fix:
-    // ImGui's backend reuses (and grows-and-frees) FrameRenderBuffers keyed on
-    // its own monotonic counter, so the slot we must fence before returning is
-    // the counter-derived slot, regardless of what the swap chain reports under
-    // a no-flip present. See docs/perf/device-hung-2026-06/diagnosis.md.
-    //
-    // The std::max keeps signalValue strictly greater than the fence's current
-    // completed value: waitForGpu() can drain editorFence beyond
-    // editorValues[slot] mid-session, and Signal must be monotonic.
-    const uint64_t currentFenceValue = std::max(m_editorFenceValues[m_editorRingSlot],
-                                                m_editorFence->GetCompletedValue() + 1);
-    m_gpu->commandQueue()->Signal(m_editorFence.Get(), currentFenceValue);
-    // #89: read by the show thread's free drain to fence-target the editor
-    // frames that mayMutate proved submitted.
-    m_lastSignaledEditorFence.store(currentFenceValue, std::memory_order_release);
+    m_gpu->commandQueue()->Signal(m_editorFence.Get(), m_editorRing.submit());
 
-    // The next frame will use slot ((counter+1) % FRAME_COUNT). Wait until the
-    // GPU has finished that slot's PREVIOUS submission before we return, so
-    // beginEditorFrame's allocator reset AND ImGui's grow-and-free of that same
-    // slot are both safe. This is the slot-reuse fence the ImGui backend relies
-    // on the caller to provide.
-    //
-    // Use a finite timeout (MED-13) so a GPU hang surfaces as device-lost
-    // rather than a silent process freeze. On timeout, GetDeviceRemovedReason()
-    // returns a meaningful HRESULT if the driver crashed (TDR, etc.).
-    const uint32_t nextSlot =
-        static_cast<uint32_t>((m_editorFrameCounter + 1) % FRAME_COUNT);
-    if (m_editorFence->GetCompletedValue() < m_editorFenceValues[nextSlot]) {
-        ZoneScopedNC("GPU fence wait", 0xCC4444);
-        if (!waitFenceOrDeviceLost(m_editorFence.Get(), m_editorFenceValues[nextSlot],
-                                   m_fenceEvent,
-                                   "moveToNextFrame fence wait timeout")) {
-            return;
-        }
+    // Wait here, not at the next begin, for the slot the next frame will use:
+    // the wait then happens before input is sampled for that frame. ImGui's
+    // backend grows and frees that slot's vertex/index buffers with no fence
+    // of its own and relies on this wait.
+    waitForEditorSlot(m_editorRing.nextSlot());
+}
+
+bool D3D12Renderer::waitForEditorSlot(uint32_t slot) {
+    const uint64_t value = m_editorRing.waitValue(slot);
+    if (m_editorFence->GetCompletedValue() >= value) return true;
+    ZoneScopedNC("GPU fence wait", 0xCC4444);
+    // Finite (MED-13), so a GPU hang surfaces as device-lost, not a freeze.
+    return waitFenceOrDeviceLost(m_editorFence.Get(), value, m_fenceEvent,
+                                 "editor frame fence wait timeout");
+}
+
+bool D3D12Renderer::beginEditorCopy() {
+    const uint64_t lastUse = m_editorCopyFenceValues[m_editorCopySlot];
+    if (m_uploadFence->GetCompletedValue() < lastUse &&
+        !waitFenceOrDeviceLost(m_uploadFence.Get(), lastUse, m_fenceEvent,
+                               "editor copy fence wait timeout")) {
+        return false;
     }
+    ID3D12CommandAllocator* allocator =
+        m_editorCopyCommandAllocators[m_editorCopySlot].Get();
+    HRESULT hr = allocator->Reset();
+    if (SUCCEEDED(hr)) hr = m_editorCopyCommandList->Reset(allocator, nullptr);
+    if (FAILED(hr)) {
+        std::cerr << "[D3D12Renderer] editor copy list Reset failed: 0x"
+                  << std::hex << hr << std::dec << std::endl;
+        return false;
+    }
+    return true;
+}
 
-    // Record the high-water fence value for nextSlot (the slot the next frame
-    // will reuse). currentFenceValue + 1 is deliberately one beyond what was
-    // ever signaled, so next frame's wait blocks only if the GPU is genuinely
-    // behind. Mirrors the original swap-chain-keyed pacing exactly — the only
-    // change is the key (monotonic counter, not back-buffer index), so the
-    // fenced slot now always equals ImGui's reuse slot.
-    m_editorFenceValues[nextSlot] = currentFenceValue + 1;
+bool D3D12Renderer::submitEditorCopy() {
+    const HRESULT hr = m_editorCopyCommandList->Close();
+    if (FAILED(hr)) {
+        std::cerr << "[D3D12Renderer] editor copy list Close failed: 0x"
+                  << std::hex << hr << std::dec << std::endl;
+        return false;
+    }
+    ID3D12CommandList* copyLists[] = { m_editorCopyCommandList.Get() };
+    m_gpu->copyQueue()->ExecuteCommandLists(1, copyLists);
+    uint64_t copyValue = 0;
+    {
+        // Serialize with endShowFrame's Signal (see the mutex comment there).
+        std::lock_guard<std::mutex> lk(m_uploadFenceSignalMutex);
+        copyValue = ++m_uploadFenceValue;
+        m_gpu->copyQueue()->Signal(m_uploadFence.Get(), copyValue);
+    }
+    // The direct queue must not read the data until the copy has finished.
+    m_gpu->commandQueue()->Wait(m_uploadFence.Get(), copyValue);
+    m_editorCopyFenceValues[m_editorCopySlot] = copyValue;
+    m_editorCopySlot = (m_editorCopySlot + 1) % FRAME_COUNT;
+    return true;
 }
 
 // ============================================================================
@@ -3927,7 +3899,7 @@ bool D3D12Renderer::drawEffectPass(const TextureRef* inputs,
 
     // Marshal the param blob into a per-frame cbuffer ring slot. Clamp the
     // copy to the slot size; the bake side promises ≤ 256 bytes.
-    const uint32_t frameBase = m_currentBackBufferIndex * MAX_EFFECT_DRAWS_PER_FRAME;
+    const uint32_t frameBase = m_showRing.slot() * MAX_EFFECT_DRAWS_PER_FRAME;
     const uint32_t slotIndex = frameBase + m_effectDrawIndex;
     const uint32_t slotOffset = slotIndex * EFFECT_CBUFFER_SLOT_SIZE;
     const std::size_t copyBytes =
@@ -4005,8 +3977,9 @@ void D3D12Renderer::drawOutputSurface(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     // CRIT-04 fix: write to a unique per-draw slot in the ring buffer. Within a
     // single frame, each drawOutputSurface() call gets its own CB region so the
     // GPU reads consistent data at execute time even with multiple surfaces. Across
-    // frames, the fence in moveToNextFrame() guarantees the CPU doesn't overwrite a
-    // slot the GPU is still reading.
+    // frames, beginShowFrame's fence wait guarantees the CPU doesn't overwrite a
+    // slot the GPU is still reading (so key on the show ring, not the editor's
+    // back-buffer index).
     if (m_mappingSurfaceDrawIndex >= MAX_MAPPING_SURFACES_PER_FRAME) {
         if (!m_mappingSurfaceOverflowed) {
             std::cerr << "[drawOutputSurface] Surface limit ("
@@ -4017,7 +3990,7 @@ void D3D12Renderer::drawOutputSurface(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
         return;
     }
 
-    const uint32_t frameBase = m_currentBackBufferIndex * MAX_MAPPING_SURFACES_PER_FRAME;
+    const uint32_t frameBase = m_showRing.slot() * MAX_MAPPING_SURFACES_PER_FRAME;
     const uint32_t slotOffset = (frameBase + m_mappingSurfaceDrawIndex) * m_mappingSurfaceSlotSize;
 
     // Perspective-correct corner-pin: compute a per-corner `q` weight using
@@ -5233,21 +5206,9 @@ bool D3D12Renderer::uploadVideoFrameToSlotImmediate(uint32_t slot,
     // Record into the editor-owned copy list, NOT m_copyCommandList. The
     // show thread Resets m_copyCommandList every beginShowFrame, so a copy
     // recorded here from the editor thread would be discarded before it
-    // executes. Dedicated editor copy resources + immediate execute mirror
+    // executes. Dedicated editor copy resources + immediate execute, as in
     // uploadMeshImmediate. See ADR-0014.
-    const uint32_t ci = m_currentBackBufferIndex;
-    HRESULT hr = m_editorCopyCommandAllocators[ci]->Reset();
-    if (FAILED(hr)) {
-        std::cerr << "[D3D12Renderer] editor copy allocator Reset failed: 0x"
-                  << std::hex << hr << std::dec << std::endl;
-        return false;
-    }
-    hr = m_editorCopyCommandList->Reset(m_editorCopyCommandAllocators[ci].Get(), nullptr);
-    if (FAILED(hr)) {
-        std::cerr << "[D3D12Renderer] editor copy list Reset failed: 0x"
-                  << std::hex << hr << std::dec << std::endl;
-        return false;
-    }
+    if (!beginEditorCopy()) return false;
 
     if (!m_textureUploader->upload(m_editorCopyCommandList.Get(), slot,
                                    rgba, width, height,
@@ -5255,27 +5216,7 @@ bool D3D12Renderer::uploadVideoFrameToSlotImmediate(uint32_t slot,
         m_editorCopyCommandList->Close();
         return false;
     }
-
-    hr = m_editorCopyCommandList->Close();
-    if (FAILED(hr)) {
-        std::cerr << "[D3D12Renderer] editor copy list Close failed: 0x"
-                  << std::hex << hr << std::dec << std::endl;
-        return false;
-    }
-
-    ID3D12CommandList* copyLists[] = { m_editorCopyCommandList.Get() };
-    m_gpu->copyQueue()->ExecuteCommandLists(1, copyLists);
-    uint64_t copyValue = 0;
-    {
-        // Serialize with endShowFrame's Signal (see the mutex comment there).
-        std::lock_guard<std::mutex> lk(m_uploadFenceSignalMutex);
-        copyValue = ++m_uploadFenceValue;
-        m_gpu->copyQueue()->Signal(m_uploadFence.Get(), copyValue);
-    }
-    // Cross-queue wait: the direct queue must not sample the texture until
-    // the copy queue has finished writing it.
-    m_gpu->commandQueue()->Wait(m_uploadFence.Get(), copyValue);
-    return true;
+    return submitEditorCopy();
 }
 
 bool D3D12Renderer::copyUploadBufferToVideoTextureSlot(
@@ -5343,8 +5284,7 @@ bool D3D12Renderer::copyUploadBufferToVideoTextureSlot(
         // the gate at the end of the next frame, after the list has executed.
 
         if (m_uploadHeapPool) {
-            const uint64_t fenceValue = m_showFenceValues[m_showBackBufferIndex];
-            m_uploadHeapPool->recordCopyDone(*buf, fenceValue);
+            m_uploadHeapPool->recordCopyDone(*buf, m_showRing.currentValue());
         }
         return true;
     }
@@ -5379,15 +5319,10 @@ bool D3D12Renderer::copyUploadBufferToVideoTextureSlot(
         return false;
     }
 
-    // Stamp the fence value so the UploadHeapBuffer's shared_ptr deleter
-    // fence-waits before recycling. The DIRECT queue signals m_showFence with
-    // m_showFenceValues[m_showBackBufferIndex] at the end of endShowFrame
-    // (line ~658). That signal covers both the CopyTextureRegion recorded above
-    // AND the compositor draws that follow — so the buffer is safe to recycle
-    // once that value is completed.
+    // Stamp the buffer with the value endShowFrame will signal for this frame,
+    // so its deleter waits for the copy recorded above before recycling it.
     if (m_uploadHeapPool) {
-        const uint64_t fenceValue = m_showFenceValues[m_showBackBufferIndex];
-        m_uploadHeapPool->recordCopyDone(*buf, fenceValue);
+        m_uploadHeapPool->recordCopyDone(*buf, m_showRing.currentValue());
     }
     return true;
 }
@@ -7336,17 +7271,7 @@ uint32_t D3D12Renderer::uploadMeshImmediate(const std::vector<MeshVertex>& verti
     // One-shot copy-queue submission using the editor-thread-dedicated copy
     // command list and allocators (separate from the show thread's copy
     // resources so there is no concurrent command list recording).
-    const uint32_t ci = m_currentBackBufferIndex;
-    HRESULT hr = m_editorCopyCommandAllocators[ci]->Reset();
-    if (FAILED(hr)) {
-        std::cerr << "[MeshUploader] editor copy allocator Reset failed: " << std::hex << hr << std::endl;
-        return MeshUploader::INVALID_SLOT;
-    }
-    hr = m_editorCopyCommandList->Reset(m_editorCopyCommandAllocators[ci].Get(), nullptr);
-    if (FAILED(hr)) {
-        std::cerr << "[MeshUploader] editor copy command list Reset failed: " << std::hex << hr << std::endl;
-        return MeshUploader::INVALID_SLOT;
-    }
+    if (!beginEditorCopy()) return MeshUploader::INVALID_SLOT;
 
     uint32_t slot = m_meshUploader->uploadMesh(m_editorCopyCommandList.Get(), vertices, indices);
     if (slot == MeshUploader::INVALID_SLOT) {
@@ -7354,24 +7279,7 @@ uint32_t D3D12Renderer::uploadMeshImmediate(const std::vector<MeshVertex>& verti
         return MeshUploader::INVALID_SLOT;
     }
 
-    hr = m_editorCopyCommandList->Close();
-    if (FAILED(hr)) {
-        std::cerr << "[MeshUploader] editor copy command list Close failed: " << std::hex << hr << std::endl;
-        return MeshUploader::INVALID_SLOT;
-    }
-
-    ID3D12CommandList* copyLists[] = { m_editorCopyCommandList.Get() };
-    m_gpu->copyQueue()->ExecuteCommandLists(1, copyLists);
-    uint64_t copyValue = 0;
-    {
-        // Serialize with endShowFrame's Signal (see the mutex comment there).
-        std::lock_guard<std::mutex> lk(m_uploadFenceSignalMutex);
-        copyValue = ++m_uploadFenceValue;
-        m_gpu->copyQueue()->Signal(m_uploadFence.Get(), copyValue);
-    }
-    // Cross-queue wait: direct queue must not read the vertex/index buffers
-    // until the copy queue has finished writing them.
-    m_gpu->commandQueue()->Wait(m_uploadFence.Get(), copyValue);
+    if (!submitEditorCopy()) return MeshUploader::INVALID_SLOT;
 
     std::cout << "[MeshUploader] uploaded mesh to slot " << slot
               << " (" << vertices.size() << " verts, " << indices.size() << " indices)" << std::endl;
@@ -7384,29 +7292,10 @@ uint64_t D3D12Renderer::getMeshUploadCount() const {
 
 void D3D12Renderer::scheduleMeshSlotFree(uint32_t slot) {
     if (!m_meshUploader || slot == MeshUploader::INVALID_SLOT) return;
-    // Key on the editor fence value that will be signaled at the next
-    // endEditorFrame. m_editorRingSlot (the monotonic ring slot, NOT the
-    // swap-chain back-buffer index) is the entry in m_editorFenceValues being
-    // built this frame — moveToNextFrame signals and advances that same slot,
-    // so the deferred free must read the same key or it can free a GPU-live
-    // mesh buffer (the use-after-free class this investigation fixed).
-    //
-    // Lift the floor to GetCompletedValue() before +1. A waitForGpu() drain
-    // mid-session Signals the editor fence to (completed + 1) but deliberately
-    // does NOT update m_editorFenceValues[] (those stay owned by
-    // moveToNextFrame). So after a drain, m_editorFenceValues[slot] can lag far
-    // below the fence's completed value — and m_editorFenceValues[slot] + 1
-    // would then be <= GetCompletedValue(), so MeshUploader::onFrameBegin
-    // (reaps when fenceValue <= completed) frees the slot on the very next
-    // frame while the frame that references this mesh is still in flight: a
-    // GPU-live free (page-fault / DEVICE_HUNG class). std::max with the
-    // completed value pins the target to the value the current frame will
-    // actually signal via moveToNextFrame's own std::max, so the reap can only
-    // fire after that signal lands.
-    const uint64_t fenceValue =
-        std::max(m_editorFenceValues[m_editorRingSlot],
-                 m_editorFence->GetCompletedValue()) + 1;
-    m_meshUploader->scheduleSlotFree(slot, fenceValue);
+    // The frame being recorded may already draw this mesh, so free it once that
+    // frame has completed. Between frames this is the next frame: later than
+    // needed, never early.
+    m_meshUploader->scheduleSlotFree(slot, m_editorRing.currentValue());
 }
 
 } // namespace entity

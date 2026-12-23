@@ -38,9 +38,8 @@
  *   will be signaled when that frame's commands complete. The shared_ptr deleter
  *   then fence-waits before returning the buffer to the pool.
  *
- *   The fence value to pass is the value the command queue is about to Signal
- *   (i.e. m_showFenceValues[m_showBackBufferIndex] in D3D12Renderer::endShowFrame
- *   at the time CopyTextureRegion is recorded). See D3D12Renderer.cpp:656-658.
+ *   The fence value to pass is the one the show frame being recorded will
+ *   signal: m_showRing.currentValue() in D3D12Renderer.
  */
 
 #include <d3d12.h>
@@ -151,9 +150,8 @@ public:
     // when this frame's commands complete. The shared_ptr deleter will then wait
     // on that value before recycling the buffer.
     //
-    // fenceValueAfterCopy: the value being signaled this frame, i.e.
-    //   m_showFenceValues[m_showBackBufferIndex] before the increment in
-    //   D3D12Renderer::endShowFrame (line ~657). The pool stores it in
+    // fenceValueAfterCopy: the value the current show frame will signal
+    //   (D3D12Renderer's m_showRing.currentValue()). Stored in
     //   buf.lastCopyFenceValue.
     void recordCopyDone(UploadHeapBuffer& buf, uint64_t fenceValueAfterCopy);
 

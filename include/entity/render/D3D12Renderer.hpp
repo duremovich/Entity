@@ -13,6 +13,7 @@
 #include "entity/profile/Tracy.hpp"
 #include "entity/render/DescriptorHeapLayout.hpp"
 #include "entity/render/EditorReadGate.hpp"
+#include "entity/render/FrameFenceRing.hpp"
 #include "entity/render/IRenderer.hpp"
 #include "entity/render/RuntimeShaderCompiler.hpp"
 #include <d3d12.h>
@@ -438,6 +439,14 @@ private:
     // in-flight work may still reference the resources.
     [[nodiscard]] bool gpuIdleForDestroy();
     void moveToNextFrame();
+    // Wait until the GPU is done with the last frame that used this editor ring
+    // slot. false = device lost.
+    bool waitForEditorSlot(uint32_t slot);
+    // One-shot editor-thread upload on the copy queue: begin (false = device
+    // lost or Reset failed), record into m_editorCopyCommandList, submit
+    // (closes, executes, makes the direct queue wait for it).
+    bool beginEditorCopy();
+    bool submitEditorCopy();
 
     // Helper methods for rendering pipeline
     // Loads a DXC-precompiled shader blob from disk (shaders/<name>.cso next
@@ -541,36 +550,28 @@ private:
     ComPtr<ID3D12CommandAllocator>    m_showAllocators[FRAME_COUNT];
     ComPtr<ID3D12GraphicsCommandList> m_showCmdList;
 
-    // Separate per-role fences. Editor fence gates back-buffer reuse;
-    // show fence gates compose-target and output swap-chain resource reuse.
-    // Both submit to the same direct command queue (thread-safe for
-    // ExecuteCommandLists/Signal per D3D12 spec).
-    ComPtr<ID3D12Fence> m_editorFence;
-    uint64_t            m_editorFenceValues[FRAME_COUNT];
-    // Monotonic editor frame counter. The editor command-allocator ring AND the
-    // editor fence ring are keyed on (m_editorFrameCounter % FRAME_COUNT), the
-    // SAME key ImGui's backend uses for its per-frame VB/IB ring. Keying on
-    // GetCurrentBackBufferIndex() instead (the prior code) desynced from ImGui's
-    // ring under no-flip presents and freed a live ImGui buffer. See
-    // docs/perf/device-hung-2026-06/diagnosis.md.
+    // One fence + ring per frame loop. Each fence is signaled ONLY by its own
+    // loop (editor: moveToNextFrame, show: endShowFrame), one new value per
+    // frame; see FrameFenceRing.hpp for the rules. GPU drains use m_drainFence.
+    // The ring slot keys the command allocators, the per-frame constant-buffer
+    // rings and, on the editor side, ImGui's vertex/index buffers. It is not
+    // the swap chain's back-buffer index.
     //
-    // Slot continuity across the uint64 wrap relies on FRAME_COUNT being a
-    // power of two (2^64 is divisible by it, so (counter % FRAME_COUNT) is
-    // gap-free as counter rolls UINT64_MAX -> 0). FRAME_COUNT == 2 today; a
-    // non-power-of-two FRAME_COUNT would skip slots at the wrap boundary. If
-    // FRAME_COUNT ever becomes e.g. 3, key the slot off a separately-wrapped
-    // counter (e.g. m_slot = (m_slot + 1) % FRAME_COUNT) instead.
-    //
-    // NOT the same thing as m_editorFrameTracker (#75), which also counts
-    // editor frames: this counter increments AFTER the device-lost early
-    // return (it must stay in lockstep with ImGui's ring, which only
-    // advances on frames that render), while the tracker increments before
-    // it (its begin/end pairing must survive every early return). Merging
-    // them breaks one invariant or the other.
-    uint64_t m_editorFrameCounter = UINT64_MAX;  // ++ before first use -> 0
-    uint32_t m_editorRingSlot = 0;               // m_editorFrameCounter % FRAME_COUNT
-    ComPtr<ID3D12Fence> m_showFence;
-    uint64_t            m_showFenceValues[FRAME_COUNT];
+    // m_editorRing is NOT the same thing as m_editorFrameTracker (#75), which
+    // also counts editor frames: the ring advances AFTER the device-lost early
+    // return (it must stay in lockstep with ImGui's ring, which only advances
+    // on frames that render), while the tracker counts before it (its
+    // begin/end pairing must survive every early return).
+    ComPtr<ID3D12Fence>          m_editorFence;
+    render::FrameFenceRing<FRAME_COUNT> m_editorRing;  // editor thread only
+    ComPtr<ID3D12Fence>          m_showFence;
+    render::FrameFenceRing<FRAME_COUNT> m_showRing;    // show thread only
+    // Signaled only by drainGpuQueues, which either thread may call. The mutex
+    // keeps (increment, Signal) in order: a fence SETS its value, so signals
+    // enqueued out of order would move it backwards.
+    ComPtr<ID3D12Fence>          m_drainFence;
+    std::mutex                   m_drainFenceSignalMutex;
+    uint64_t                     m_drainFenceValue{0};
     void* m_fenceEvent;      // editor thread only (beginEditorFrame / waitForGpu)
     void* m_showFenceEvent;  // show thread only  (beginShowFrame)
 
@@ -584,9 +585,13 @@ private:
     // Show-thread copy resources (texture uploads in beginShowFrame/endShowFrame)
     ComPtr<ID3D12CommandAllocator>    m_copyCommandAllocators[FRAME_COUNT];
     ComPtr<ID3D12GraphicsCommandList> m_copyCommandList;
-    // Editor-thread copy resources (mesh uploads in uploadMeshImmediate — editor-only)
+    // Editor-thread copy resources (mesh and text uploads; beginEditorCopy /
+    // submitEditorCopy). Several uploads can happen in one editor frame, so the
+    // allocators rotate per upload and each waits for its own last submission.
     ComPtr<ID3D12CommandAllocator>    m_editorCopyCommandAllocators[FRAME_COUNT];
     ComPtr<ID3D12GraphicsCommandList> m_editorCopyCommandList;
+    uint32_t                          m_editorCopySlot{0};
+    uint64_t                          m_editorCopyFenceValues[FRAME_COUNT]{};  // m_uploadFence values
     ComPtr<ID3D12Fence>               m_uploadFence;
     std::atomic<uint64_t>             m_uploadFenceValue{0};
     bool                              m_uploadsRecordedThisFrame{false};
@@ -662,13 +667,10 @@ private:
         bool     directCaptured{false};
     };
     std::vector<PendingSlotFree> m_pendingSlotFreesShow;
-    // #89 retire witness fences. The per-frame fences can't serve as completion
-    // witnesses: endShowFrame's per-ring-slot values are DUPLICATED across
-    // consecutive in-flight frames (1,1,2,2,...), so "completed >= last
-    // signaled" can be satisfied by an older frame's identical signal while the
-    // newest still executes. These fences are signaled ONLY by the show thread's
-    // free drain with strictly monotonic private counters — one Signal enqueued
-    // on a queue completes only after all work enqueued on it beforehand.
+    // #89 retire witness fences, signaled ONLY by the show thread's free drain
+    // with private increasing counters: one Signal enqueued on a queue completes
+    // only after all work enqueued on it beforehand. (#92 may fold these into
+    // the shared retire primitive.)
     ComPtr<ID3D12Fence> m_retireDirectFence;   // direct queue: show + editor lists
     ComPtr<ID3D12Fence> m_retireCopyFence;     // copy queue: texture uploads
     uint64_t m_retireDirectValue{0};           // show-thread only
@@ -678,14 +680,6 @@ private:
     // RenderFrame built before the drain can't upload into a slot that was
     // freed and re-allocated within the same tick. Show-thread only.
     std::vector<uint32_t> m_slotsFreedThisTick;
-    // Last values signaled on the per-frame fences, used by waitForGpu to floor
-    // its drain values above every ALREADY-ENQUEUED signal (GetCompletedValue+1
-    // alone can collide with an in-flight signal's value, making the drain wait
-    // fire before later-enqueued lists finish). Atomics: each is written by its
-    // owning thread (show: endShowFrame / editor: moveToNextFrame) and read by
-    // waitForGpu from either thread.
-    std::atomic<uint64_t> m_lastSignaledShowFence{0};
-    std::atomic<uint64_t> m_lastSignaledEditorFence{0};
     // Serializes (increment m_uploadFenceValue, Signal m_uploadFence) pairs.
     // Without it the editor's immediate-upload path and the show thread's
     // endShowFrame can enqueue their Signals in the OPPOSITE order of their
@@ -1144,11 +1138,8 @@ private:
 
     // State
     // m_currentBackBufferIndex: editor thread only (beginEditorFrame / endEditorFrame).
-    // m_showBackBufferIndex:    show thread only  (beginShowFrame / endShowFrame).
-    // Both are set from GetCurrentBackBufferIndex() at the start of their respective
-    // begin calls. Never cross-access: that would be a data race.
+    // The show thread uses m_showRing.slot() instead; never cross-access.
     uint32_t m_currentBackBufferIndex;
-    uint32_t m_showBackBufferIndex{0};
     uint32_t m_rtvDescriptorSize;
     uint32_t m_width;
     uint32_t m_height;

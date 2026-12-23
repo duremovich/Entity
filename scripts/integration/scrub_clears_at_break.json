@@ -18,7 +18,7 @@
         {"type": "WaitFrames", "count": 5},
         {"type": "AssertPlayheadAtFrame", "frame": 0, "tolerance": 0},
         {"type": "Play"},
-        {"type": "WaitFrames", "count": 30},
+        {"type": "WaitSeconds", "count": 0.5},
         {"type": "AssertPlaybackState", "state": "Playing"},
         {"type": "Exit"}
     ]
