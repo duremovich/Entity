@@ -65,6 +65,9 @@ struct DecodedFrame {
     // to OcioManager::buildInputProcessor at draw time. Empty = "no
     // transform" (rendered as-is, identity OCIO path).
     std::string          ocioColorSpace;
+    // True when RGB is already multiplied by alpha, or the frame is opaque.
+    // False only for HAP variants that store straight alpha in their blocks.
+    bool                 premultiplied{true};
     std::atomic<bool>    valid{false};               // Holds-meaningful-data flag
 
     // -----------------------------------------------------------------------
@@ -109,6 +112,7 @@ struct DecodedFrame {
         , format(other.format)
         , colorSpace(other.colorSpace)
         , ocioColorSpace(other.ocioColorSpace)
+        , premultiplied(other.premultiplied)
         , valid(other.valid.load(std::memory_order_acquire))
     {}
 
@@ -124,6 +128,7 @@ struct DecodedFrame {
             format = other.format;
             colorSpace = other.colorSpace;
             ocioColorSpace = other.ocioColorSpace;
+            premultiplied = other.premultiplied;
             valid.store(other.valid.load(std::memory_order_acquire), std::memory_order_release);
         }
         return *this;
@@ -140,6 +145,7 @@ struct DecodedFrame {
         , format(other.format)
         , colorSpace(other.colorSpace)
         , ocioColorSpace(std::move(other.ocioColorSpace))
+        , premultiplied(other.premultiplied)
         , valid(other.valid.load(std::memory_order_acquire))
     {}
 
@@ -155,6 +161,7 @@ struct DecodedFrame {
             format = other.format;
             colorSpace = other.colorSpace;
             ocioColorSpace = std::move(other.ocioColorSpace);
+            premultiplied = other.premultiplied;
             valid.store(other.valid.load(std::memory_order_acquire), std::memory_order_release);
         }
         return *this;
@@ -209,6 +216,7 @@ struct DecodedFrame {
         format = TextureFormat::RGBA8_UNORM;
         colorSpace = TextureColorSpace::Linear;
         ocioColorSpace.clear();
+        premultiplied = true;
         valid.store(false, std::memory_order_release);
     }
 };

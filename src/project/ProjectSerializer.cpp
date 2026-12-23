@@ -2243,6 +2243,10 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                                 ml.blendMode = jsonToBlendMode(lj.value("blendMode", std::string{"Normal"}));
                                 ml.visible   = lj.value("visible",   true);
                             }
+                            // Generative layers used to be created with no
+                            // zOrder and saved as 0, behind every clip.
+                            if (ml.zOrder == 0 && track)
+                                ml.zOrder = Timeline::zOrderForTrack(track->trackIndex);
 
                             const std::string subKind = entryJson.value("sub_kind", "muncher");
                             if (subKind == "text") {

@@ -2205,7 +2205,6 @@ void D3D12Renderer::updateConstantBuffer(const DirectX::XMMATRIX& transform, con
     constants.opacity = opacity;
     constants.blendMode = 0;  // Normal blend mode for colored quads
     constants.colorSpace = 0; // Linear — colored quads carry no texture
-    constants.padding3 = 0.0f;
 
     memcpy(m_constantBufferData, &constants, sizeof(LayerConstants));
 }
@@ -2225,7 +2224,6 @@ void D3D12Renderer::drawColoredQuad(const DirectX::XMMATRIX& transform, const Di
     constants.opacity = opacity;
     constants.blendMode = 0;  // Normal blend mode for colored quads
     constants.colorSpace = 0; // Linear — colored quads carry no texture
-    constants.padding3 = 0.0f;
 
     // Set pipeline state
     tl_activeCmdList->SetPipelineState(m_pipelineState.Get());
@@ -2901,14 +2899,15 @@ Result D3D12Renderer::createTexturedPipelineState() {
     HRESULT hr;
 
     // ========================================
-    // Normal blend mode (standard alpha blending)
-    // Result = Src * SrcAlpha + Dst * (1 - SrcAlpha)
+    // Normal blend mode. composite_ps outputs premultiplied color, so the
+    // source factor is ONE here and in Add below.
+    // Result = Src + Dst * (1 - SrcAlpha)
     // ========================================
     D3D12_BLEND_DESC blendDescNormal = {};
     blendDescNormal.AlphaToCoverageEnable = FALSE;
     blendDescNormal.IndependentBlendEnable = FALSE;
     blendDescNormal.RenderTarget[0].BlendEnable = TRUE;
-    blendDescNormal.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    blendDescNormal.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
     blendDescNormal.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
     blendDescNormal.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
     blendDescNormal.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
@@ -2925,17 +2924,18 @@ Result D3D12Renderer::createTexturedPipelineState() {
 
     // ========================================
     // Add blend mode (additive blending)
-    // Result = Src * SrcAlpha + Dst
+    // Result = Src + Dst. Alpha accumulates like Normal so it cannot pass 1:
+    // output opacity and soft edges multiply by it downstream.
     // ========================================
     D3D12_BLEND_DESC blendDescAdd = {};
     blendDescAdd.AlphaToCoverageEnable = FALSE;
     blendDescAdd.IndependentBlendEnable = FALSE;
     blendDescAdd.RenderTarget[0].BlendEnable = TRUE;
-    blendDescAdd.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    blendDescAdd.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
     blendDescAdd.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
     blendDescAdd.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
     blendDescAdd.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-    blendDescAdd.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+    blendDescAdd.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
     blendDescAdd.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
     blendDescAdd.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 
@@ -3158,29 +3158,33 @@ static bool isShaderBlendMode(BlendMode mode) {
     }
 }
 
-void D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
+bool D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
                                      const DirectX::XMMATRIX& transform,
                                      float opacity,
                                      BlendMode blendMode,
-                                     TextureColorSpace colorSpace,
-                                     const std::string& ocioColorSpace,
+                                     const QuadSource& source,
                                      const DirectX::XMFLOAT4& uvRect) {
     if (!m_initialized || textureSrv.ptr == 0) {
-        return;
+        return false;
     }
     // No active command list on this thread: begin*Frame reported the frame
     // could not be recorded (device lost). Skip instead of dereferencing.
-    if (!tl_activeCmdList) return;
+    if (!tl_activeCmdList) return false;
 
     // Phase C.12 #6 — per-call OCIO input processor selection. The renderer
     // looks up an input transform from the per-clip OCIO color-space name
     // and lazy-builds the matching PSO set. Empty name + no global default
     // fall back to the offline-compiled PSOs (no input transform).
+    // Draws into a layer target stop at kLayerColorSpace, because the later
+    // screen draw applies the rest; converting to ACEScg here would do it twice.
+    const bool toLayer = source.target == QuadSource::Target::Layer;
     std::shared_ptr<const OcioGpuProcessor> activeInput;
-    if (m_ocioManager && !ocioColorSpace.empty()) {
-        activeInput = m_ocioManager->buildInputProcessor(ocioColorSpace, "ACEScg");
+    if (m_ocioManager && !source.ocioColorSpace.empty() &&
+        !(toLayer && source.ocioColorSpace == kLayerColorSpace)) {
+        activeInput = m_ocioManager->buildInputProcessor(
+            source.ocioColorSpace, toLayer ? kLayerColorSpace : "ACEScg");
     }
-    if (!activeInput) activeInput = m_activeInputProcessor;
+    if (!activeInput && !toLayer) activeInput = m_activeInputProcessor;
 
     // Build constants structure with white color (texture provides the color)
     LayerConstants constants;
@@ -3188,8 +3192,8 @@ void D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     constants.color = DirectX::XMFLOAT4(1.0f, 1.0f, 1.0f, 1.0f);
     constants.opacity = opacity;
     constants.blendMode = static_cast<uint32_t>(blendMode);  // Pass blend mode to shader
-    constants.colorSpace = static_cast<uint32_t>(colorSpace); // 0=Linear, 1=YCoCg_scaled
-    constants.padding3 = 0.0f;
+    constants.colorSpace = static_cast<uint32_t>(source.colorSpace); // 0=Linear, 1=YCoCg_scaled
+    constants.sourcePremultiplied = source.premultiplied ? 1u : 0u;
     constants.uvRect = uvRect;  // ADR-0021 M3 Tiled source crop; identity = pre-M3 behavior
 
     // Ensure the shader-visible heap is bound regardless of which path we take.
@@ -3263,7 +3267,7 @@ void D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
         tl_activeCmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         tl_activeCmdList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
         tl_activeCmdList->DrawInstanced(4, 1, 0, 0);
-        return;
+        return true;
     }
 
     // ------------------------------------------------------------------------
@@ -3304,6 +3308,7 @@ void D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     tl_activeCmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     tl_activeCmdList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
     tl_activeCmdList->DrawInstanced(4, 1, 0, 0);
+    return true;
 }
 
 // ============================================================================
@@ -4387,7 +4392,7 @@ bool D3D12Renderer::resizeComposeTarget(uint32_t slot, uint32_t width, uint32_t 
     return true;
 }
 
-void D3D12Renderer::beginComposeTarget(uint32_t slot) {
+void D3D12Renderer::beginComposeTarget(uint32_t slot, bool transparent) {
     if (slot >= m_composeTargets.size() || !m_composeTargets[slot].ready) {
         return;
     }
@@ -4413,8 +4418,7 @@ void D3D12Renderer::beginComposeTarget(uint32_t slot) {
     // Set compose target as render target
     tl_activeCmdList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
 
-    // Clear to black (compose target background)
-    const float clearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const float clearColor[4] = { 0.0f, 0.0f, 0.0f, transparent ? 0.0f : 1.0f };
     tl_activeCmdList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
 
     // Set viewport and scissor for compose target
@@ -5410,17 +5414,16 @@ void D3D12Renderer::drawColoredQuad(const glm::mat4& transform,
                     opacity);
 }
 
-void D3D12Renderer::drawTexturedQuad(TextureRef texture,
+bool D3D12Renderer::drawTexturedQuad(TextureRef texture,
                                       const glm::mat4& transform,
                                       float opacity,
                                       BlendMode blendMode,
-                                      TextureColorSpace colorSpace,
-                                      const std::string& ocioColorSpace,
+                                      const QuadSource& source,
                                       const glm::vec4& uvRect) {
     const D3D12_GPU_DESCRIPTOR_HANDLE srv = resolveTextureHandle(texture);
-    if (srv.ptr == 0) return;  // Invalid or unready texture — drop silently
+    if (srv.ptr == 0) return false;  // Invalid or unready texture
     const DirectX::XMFLOAT4 xmUvRect{uvRect.x, uvRect.y, uvRect.z, uvRect.w};
-    drawTexturedQuad(srv, glmToXm(transform), opacity, blendMode, colorSpace, ocioColorSpace, xmUvRect);
+    return drawTexturedQuad(srv, glmToXm(transform), opacity, blendMode, source, xmUvRect);
 }
 
 void D3D12Renderer::drawOutputSurface(TextureRef texture,
@@ -5845,10 +5848,12 @@ bool D3D12Renderer::loadOcioShaderSources() {
     m_compositePsSource       = loadShaderSourceFromExeDir("composite_ps.hlsl");
     m_compositeBlendPsSource  = loadShaderSourceFromExeDir("composite_blend_ps.hlsl");
     m_mappingSurfacePsSource  = loadShaderSourceFromExeDir("mapping_surface_ps.hlsl");
+    m_meshTrianglePsSource    = loadShaderSourceFromExeDir("mesh_triangle_ps.hlsl");
     m_acesCapturePsSource     = loadShaderSourceFromExeDir("aces_capture_ps.hlsl");
     return !m_compositePsSource.empty()
         && !m_compositeBlendPsSource.empty()
         && !m_mappingSurfacePsSource.empty()
+        && !m_meshTrianglePsSource.empty()
         && !m_acesCapturePsSource.empty();
 }
 
@@ -5866,6 +5871,7 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
     m_ocioManager = mgr;
     m_ocioCompositePsoCache.clear();
     m_ocioMappingSurfacePsoCache.clear();
+    m_meshTriPipelineState.Reset();  // rebuilt lazily with the new display transform
     m_ocioCapturePipelineState.Reset();
     m_activeInputProcessor.reset();
     m_activeDisplayProcessor.reset();
@@ -6014,7 +6020,7 @@ D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
     auto rtNormal = []{
         D3D12_BLEND_DESC b = {};
         b.RenderTarget[0].BlendEnable = TRUE;
-        b.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        b.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
         b.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
         b.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
         b.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
@@ -6026,11 +6032,11 @@ D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
     auto rtAdd = []{
         D3D12_BLEND_DESC b = {};
         b.RenderTarget[0].BlendEnable = TRUE;
-        b.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        b.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
         b.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
         b.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
         b.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-        b.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+        b.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
         b.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
         b.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         return b;
@@ -6281,8 +6287,14 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     // Root signature:
     //  [0] 32-bit constants (b0): 6 × float4 = 24 DWORDs (3 verts + 3 UVs)
     //  [1] descriptor table for texture SRV (t0)
+    //  [2] 32-bit constants (b1): brightness, gamma
     //  static sampler s0
-    D3D12_ROOT_PARAMETER rootParams[2] = {};
+    D3D12_ROOT_PARAMETER rootParams[3] = {};
+    rootParams[2].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rootParams[2].Constants.ShaderRegister = 1;
+    rootParams[2].Constants.RegisterSpace  = 0;
+    rootParams[2].Constants.Num32BitValues = 2;
+    rootParams[2].ShaderVisibility         = D3D12_SHADER_VISIBILITY_PIXEL;
     rootParams[0].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rootParams[0].Constants.ShaderRegister = 0;
     rootParams[0].Constants.RegisterSpace  = 0;
@@ -6313,7 +6325,7 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc = {};
-    rsDesc.NumParameters     = 2;
+    rsDesc.NumParameters     = 3;
     rsDesc.pParameters       = rootParams;
     rsDesc.NumStaticSamplers = 1;
     rsDesc.pStaticSamplers   = &sampler;
@@ -6336,14 +6348,41 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     if (loadCompiledShader(L"shaders/mesh_triangle_vs.cso", &vs) != Result::Success) {
         std::cerr << "[MeshTri] missing mesh_triangle_vs.cso\n"; return false;
     }
-    if (loadCompiledShader(L"shaders/mesh_triangle_ps.cso", &ps) != Result::Success) {
-        std::cerr << "[MeshTri] missing mesh_triangle_ps.cso\n"; return false;
+    // Same display transform as the mapping-surface path. The offline .cso
+    // (gamma only) is the fallback, as it is there.
+    ComPtr<IDxcBlob> ocioPs;
+    D3D12_SHADER_BYTECODE psBytecode = {};
+    if (m_activeDisplayProcessor && !m_meshTrianglePsSource.empty()) {
+        namespace fs = std::filesystem;
+        wchar_t exeBuf[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+        const fs::path includeDir = (n > 0 && n < MAX_PATH)
+            ? fs::path(exeBuf).parent_path() / L"shaders" : fs::path();
+        const std::vector<std::wstring> includeDirs{ includeDir.wstring() };
+        const std::vector<std::wstring> defines{
+            makeDxcDefineFlag("ENTITY_OCIO_DISPLAY_FN", m_activeDisplayProcessor->functionName()) };
+        auto blob = m_runtimeCompiler.compileAndCache(
+            spliceOcioFunction(m_activeDisplayProcessor->shaderText(), m_meshTrianglePsSource),
+            "PSMain", "ps_6_0", includeDirs, defines);
+        if (blob.success) {
+            ocioPs = blob.blob;
+            psBytecode = { ocioPs->GetBufferPointer(), ocioPs->GetBufferSize() };
+        } else {
+            std::cerr << "[MeshTri] OCIO compile failed; projector meshes will have no "
+                         "display transform:\n" << blob.errors << "\n";
+        }
+    }
+    if (!ocioPs) {
+        if (loadCompiledShader(L"shaders/mesh_triangle_ps.cso", &ps) != Result::Success) {
+            std::cerr << "[MeshTri] missing mesh_triangle_ps.cso\n"; return false;
+        }
+        psBytecode = { ps->GetBufferPointer(), ps->GetBufferSize() };
     }
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
     psoDesc.pRootSignature  = m_meshTriRootSignature.Get();
     psoDesc.VS              = { vs->GetBufferPointer(), vs->GetBufferSize() };
-    psoDesc.PS              = { ps->GetBufferPointer(), ps->GetBufferSize() };
+    psoDesc.PS              = psBytecode;
     psoDesc.RasterizerState.FillMode              = D3D12_FILL_MODE_SOLID;
     psoDesc.RasterizerState.CullMode              = D3D12_CULL_MODE_NONE; // CPU does backface check
     psoDesc.RasterizerState.FrontCounterClockwise = FALSE;
@@ -6368,7 +6407,9 @@ bool D3D12Renderer::createMeshTrianglePSO() {
 
 void D3D12Renderer::drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
                                       const glm::vec2 verts[3],
-                                      const glm::vec2 uvs[3]) {
+                                      const glm::vec2 uvs[3],
+                                      float brightness,
+                                      float gamma) {
     if (!m_initialized || textureSrv.ptr == 0) return;
     // No active command list on this thread: begin*Frame reported the frame
     // could not be recorded (device lost). Skip instead of dereferencing.
@@ -6395,6 +6436,8 @@ void D3D12Renderer::drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     tl_activeCmdList->SetPipelineState(m_meshTriPipelineState.Get());
     tl_activeCmdList->SetGraphicsRootSignature(m_meshTriRootSignature.Get());
     tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 24, constants, 0);
+    const float pixelConstants[2] = { brightness, gamma };
+    tl_activeCmdList->SetGraphicsRoot32BitConstants(2, 2, pixelConstants, 0);
 
     ID3D12DescriptorHeap* heaps[] = { m_imguiSrvHeap.Get() };
     tl_activeCmdList->SetDescriptorHeaps(1, heaps);
@@ -6406,10 +6449,12 @@ void D3D12Renderer::drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
 
 void D3D12Renderer::drawMeshTriangle(TextureRef texture,
                                       const glm::vec2 verts[3],
-                                      const glm::vec2 uvs[3]) {
+                                      const glm::vec2 uvs[3],
+                                      float brightness,
+                                      float gamma) {
     const D3D12_GPU_DESCRIPTOR_HANDLE srv = resolveTextureHandle(texture);
     if (srv.ptr == 0) return;
-    drawMeshTriangle(srv, verts, uvs);
+    drawMeshTriangle(srv, verts, uvs, brightness, gamma);
 }
 
 // Show-thread overlay draw. Records on tl_activeCmdList, which is the show

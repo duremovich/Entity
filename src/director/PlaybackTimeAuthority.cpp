@@ -955,6 +955,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
             ce.opacity   = layer->getOpacity();
             ce.blendMode = static_cast<int>(layer->blendMode);
             ce.zOrder    = layer->zOrder;
+            ce.visible   = layer->visible;
         }
 
         // AnimatedProperties → BakedTrack snapshot. Show thread evaluates
@@ -1055,6 +1056,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         snap.duration     = layer.duration;
 
         if (const auto* ml = m_registry.try_get<MediaLayer>(entity)) {
+            if (!ml->visible) continue;
             snap.opacity   = ml->opacity;
             snap.blendMode = static_cast<int>(ml->blendMode);
             snap.zOrder    = ml->zOrder;
@@ -1578,6 +1580,7 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
         c.entity                = ac.entity;
         c.targetScreen          = ac.targetScreen;
         const auto* ce = findCatalog(ac.entity);
+        if (ce && !ce->visible) continue;
         if (ce) {
             fillRoutes(c, ce->routes, ce->mode, ac.targetScreen);
         } else {

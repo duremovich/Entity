@@ -158,7 +158,7 @@ public:
 
     uint32_t   createComposeTarget(uint32_t width, uint32_t height) override;
     bool       resizeComposeTarget(uint32_t slot, uint32_t width, uint32_t height) override;
-    void       beginComposeTarget(uint32_t slot = 0) override;
+    void       beginComposeTarget(uint32_t slot, bool transparent) override;
     void       endComposeTarget() override;
     TextureRef getComposeTargetTexture(uint32_t slot = 0) const override;
     void*      getComposeTargetTextureID(uint32_t slot = 0) const override;
@@ -171,12 +171,11 @@ public:
                           const glm::vec4& color,
                           float opacity) override;
 
-    void drawTexturedQuad(TextureRef texture,
+    bool drawTexturedQuad(TextureRef texture,
                            const glm::mat4& transform,
                            float opacity,
                            BlendMode blendMode = BlendMode::Normal,
-                           TextureColorSpace colorSpace = TextureColorSpace::Linear,
-                           const std::string& ocioColorSpace = std::string(),
+                           const QuadSource& source = QuadSource{},
                            const glm::vec4& uvRect = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f)) override;
 
     void drawOutputSurface(TextureRef texture,
@@ -292,11 +291,13 @@ public:
     // TextureRef variant — IRenderer override.
     void     drawMeshTriangle(TextureRef texture,
                               const glm::vec2 verts[3],
-                              const glm::vec2 uvs[3]) override;
+                              const glm::vec2 uvs[3],
+                              float brightness, float gamma) override;
     // D3D12-native variant.
     void     drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
                               const glm::vec2 verts[3],
-                              const glm::vec2 uvs[3]);
+                              const glm::vec2 uvs[3],
+                              float brightness, float gamma);
 
     // Per-layer effect pass (issue #54). See IRenderer comment for contract.
     using IRenderer::drawEffectPass;  // keep the single-input convenience visible
@@ -381,12 +382,11 @@ public:
                                 uint32_t expectedGeneration = UINT32_MAX);
 
     /** Draw a textured quad with D3D12 SRV + XMMATRIX. Legacy. */
-    void drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
+    bool drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
                           const DirectX::XMMATRIX& transform,
                           float opacity,
                           BlendMode blendMode = BlendMode::Normal,
-                          TextureColorSpace colorSpace = TextureColorSpace::Linear,
-                          const std::string& ocioColorSpace = std::string(),
+                          const QuadSource& source = QuadSource{},
                           const DirectX::XMFLOAT4& uvRect = DirectX::XMFLOAT4(0.0f, 0.0f, 1.0f, 1.0f));
 
     /** Draw a mapping surface with D3D12 SRV + XMFLOAT args. Legacy. */
@@ -851,7 +851,7 @@ private:
         float opacity;
         uint32_t blendMode;    // 0=Normal, 1=Add, 2=Multiply, 3=Screen, ...
         uint32_t colorSpace;   // 0=Linear, 1=YCoCg_scaled (matches TextureColorSpace + COLOR_SPACE_* in common.hlsli)
-        float padding3;
+        uint32_t sourcePremultiplied{0};  // see sampleLayerTexture in common.hlsli
         // Source-UV crop for content-routing Tiled mode (ADR-0021 M3). Identity
         // (0,0,1,1) = full source; non-identity sub-region carves a feed-map
         // slice. Applied in composite_vs.hlsl as
@@ -1088,6 +1088,7 @@ private:
     // Mesh-triangle PSO (proper barycentric UV for projector output mesh rendering).
     ComPtr<ID3D12RootSignature>  m_meshTriRootSignature;
     ComPtr<ID3D12PipelineState>  m_meshTriPipelineState;
+    std::string m_meshTrianglePsSource;
     bool createMeshTrianglePSO();
     bool createCalibrationOverlayPSO();
     bool tonemapAndReadbackComposeTarget(uint32_t slot,

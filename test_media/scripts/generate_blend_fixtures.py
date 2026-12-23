@@ -26,16 +26,18 @@ SIZE = 64
 ROOT = Path(__file__).resolve().parent.parent
 
 FIXTURES = {
-    "blend_bg": (0.50, 0.25, 0.75),
-    "blend_fg": (0.40, 0.60, 0.20),
+    "blend_bg": (0.50, 0.25, 0.75, 1.0),
+    "blend_fg": (0.40, 0.60, 0.20, 1.0),
+    "half_white": (1.0, 1.0, 1.0, 128 / 255),  # layer_alpha_png.json
 }
 
 
 def main() -> None:
-    for name, (r, g, b) in FIXTURES.items():
+    for name, (r, g, b, a) in FIXTURES.items():
         out_dir = ROOT / name
         out_dir.mkdir(parents=True, exist_ok=True)
-        color = (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)), 255)
+        color = (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)),
+                 int(round(a * 255)))
         img = Image.new("RGBA", (SIZE, SIZE), color)
         out = out_dir / "frame_000.png"
         img.save(out, format="PNG", optimize=True)

@@ -22,7 +22,7 @@ cbuffer LayerConstants : register(b0) {
     float opacity;          // Layer opacity (0.0 - 1.0)
     uint blendMode;         // Blend mode: 0=Normal, 1=Add, 2=Multiply, 3=Screen, ...
     uint colorSpace;        // Texture colour space: 0=Linear, 1=YCoCg_scaled (HAP Q)
-    float padding3;
+    uint sourcePremultiplied; // 1 = texture RGB is already multiplied by its alpha
     // Source-UV crop (ADR-0021 M3 Tiled mode). xy = uv offset, zw = uv size.
     // Identity (0,0,1,1) = full source frame. Applied in composite_vs as
     // `output.texCoord = input.texCoord * uvRect.zw + uvRect.xy`.
@@ -68,6 +68,9 @@ float4 decodeHapQ(float4 sampled) {
     return float4(Y + Co - Cg, Y + Cg, Y - Co - Cg, 1.0);
 }
 
+// Always returns STRAIGHT alpha, whatever the texture stores; the caller
+// premultiplies on output.
+//
 // Sample the layer texture and apply colour-space conversion if the cbuffer
 // hint says so. Branches on a uniform; modern GPUs handle this in hardware
 // dynamic branching with no per-pixel cost.
@@ -88,6 +91,11 @@ float4 sampleLayerTexture(Texture2D tex, SamplerState samp, float2 uv) {
     float4 raw = tex.Sample(samp, uv);
     if (colorSpace == COLOR_SPACE_YCOCG_SCALED) {
         raw = decodeHapQ(raw);
+    } else if (sourcePremultiplied != 0) {
+        // Undo the multiply first: the OCIO transform can be nonlinear, so it
+        // must see the actual colour. Filtering already happened, on
+        // premultiplied texels, which is what keeps soft edges clean.
+        raw.rgb = raw.a > 1e-5 ? raw.rgb / raw.a : float3(0.0, 0.0, 0.0);
     }
 #ifdef ENTITY_OCIO_INPUT_FN
     raw = ENTITY_OCIO_INPUT_FN(raw);

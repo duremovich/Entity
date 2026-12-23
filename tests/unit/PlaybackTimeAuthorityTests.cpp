@@ -1,11 +1,18 @@
 #include <gtest/gtest.h>
 
 #include "entity/components/Clip.hpp"
+#include "entity/components/GenerativeLayer.hpp"
+#include "entity/components/Layer.hpp"
+#include "entity/components/MediaLayer.hpp"
+#include "entity/components/TextLayerState.hpp"
+#include "entity/components/Transform.hpp"
 #include "entity/components/VideoTexture.hpp"
 #include "entity/director/PlaybackTimeAuthority.hpp"
 #include "entity/timeline/Timeline.hpp"
 
 #include <entt/entt.hpp>
+
+#include <algorithm>
 
 using namespace entity;
 
@@ -468,6 +475,56 @@ TEST_F(PlaybackTimeAuthorityTest,
     // Past extendedEnd (60).
     EXPECT_FALSE(auth.isClipActiveAtFrame(c, 60));
     EXPECT_FALSE(auth.isClipActiveAtFrame(c, 100));
+}
+
+// MediaLayer::visible (#116): a hidden layer is left out of the draw list, but
+// a hidden clip stays active so its decode and audio carry on.
+TEST_F(PlaybackTimeAuthorityTest, HiddenLayers_AreNotDrawn) {
+    timeline.setFrameRate(30.0);
+    auto addLayer = [&](bool generative) {
+        const auto e = registry.create();
+        auto& lay = registry.emplace<Layer>(e);
+        lay.startFrame = 0;
+        lay.duration   = 100;
+        registry.emplace<MediaLayer>(e);
+        registry.emplace<Transform>(e);
+        if (generative) {
+            lay.kind = Layer::Kind::Generative;
+            registry.emplace<GenerativeLayer>(e);
+            registry.emplace<TextLayerState>(e);
+        } else {
+            fillClip(registry.emplace<Clip>(e), 0, 100, 100, 30.0);
+            auto& vt = registry.emplace<VideoTexture>(e);
+            vt.descriptorSlot = 3;
+        }
+        return e;
+    };
+    const auto clip = addLayer(false);
+    const auto text = addLayer(true);
+    timeline.seekToFrame(10);
+
+    auto drawn = [&](entt::entity e, bool* active = nullptr) {
+        bus::SceneSnapshot scene;
+        auth.buildSceneSnapshot(scene);
+        bus::RenderFrame frame;
+        auth.buildRenderFrame(frame, scene);
+        const auto id = static_cast<std::uint64_t>(e);
+        if (active) {
+            *active = std::any_of(frame.activeClips.begin(), frame.activeClips.end(),
+                                  [&](const auto& c) { return c.entity == id; });
+        }
+        return std::any_of(frame.contentLayers.begin(), frame.contentLayers.end(),
+                           [&](const auto& c) { return c.entity == id; });
+    };
+    EXPECT_TRUE(drawn(clip));
+    EXPECT_TRUE(drawn(text));
+
+    registry.get<MediaLayer>(clip).visible = false;
+    registry.get<MediaLayer>(text).visible = false;
+    bool active = false;
+    EXPECT_FALSE(drawn(clip, &active));
+    EXPECT_TRUE(active);
+    EXPECT_FALSE(drawn(text));
 }
 
 // --- Crossfade pop: live generative-layer membership re-filter -----------

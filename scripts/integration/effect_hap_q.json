@@ -1,0 +1,17 @@
+{
+    "version": 1,
+    "description": "Effects on HAP Q receive decoded RGB, not raw YCoCg (#114). Inverts a HapY clip; sampling the undecoded texture gives a completely different image.",
+    "commands": [
+        {"type": "AddScreen", "name": "AlphaScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/hap_gradient_q/test.mov", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SeekToFrame", "frame": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AddEffect", "trackIndex": 0, "clipIndex": 0, "kindStableId": "core.invert"},
+        {"type": "SetEffectFloatParam", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "amount", "value": 1.0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/hap_q_invert.hash", "goldenFilepath": "tests/goldens/layer_alpha/hap_q_invert.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Exit"}
+    ]
+}

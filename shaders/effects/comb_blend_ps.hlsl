@@ -19,8 +19,8 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
     int   mode    = asint(g_params[0].x);  // Enum slots are bit-cast ints
     float opacity = saturate(g_params[1].x);
 
-    float4 a = sampleInput(i.uv);
-    float4 b = sampleInput1(i.uv);
+    float4 a = unpremultiply(sampleInput(i.uv));
+    float4 b = unpremultiply(sampleInput1(i.uv));
 
     float3 blended;
     switch (mode) {
@@ -34,5 +34,8 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
 
     // B's own alpha gates its contribution; opacity scales it.
     float w = saturate(b.a * opacity);
-    return float4(lerp(a.rgb, blended, w), max(a.a, b.a * opacity));
+    // Where A is transparent there is nothing to blend with, so B shows as
+    // itself. Then a normal premultiplied "over".
+    float3 src = lerp(b.rgb, blended, a.a);
+    return float4(lerp(a.rgb * a.a, src, w), a.a + w * (1.0f - a.a));
 }

@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "description": "Premultiplied decoder output (#113). A white PNG at 50% alpha over black must match layer_alpha_solid's grey, so it shares that golden. The same clip with a passthrough effect (blur radius 0) must match too: effects receive decoded, premultiplied input (#114).",
+    "commands": [
+        {"type": "AddScreen", "name": "AlphaScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/half_white/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/png.hash", "goldenFilepath": "tests/goldens/layer_alpha/half_grey.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AddEffect", "trackIndex": 0, "clipIndex": 0, "kindStableId": "core.gaussian_blur"},
+        {"type": "SetEffectFloatParam", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "radius", "value": 0.0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/png_effect.hash", "goldenFilepath": "tests/goldens/layer_alpha/half_grey.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Exit"}
+    ]
+}

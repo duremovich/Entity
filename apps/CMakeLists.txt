@@ -72,6 +72,8 @@ function(entity_compile_shader SHADER_FILE STAGE ENTRY SM)
             ${SRC}
         DEPENDS ${SRC}
                 "${ENTITY_SHADER_SOURCE_DIR}/common.hlsli"
+                "${ENTITY_SHADER_SOURCE_DIR}/mapping_surface.hlsli"
+                "${ENTITY_SHADER_SOURCE_DIR}/display_output.hlsli"
                 "${ENTITY_SHADER_SOURCE_DIR}/effects/_effect_common.hlsli"
         COMMENT "DXC ${SHADER_FILE} -> ${NAME_WE}.cso (${STAGE}_${SM})"
         VERBATIM
@@ -162,9 +164,11 @@ set(_ENTITY_RUNTIME_SHADER_SOURCES
     composite_ps.hlsl
     composite_blend_ps.hlsl
     mapping_surface_ps.hlsl
+    mesh_triangle_ps.hlsl
     aces_capture_ps.hlsl
     common.hlsli
     mapping_surface.hlsli
+    display_output.hlsli
 )
 foreach(_src IN LISTS _ENTITY_RUNTIME_SHADER_SOURCES)
     add_custom_command(

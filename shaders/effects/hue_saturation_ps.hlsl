@@ -50,7 +50,7 @@ float3 hslToRgb(float3 hsl) {
 }
 
 float4 PSMain(EffectVSOut i) : SV_TARGET {
-    float4 c = sampleInput(i.uv);
+    float4 c = unpremultiply(sampleInput(i.uv));
     float hueShift   = g_params[0].x / 360.0f;  // degrees → [0, 1]
     float satOffset  = g_params[1].x;
     float lightShift = g_params[2].x;
@@ -61,5 +61,5 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
     hsl.z = saturate(hsl.z + lightShift);
 
     c.rgb = saturate(hslToRgb(hsl));
-    return c;
+    return premultiply(c);
 }

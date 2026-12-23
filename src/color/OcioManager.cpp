@@ -336,7 +336,11 @@ OcioManager::buildInputProcessor(const std::string& srcColorSpace,
     }
     if (!processor) return nullptr;
 
-    const std::string mangled  = mangleForHlsl(srcColorSpace);
+    // The renderer keys its PSO caches on the function name, so transforms to
+    // anything but the default working space need a name of their own.
+    const std::string mangled  = workingSpace == "ACEScg"
+        ? mangleForHlsl(srcColorSpace)
+        : mangleForHlsl(srcColorSpace) + "_to_" + mangleForHlsl(workingSpace);
     const std::string fnName   = std::string(kFunctionInputPrefix)   + mangled;
     const std::string resPrefix = std::string("ocio_input_") + mangled + "_";
     auto baked = bakeProcessor(processor, fnName, resPrefix);

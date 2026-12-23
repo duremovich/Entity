@@ -20,5 +20,5 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
     float  span = 0.5f * (abs(dir.x) + abs(dir.y));
     t = saturate(t / max(span * 2.0f, 1e-5f) + 0.5f);
 
-    return lerp(colorA, colorB, t);
+    return premultiply(lerp(colorA, colorB, t));
 }

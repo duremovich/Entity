@@ -22,5 +22,5 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
             + sin(length(p - scale * 0.5f) * 1.3f - t);
     v = 0.5f + 0.5f * sin(v * 1.57079632f);  // fold into [0, 1]
 
-    return lerp(colorA, colorB, v);
+    return premultiply(lerp(colorA, colorB, v));
 }

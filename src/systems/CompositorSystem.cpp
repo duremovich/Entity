@@ -76,7 +76,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
             const std::uint32_t slot = ensureGenerativeRenderTarget(gl);
             if (slot == UINT32_MAX) continue;
 
-            m_renderer->beginComposeTarget(slot);
+            m_renderer->beginComposeTarget(slot, /*transparent=*/true);
             // Caller draws into the layer's RT in layer-local NDC; the
             // UV-space transform travels separately on the matching
             // ContentLayerSnapshot and is applied in PASS 2.
@@ -216,12 +216,50 @@ void CompositorSystem::update(bus::RenderFrame& rf,
             // Compose sources (generative/solid RTs) were written by PASS 1
             // THIS frame — sample the write sub, not the one-frame-old
             // stable sub.
-            const TextureRef sourceRef =
+            TextureRef sourceRef =
                 (cl.sourceSlot < 0) ? TextureRef::invalid()
                 : (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video)
                     ? TextureRef::video(static_cast<std::uint32_t>(cl.sourceSlot),
                                         cl.sourceGeneration)  // #90 draw guard
                     : TextureRef::composeWrite(static_cast<std::uint32_t>(cl.sourceSlot));
+
+            // Effects expect premultiplied kLayerColorSpace input. Generative
+            // targets already are; a video texture may be YCoCg (HAP Q),
+            // display-encoded (PNG) or straight-alpha (HAP Alpha), so decode
+            // it into a scratch target first. Plain video skips this pass.
+            std::uint32_t decodedSource = UINT32_MAX;
+            if (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video &&
+                cl.sourceSlot >= 0 && m_playbackPresenter) {
+                bool readsSource = false;
+                for (int i = 0; i < stepCount && !readsSource; ++i) {
+                    int ins[kMaxEffectInputs];
+                    const int n = inputsOf(i, ins);
+                    for (int s = 0; s < n; ++s) readsSource |= (ins[s] == -1);
+                }
+                const auto& d = m_playbackPresenter->displayState(
+                    static_cast<entt::entity>(cl.entity));
+                const bool needsDecode =
+                    d.colorSpace != TextureColorSpace::Linear || !d.premultiplied ||
+                    (!d.ocioColorSpace.empty() && d.ocioColorSpace != kLayerColorSpace);
+                if (readsSource && needsDecode) {
+                    decodedSource = acquireEffectScratch(rtW, rtH);
+                    if (decodedSource == UINT32_MAX) continue;  // PASS 2 draws the raw source
+                    QuadSource src;
+                    src.colorSpace     = d.colorSpace;
+                    src.ocioColorSpace = d.ocioColorSpace;
+                    src.premultiplied  = d.premultiplied;
+                    src.target         = QuadSource::Target::Layer;
+                    m_renderer->beginComposeTarget(decodedSource, /*transparent=*/true);
+                    const bool drew = m_renderer->drawTexturedQuad(
+                        sourceRef, glm::mat4(1.0f), 1.0f, BlendMode::Normal, src);
+                    m_renderer->endComposeTarget();
+                    if (!drew) {
+                        releaseEffectScratch(decodedSource);
+                        continue;
+                    }
+                    sourceRef = TextureRef::composeWrite(decodedSource);
+                }
+            }
 
             std::vector<std::uint32_t> results(
                 static_cast<std::size_t>(stepCount), UINT32_MAX);
@@ -259,7 +297,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                 }
                 results[static_cast<std::size_t>(i)] = out;
 
-                m_renderer->beginComposeTarget(out);
+                m_renderer->beginComposeTarget(out, /*transparent=*/true);
                 const bool drew = m_renderer->drawEffectPass(
                     inputRefs,
                     static_cast<std::size_t>(std::max(nIn, 1)),
@@ -287,6 +325,8 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                     }
                 }
             }
+
+            if (decodedSource != UINT32_MAX) releaseEffectScratch(decodedSource);
 
             if (!aborted &&
                 results[static_cast<std::size_t>(outputStep)] != UINT32_MAX) {
@@ -322,7 +362,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
             if (screenSlot == UINT32_MAX) continue;
 
             const std::uint64_t screenId = screenSnap.entity;
-            m_renderer->beginComposeTarget(screenSlot);
+            m_renderer->beginComposeTarget(screenSlot, /*transparent=*/false);
 
             // rf.contentLayers is pre-sorted by zOrder ascending in
             // PlaybackTimeAuthority::buildRenderFrame.
@@ -368,8 +408,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                 // produced output yet for that layer, so we skip rather
                 // than flash a debug color over the screen.
                 TextureRef tex = TextureRef::invalid();
-                TextureColorSpace colorSpace = TextureColorSpace::Linear;
-                std::string ocioColorSpace;
+                QuadSource source;  // defaults fit every compose-target source
                 // If PASS 1.5 produced a post-effects RT, PASS 2 reads
                 // from it (always Compose, linear) — via the write sub,
                 // since the chain rendered it THIS frame and scratch slots
@@ -393,8 +432,9 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                             if (m_playbackPresenter) {
                                 const auto& d = m_playbackPresenter->displayState(
                                     static_cast<entt::entity>(cl.entity));
-                                colorSpace     = d.colorSpace;
-                                ocioColorSpace = d.ocioColorSpace;
+                                source.colorSpace     = d.colorSpace;
+                                source.ocioColorSpace = d.ocioColorSpace;
+                                source.premultiplied  = d.premultiplied;
                             }
                             break;
                         case bus::ContentLayerSnapshot::SourceKind::Compose:
@@ -419,7 +459,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                                                 r->uvRect[2], r->uvRect[3]};
                         m_renderer->drawTexturedQuad(tex, transformMatrix, drawOpacity,
                                                      static_cast<BlendMode>(cl.blendMode),
-                                                     colorSpace, ocioColorSpace, uvRect);
+                                                     source, uvRect);
                     }
                     continue;
                 }
@@ -737,8 +777,11 @@ void CompositorSystem::drawTextLayer(const bus::GenerativeLayerSnapshot& gl,
     // draw if this text slot was freed + reassigned to a clip since the bake.
     const auto ref = TextureRef::video(static_cast<std::uint32_t>(gl.textTextureSlot),
                                        gl.textTextureGeneration);
+    // TextRasterizer output is premultiplied (the QuadSource default).
+    QuadSource source;
+    source.target = QuadSource::Target::Layer;
     m_renderer->drawTexturedQuad(ref, glm::mat4(1.0f), drawOpacity,
-                                  BlendMode::Normal, TextureColorSpace::Linear);
+                                 BlendMode::Normal, source);
 }
 
 } // namespace entity

@@ -21,9 +21,9 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
     float2 offset = radial * amount;
     float2 shift  = offset * texel;
 
-    float r = sampleInput(i.uv + shift).r;
-    float g = sampleInput(i.uv).g;
-    float b = sampleInput(i.uv - shift).b;
-    float a = sampleInput(i.uv).a;
-    return float4(r, g, b, a);
+    float4 r = sampleInput(i.uv + shift);
+    float4 g = sampleInput(i.uv);
+    float4 b = sampleInput(i.uv - shift);
+    // Cover every displaced channel so the fringes survive at soft edges.
+    return float4(r.r, g.g, b.b, max(g.a, max(r.a, b.a)));
 }

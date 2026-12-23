@@ -1,0 +1,21 @@
+{
+    "version": 1,
+    "description": "Alpha is applied exactly once (#112, #113). Over black, white at 50% alpha must equal opaque 50% grey, in Normal and in Add, so all three captures share ONE golden. If a capture differs, fix the blend path; do not give it a golden of its own.",
+    "commands": [
+        {"type": "AddScreen", "name": "AlphaScreen", "width": 64, "height": 64},
+        {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 0, "duration": 300},
+        {"type": "SetSolidColor", "trackIndex": 0, "clipIndex": 0, "r": 0.5019607843137255, "g": 0.5019607843137255, "b": 0.5019607843137255, "a": 1.0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/grey.hash", "goldenFilepath": "tests/goldens/layer_alpha/half_grey.hash", "composeSlot": 1},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SetSolidColor", "trackIndex": 0, "clipIndex": 0, "r": 1.0, "g": 1.0, "b": 1.0, "a": 0.5019607843137255},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/half_normal.hash", "goldenFilepath": "tests/goldens/layer_alpha/half_grey.hash", "composeSlot": 1},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SetClipBlendMode", "trackIndex": 0, "clipIndex": 0, "blendMode": "Add"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/half_add.hash", "goldenFilepath": "tests/goldens/layer_alpha/half_grey.hash", "composeSlot": 1},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Exit"}
+    ]
+}

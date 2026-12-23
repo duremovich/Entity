@@ -180,6 +180,12 @@ entity_add_integration_test(blend_difference   blend_difference.json)
 entity_add_integration_test(effect_blur        effect_blur.json)
 # Solid layer golden — PASS 1 Kind::Solid fill through the PASS 2 blit.
 entity_add_integration_test(solid_layer_create solid_layer_create.json)
+# Alpha / layer order / effect input decoding. Several captures share one golden
+# on purpose: they are different routes to the same picture.
+entity_add_integration_test(layer_alpha_solid     layer_alpha_solid.json)
+entity_add_integration_test(layer_alpha_png       layer_alpha_png.json)
+entity_add_integration_test(layer_alpha_over_clip layer_alpha_over_clip.json)
+entity_add_integration_test(effect_hap_q          effect_hap_q.json)
 # Generator-on-solid golden — zero-input effect replaces the solid's content.
 entity_add_integration_test(effect_generator_solid effect_generator_solid.json)
 # Two-branch DAG golden — gradient + shape branches into a blend combiner.

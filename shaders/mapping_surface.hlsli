@@ -79,10 +79,3 @@ float computeSoftEdge(float2 uv) {
 
     return edge;
 }
-
-/**
- * Apply gamma correction.
- */
-float3 applyGamma(float3 color, float gammaValue) {
-    return pow(abs(color), 1.0f / gammaValue);
-}

@@ -896,6 +896,7 @@ ojson encode(const ClipCatalogEntry& e) {
     j["endingBreakFadeSeconds"] = e.endingBreakFadeSeconds;
     j["mediaWidth"]           = e.mediaWidth;
     j["mediaHeight"]          = e.mediaHeight;
+    j["visible"]              = e.visible;
     j["descriptorSlot"]       = e.descriptorSlot;
     j["descriptorGeneration"] = e.descriptorGeneration;
     j["transformMatrix"]      = e.transformMatrix;
@@ -957,6 +958,7 @@ ClipCatalogEntry decodeClipCatalogEntry(const json& j) {
     e.endingBreakFadeSeconds = j.value("endingBreakFadeSeconds", 0.0);
     e.mediaWidth      = j.value("mediaWidth",  std::uint32_t{0});
     e.mediaHeight     = j.value("mediaHeight", std::uint32_t{0});
+    e.visible         = j.value("visible", true);
     e.descriptorSlot  = j.at("descriptorSlot").get<int>();
     e.descriptorGeneration = j.value("descriptorGeneration", std::uint32_t{0});  // #90; default 0 for old captures
     const auto& arr   = j.at("transformMatrix");

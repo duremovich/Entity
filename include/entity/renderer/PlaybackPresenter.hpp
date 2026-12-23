@@ -54,6 +54,7 @@ public:
         FrameNumber       lastUploadedFrame{INVALID_FRAME};
         TextureColorSpace colorSpace{TextureColorSpace::Linear};
         std::string       ocioColorSpace;
+        bool              premultiplied{true};  // DecodedFrame::premultiplied
     };
 
     PlaybackPresenter(entt::registry& registry, IRenderer* renderer, FrameCache* cache);

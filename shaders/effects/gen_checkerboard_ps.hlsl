@@ -18,5 +18,5 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
     int cx = (int)floor(i.uv.x * cols);
     int cy = (int)floor(i.uv.y * rows);
     bool odd = ((cx + cy) & 1) != 0;
-    return odd ? colorB : colorA;
+    return premultiply(odd ? colorB : colorA);
 }

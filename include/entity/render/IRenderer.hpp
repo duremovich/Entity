@@ -64,6 +64,23 @@ struct TextureRef {
     static TextureRef composeWrite(uint32_t s)         { return {Kind::ComposeWrite, s}; }
 };
 
+// Color space of every layer-local target: generative content and effect
+// scratch. Screens are composited in the working space (ACEScg) instead.
+inline constexpr const char* kLayerColorSpace = "Linear Rec.709 (sRGB)";
+
+// What a textured quad's source holds, and which kind of target it lands in.
+// The defaults describe a compose target drawn onto a screen.
+struct QuadSource {
+    enum class Target {
+        Screen,  // convert to the working space; empty ocioColorSpace = kLayerColorSpace
+        Layer    // convert to kLayerColorSpace; the screen draw converts the rest
+    };
+    TextureColorSpace colorSpace{TextureColorSpace::Linear};
+    std::string       ocioColorSpace;
+    bool              premultiplied{true};
+    Target            target{Target::Screen};
+};
+
 class IRenderer {
 public:
     // Limits callers need to know about. Must match backend implementation.
@@ -248,7 +265,10 @@ public:
                                             uint32_t width,
                                             uint32_t height) = 0;
 
-    virtual void       beginComposeTarget(uint32_t slot = 0) = 0;
+    // Compose targets hold premultiplied alpha. `transparent` picks the clear:
+    // true for layer content (generative layers, effects), which must let the
+    // layers below show through; false for a screen, which starts opaque black.
+    virtual void       beginComposeTarget(uint32_t slot, bool transparent) = 0;
     virtual void       endComposeTarget() = 0;
     virtual TextureRef getComposeTargetTexture(uint32_t slot = 0) const = 0;
     // Editor-thread contract (#75): a compose target can be mid-resize on
@@ -285,12 +305,13 @@ public:
     // behavior. Per-route uvRect values drive feed-map slicing where one
     // content source carves across multiple screens (`composite_vs.hlsl`
     // applies `texCoord = texCoord * uvRect.zw + uvRect.xy`).
-    virtual void drawTexturedQuad(TextureRef texture,
+    //
+    // Returns true iff the draw was recorded (false: texture not ready).
+    virtual bool drawTexturedQuad(TextureRef texture,
                                    const glm::mat4& transform,
                                    float opacity,
                                    BlendMode blendMode = BlendMode::Normal,
-                                   TextureColorSpace colorSpace = TextureColorSpace::Linear,
-                                   const std::string& ocioColorSpace = std::string(),
+                                   const QuadSource& source = QuadSource{},
                                    const glm::vec4& uvRect = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f)) = 0;
 
     virtual void drawOutputSurface(TextureRef texture,
@@ -307,7 +328,9 @@ public:
     // between beginOutputFrame / endOutputFrame.
     virtual void drawMeshTriangle(TextureRef texture,
                                    const glm::vec2 verts[3],
-                                   const glm::vec2 uvs[3]) = 0;
+                                   const glm::vec2 uvs[3],
+                                   float brightness,
+                                   float gamma) = 0;
 
     // ------------------------------------------------------------------------
     // Per-layer effect chain dispatch (issue #54, PASS 1.5 of CompositorSystem).

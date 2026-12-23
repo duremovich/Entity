@@ -43,6 +43,16 @@ Texture2D    g_input2 : register(t2);
 Texture2D    g_input3 : register(t3);
 SamplerState g_samp   : register(s0);
 
+// ALPHA CONTRACT: every input is premultiplied linear Rec.709 and every
+// effect must output the same. Filters (blur, scale, displace) work on
+// premultiplied values directly. Anything that changes color per pixel wraps
+// its math: c = unpremultiply(c); ...; return premultiply(c). For opaque
+// content both helpers are identities.
+float4 unpremultiply(float4 c) {
+    return float4(c.a > 1e-5f ? c.rgb / c.a : float3(0.0f, 0.0f, 0.0f), c.a);
+}
+float4 premultiply(float4 c) { return float4(c.rgb * c.a, c.a); }
+
 float4 sampleInput(float2 uv)  { return g_input.Sample(g_samp, uv); }
 float4 sampleInput1(float2 uv) { return g_input1.Sample(g_samp, uv); }
 float4 sampleInput2(float2 uv) { return g_input2.Sample(g_samp, uv); }

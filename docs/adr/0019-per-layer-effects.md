@@ -418,7 +418,21 @@ ADR-0025), and the reminder that Int/Enum slots are `asint()` bit-cast.
   Height`; clamp 16..4096), so blur radii and pixelate cells are
   texel-true to the source.
 
-Still open: color management through effects (PASS 1.5 runs before the
-PASS 2 OCIO transform — unchanged from the original trade-off), and
-`Backend::HLSLCompute` (declared, unimplemented; particles are the
+Still open (color management through effects was closed later, see the
+amendment below): `Backend::HLSLCompute` (declared, unimplemented; particles are the
 motivating follow-up).
+
+## Amendment 2026-12-23: effect input and output contract
+
+Every effect input is **premultiplied, linear Rec.709**, and every effect must
+output the same. Before this, effects sampled the raw video texture: HAP Q
+arrived as undecoded YCoCg, PNG arrived sRGB-encoded, and alpha could be
+straight or premultiplied depending on the codec.
+
+- PASS 1.5 decodes a video source into a scratch target first when its texture
+  does not already match. Ordinary video skips the extra pass.
+- Shaders that change color per pixel wrap their math in `unpremultiply()` /
+  `premultiply()` from `_effect_common.hlsli`. Filters work on the values as is.
+- **User HLSL packs:** opaque content is unaffected. A pack that outputs partial
+  alpha must now premultiply its RGB, and a pack that was tuned on PNG content
+  now sees linear values.

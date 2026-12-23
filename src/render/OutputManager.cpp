@@ -1044,7 +1044,8 @@ void OutputManager::renderToOutput(
 
                         glm::vec2 uvs[3] = { texCoord(i0), texCoord(i1), texCoord(i2) };
 
-                        m_renderer->drawMeshTriangle(screenTexture, ndc, uvs);
+                        m_renderer->drawMeshTriangle(screenTexture, ndc, uvs,
+                                                     output.brightness, output.gamma);
                     }
                 } else {
                     // No mesh: fall back to the default 16:9×1 quad warp

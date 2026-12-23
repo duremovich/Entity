@@ -59,6 +59,11 @@ public:
     Timeline(entt::registry& registry);
     ~Timeline() = default;
 
+    /// MediaLayer::zOrder for a layer on this track: track 0 is frontmost.
+    static constexpr uint32_t zOrderForTrack(uint32_t trackIndex) {
+        return trackIndex < 1000u ? 1000u - trackIndex : 0u;
+    }
+
     // Non-copyable
     Timeline(const Timeline&) = delete;
     Timeline& operator=(const Timeline&) = delete;

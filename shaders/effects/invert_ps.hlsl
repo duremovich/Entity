@@ -8,8 +8,8 @@
 
 float4 PSMain(EffectVSOut i) : SV_TARGET {
     float amount = saturate(g_params[0].x);
-    float4 c = sampleInput(i.uv);
+    float4 c = unpremultiply(sampleInput(i.uv));
     float3 inv = 1.0f - c.rgb;
     c.rgb = lerp(c.rgb, inv, amount);
-    return c;
+    return premultiply(c);
 }

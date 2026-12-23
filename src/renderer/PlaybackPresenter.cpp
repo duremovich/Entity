@@ -128,6 +128,7 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
                 }();
                 if (ok) {
                     display.colorSpace = f.colorSpace;
+                    display.premultiplied = f.premultiplied;
                     // Per-clip MediaBin OCIO override wins over the decoder
                     // tag when set (Phase C.12 #9). Director side already
                     // resolved the override string in the message body.
@@ -187,6 +188,7 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
                     }();
                     if (ok) {
                         display.colorSpace = f.colorSpace;
+                    display.premultiplied = f.premultiplied;
                         display.ocioColorSpace = ac.ocioOverride.empty()
                             ? f.ocioColorSpace
                             : ac.ocioOverride;

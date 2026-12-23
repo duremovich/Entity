@@ -178,7 +178,7 @@ void Timeline::reindexTracks() {
                 lay->trackIndex = static_cast<uint32_t>(i);
             }
             if (auto* ml = m_registry.try_get<MediaLayer>(layerEnt)) {
-                ml->zOrder = 1000u - static_cast<uint32_t>(i);
+                ml->zOrder = zOrderForTrack(static_cast<uint32_t>(i));
             }
         }
     }
@@ -936,7 +936,7 @@ bool Timeline::moveClipToTrack(entt::entity clipEntity, int newTrackIndex) {
     // Track 0 (top of timeline UI) should render on top = highest z-order
     auto* layer = m_registry.try_get<MediaLayer>(clipEntity);
     if (layer) {
-        layer->zOrder = 1000 - newTrackIndex;
+        layer->zOrder = zOrderForTrack(static_cast<uint32_t>(newTrackIndex));
         std::cout << "[Timeline] Updated clip zOrder to " << layer->zOrder << " (track " << newTrackIndex << ")" << std::endl;
     }
     if (auto* lay = m_registry.try_get<Layer>(clipEntity)) {

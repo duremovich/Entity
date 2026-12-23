@@ -102,6 +102,7 @@ test_media/*
 !test_media/gradient_seq/
 !test_media/blend_bg/
 !test_media/blend_fg/
+!test_media/half_white/
 !test_media/hap_gradient/
 !test_media/hap_gradient_basic/
 !test_media/hap_gradient_q/

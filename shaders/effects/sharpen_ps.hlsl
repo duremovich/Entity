@@ -27,6 +27,6 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
     float4 surround = (t + b + l + r) * 0.25f;
 
     float4 high = c - surround;
-    c.rgb = saturate(c.rgb + high.rgb * amount);
+    c.rgb = clamp(c.rgb + high.rgb * amount, 0.0f, c.a);  // premultiplied: rgb <= a
     return c;
 }

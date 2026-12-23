@@ -35,5 +35,5 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
     float e = (mag < threshold) ? 0.0f : saturate(mag);
 
     float4 src = sampleInput(i.uv);
-    return float4(e, e, e, src.a);
+    return premultiply(float4(e, e, e, src.a));
 }

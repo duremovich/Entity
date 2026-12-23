@@ -649,6 +649,10 @@ struct ClipCatalogEntry {
     std::uint32_t mediaWidth{0};
     std::uint32_t mediaHeight{0};
 
+    // MediaLayer::visible. A hidden clip keeps decoding and playing audio; it
+    // is only left out of the draw list.
+    bool          visible{true};
+
     // VideoTexture
     int           descriptorSlot{-1};
     // #90 reuse generation of descriptorSlot (VideoTexture::generation).

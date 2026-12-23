@@ -334,6 +334,11 @@ Result HAPDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) 
     outFrame.format = textureFormatFor(hap.format);
     outFrame.colorSpace = textureColorSpaceFor(hap.colorSpace);
     outFrame.ocioColorSpace = ocioColorSpaceFor(hap.colorSpace);
+    // Hap Alpha (BC3) and Hap R (BC7) carry straight alpha. Everything else
+    // is opaque, so premultiplied and straight are the same thing.
+    outFrame.premultiplied = !(hap.colorSpace == HapColorSpace::RGB &&
+                               (outFrame.format == TextureFormat::BC3_UNORM ||
+                                outFrame.format == TextureFormat::BC7_UNORM));
     outFrame.valid.store(true, std::memory_order_release);
     return Result::Success;
 #else

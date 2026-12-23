@@ -101,7 +101,7 @@ public:
 
     uint32_t   createComposeTarget(uint32_t, uint32_t) override { return 0; }
     bool       resizeComposeTarget(uint32_t, uint32_t, uint32_t) override { return true; }
-    void       beginComposeTarget(uint32_t) override {}
+    void       beginComposeTarget(uint32_t, bool) override {}
     void       endComposeTarget() override {}
     TextureRef getComposeTargetTexture(uint32_t slot) const override {
         return TextureRef::compose(slot);
@@ -113,11 +113,12 @@ public:
     void*      getVideoTextureIDForSlot(uint32_t) const override { return nullptr; }
 
     void drawColoredQuad(const glm::mat4&, const glm::vec4&, float) override {}
-    void drawTexturedQuad(TextureRef, const glm::mat4&, float, BlendMode,
-                          TextureColorSpace, const std::string&, const glm::vec4&) override {}
+    bool drawTexturedQuad(TextureRef, const glm::mat4&, float, BlendMode,
+                          const QuadSource&, const glm::vec4&) override { return true; }
     void drawOutputSurface(TextureRef, const glm::vec2[4], const glm::vec2[4],
                             const glm::vec4&, float, float, float) override {}
-    void drawMeshTriangle(TextureRef, const glm::vec2[3], const glm::vec2[3]) override {}
+    void drawMeshTriangle(TextureRef, const glm::vec2[3], const glm::vec2[3],
+                          float, float) override {}
     bool drawEffectPass(const TextureRef*, std::size_t, std::uint32_t,
                         const std::uint8_t*, std::size_t,
                         std::uint32_t, std::uint32_t) override { return true; }

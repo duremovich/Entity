@@ -41,5 +41,5 @@ float4 PSMain(EffectVSOut i) : SV_TARGET {
                                  size * 0.5f + softness + 1e-4f, r);
     }
 
-    return float4(color.rgb, color.a) * mask;
+    return premultiply(color) * mask;
 }

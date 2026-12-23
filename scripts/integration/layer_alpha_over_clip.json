@@ -1,0 +1,19 @@
+{
+    "version": 1,
+    "description": "A new solid layer on track 0 draws in front of a clip on track 1 and lets it show through (#112). Before the fix the solid had zOrder 0 and was hidden behind the clip. The first capture (solid fully transparent) must equal the clip alone, so it uses effect_blur's effect_off golden.",
+    "commands": [
+        {"type": "AddScreen", "name": "AlphaScreen", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 1, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 0, "duration": 300},
+        {"type": "SetSolidColor", "trackIndex": 0, "clipIndex": 0, "r": 1.0, "g": 1.0, "b": 1.0, "a": 0.0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/clear.hash", "goldenFilepath": "tests/goldens/effect_blur/effect_off.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SetSolidColor", "trackIndex": 0, "clipIndex": 0, "r": 0.0, "g": 1.0, "b": 0.0, "a": 0.5019607843137255},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/layer_alpha/half_green.hash", "goldenFilepath": "tests/goldens/layer_alpha/half_green_over_clip.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Exit"}
+    ]
+}

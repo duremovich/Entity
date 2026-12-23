@@ -4212,7 +4212,7 @@ void Engine::ingestVideoClip(const std::string& canonicalPath, MediaType mediaTy
 
     // Set z-order based on track index
     // Track 0 (top of timeline UI) should render on top = highest z-order
-    layer.zOrder = 1000 - static_cast<uint32_t>(finalTrackIndex);
+    layer.zOrder = Timeline::zOrderForTrack(static_cast<uint32_t>(finalTrackIndex));
 
     // Note: Timeline frame rate is NOT changed to match clip frame rate.
     // This allows mixed frame rate content on a fixed timeline (e.g., 24fps video on 30fps timeline).
@@ -4342,7 +4342,8 @@ entt::entity Engine::createEmptyClipLayer(int trackIndex,
     lay.name       = "Empty Clip";
 
     m_registry.emplace<Transform>(layerEntity);
-    m_registry.emplace<MediaLayer>(layerEntity);
+    m_registry.emplace<MediaLayer>(layerEntity).zOrder =
+        Timeline::zOrderForTrack(static_cast<uint32_t>(trackIndex));
 
     track->addLayer(layerEntity);
     track->sortLayers(m_registry);
@@ -4388,7 +4389,8 @@ entt::entity Engine::createMuncherLayer(entt::entity targetScreen,
     // the matching render target on first use.
 
     m_registry.emplace<MunchersGameState>(layerEntity);
-    m_registry.emplace<MediaLayer>(layerEntity);
+    m_registry.emplace<MediaLayer>(layerEntity).zOrder =
+        Timeline::zOrderForTrack(static_cast<uint32_t>(trackIndex));
 
     // UV-space transform — same semantics as Clip. Position in compose-target
     // NDC, scale=1 fills the screen. Default identity = playfield fills the
@@ -4442,7 +4444,8 @@ entt::entity Engine::createTextLayer(entt::entity targetScreen,
     gl.renderHeight = 720;
 
     m_registry.emplace<TextLayerState>(layerEntity);
-    m_registry.emplace<MediaLayer>(layerEntity);
+    m_registry.emplace<MediaLayer>(layerEntity).zOrder =
+        Timeline::zOrderForTrack(static_cast<uint32_t>(trackIndex));
     m_registry.emplace<Transform>(layerEntity);
 
     track->addLayer(layerEntity);
@@ -4488,7 +4491,8 @@ entt::entity Engine::createSolidLayer(entt::entity targetScreen,
     gl.renderHeight = 1080;
 
     m_registry.emplace<SolidLayerState>(layerEntity);
-    m_registry.emplace<MediaLayer>(layerEntity);
+    m_registry.emplace<MediaLayer>(layerEntity).zOrder =
+        Timeline::zOrderForTrack(static_cast<uint32_t>(trackIndex));
     m_registry.emplace<Transform>(layerEntity);
 
     track->addLayer(layerEntity);
@@ -4665,7 +4669,7 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
     layer.visible = true;
     layer.blendMode = BlendMode::Normal;
     // Track 0 (top of timeline UI) should render on top = highest z-order
-    layer.zOrder = 1000 - static_cast<uint32_t>(finalTrackIndex);
+    layer.zOrder = Timeline::zOrderForTrack(static_cast<uint32_t>(finalTrackIndex));
 
     // Add VideoTexture component; slot allocation flows through the bus
     // (subtask 7). UINT32_MAX for one tick is fine -- isAllocated()
