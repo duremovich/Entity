@@ -26,6 +26,8 @@ public:
         virtual uint32_t create(uint32_t width, uint32_t height) = 0;  // kNone = failed
         // False = deferred or failed: the old size still applies, try again.
         virtual bool resize(uint32_t slot, uint32_t width, uint32_t height) = 0;
+        // The slot has a new owner: nobody may see the last one's picture.
+        virtual void discard(uint32_t slot) = 0;
     };
 
     ComposeTargetPool(Backend& backend, uint32_t capacity)
@@ -54,6 +56,7 @@ public:
         if (!e) return kNone;
         e->state = State::Owned;
         e->owner = owner;
+        m_backend.discard(e->slot);
         return e->slot;
     }
 
@@ -76,15 +79,25 @@ public:
                 return e.slot;
             }
         }
-        Entry* e = take(width, height);
-        if (!e) return kNone;
-        if (!e->is(width, height)) {  // resize deferred: no use as scratch yet
-            e->state = State::Free;
-            return kNone;
+        // A resize that was deferred: go on with the same slot, because starting
+        // over with another one each tick might never finish.
+        Entry* e = nullptr;
+        for (Entry& p : m_entries) {
+            if (p.state == State::Scratch && p.wantWidth == width && p.wantHeight == height) e = &p;
         }
-        e->state = State::Scratch;
-        e->busy  = true;
-        return e->slot;
+        if (e) {
+            e->used = true;
+            resize(*e, width, height);
+        } else {
+            e = take(width, height);
+            if (!e) return kNone;
+            e->state = State::Scratch;
+        }
+        const bool ready = e->is(width, height);
+        e->wantWidth  = ready ? 0 : width;
+        e->wantHeight = ready ? 0 : height;
+        e->busy       = ready;
+        return ready ? e->slot : kNone;
     }
 
     void releaseScratch(uint32_t slot) {
@@ -101,6 +114,7 @@ private:
     struct Entry {
         uint32_t slot{kNone};
         uint32_t width{0}, height{0};  // 0 = unknown, a resize is under way
+        uint32_t wantWidth{0}, wantHeight{0};  // scratch: the size it will get
         State    state{State::Free};
         uint64_t owner{0};
         bool     used{false};          // this tick
@@ -150,6 +164,7 @@ private:
         if (pick) {
             pick->used = true;
             pick->idleTicks = 0;
+            pick->wantWidth = pick->wantHeight = 0;
         }
         return pick;
     }

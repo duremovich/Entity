@@ -4333,6 +4333,11 @@ void* D3D12Renderer::getVideoTextureIDForSlot(uint32_t slot) const {
     return h.ptr ? reinterpret_cast<void*>(h.ptr) : nullptr;
 }
 
+void D3D12Renderer::discardComposeTarget(uint32_t slot) {
+    if (slot >= m_composeTargets.size()) return;
+    m_composeTargets[slot].lastStableIndex.store(UINT32_MAX, std::memory_order_release);
+}
+
 uint32_t D3D12Renderer::getComposeTargetStableSrvSlot(uint32_t slot) const {
     if (!composeTargetEditorReadable(slot)) return UINT32_MAX;
     const uint32_t stableIdx = m_composeTargets[slot].lastStableIndex.load(std::memory_order_acquire);

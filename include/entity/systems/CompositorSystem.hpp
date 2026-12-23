@@ -94,6 +94,7 @@ private:
         bool resize(std::uint32_t slot, std::uint32_t w, std::uint32_t h) override {
             return renderer->resizeComposeTarget(slot, w, h);
         }
+        void discard(std::uint32_t slot) override { renderer->discardComposeTarget(slot); }
     };
 
     // All show thread only (ADR-0014).

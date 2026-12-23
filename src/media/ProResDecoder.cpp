@@ -284,11 +284,11 @@ Result ProResDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFram
     // After a seek (above, or a direct seek() from DecodeSystem): decode the
     // first frame and take the true position from its PTS before catching up.
     if (m_resyncPending) {
-        m_resyncPending = false;
         if (Result r = decodeNextPacket(/*actuallyDecode=*/true);
                 r != Result::Success) {
-            return r;
+            return r;  // the position is still unknown
         }
+        m_resyncPending = false;
         m_currentFrame = frameNumberFromPts(m_frame);
         if (m_currentFrame >= frameNumber) {
             // Keyframe sits at or past the target — it IS the frame wanted.
@@ -303,8 +303,13 @@ Result ProResDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFram
     // reference earlier frames, so a skipped packet corrupts everything
     // after it. Only the colour conversion is skipped for intermediates;
     // the target frame is always converted.
+    //
+    // A decoder that works on several frames at once (DNxHD, PNG) still holds
+    // earlier ones, which come out first; there every packet has to go through.
+    const bool canSkip = m_intraOnly &&
+                         !(m_codecContext->active_thread_type & FF_THREAD_FRAME);
     while (m_currentFrame + 1 < frameNumber) {
-        Result r = decodeNextPacket(/*actuallyDecode=*/!m_intraOnly);
+        Result r = decodeNextPacket(/*actuallyDecode=*/!canSkip);
         if (r != Result::Success) return r;
     }
     if (Result r = decodeNextPacket(/*actuallyDecode=*/true); r != Result::Success) {
@@ -386,7 +391,7 @@ Result ProResDecoder::seek(FrameNumber frameNumber) {
     // once a frame is decoded. decodeFrame() reads its number from the PTS, then
     // goes forward to the target. (Every frame of an intra-only file is a
     // keyframe, but the container's timestamps are rounded, so check that too.)
-    m_currentFrame  = frameNumber;  // stands if the file has no timestamps
+    m_currentFrame  = frameNumber - 1;  // stands if the file has no timestamps
     m_resyncPending = true;
 
     return Result::Success;

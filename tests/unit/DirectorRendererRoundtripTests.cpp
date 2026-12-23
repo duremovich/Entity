@@ -101,6 +101,7 @@ public:
 
     uint32_t   createComposeTarget(uint32_t, uint32_t) override { return 0; }
     bool       resizeComposeTarget(uint32_t, uint32_t, uint32_t) override { return true; }
+    void       discardComposeTarget(uint32_t) override {}
     void       beginComposeTarget(uint32_t, bool) override {}
     void       endComposeTarget() override {}
     TextureRef getComposeTargetTexture(uint32_t slot) const override {

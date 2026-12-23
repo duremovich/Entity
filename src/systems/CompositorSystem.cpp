@@ -76,7 +76,8 @@ void CompositorSystem::update(bus::RenderFrame& rf,
         ZoneScopedN("Compositor::pass1_generative");
         for (const auto& gl : rf.generativeLayers) {
             if (gl.opacity <= 0.0f) {
-                setLayerSource(gl.entity, m_targets.keep(gl.entity));
+                m_targets.keep(gl.entity);
+                setLayerSource(gl.entity, UINT32_MAX);  // not drawn this tick
                 continue;
             }
             const std::uint32_t slot = ensureGenerativeRenderTarget(gl);
@@ -447,8 +448,11 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                             }
                             break;
                         case bus::ContentLayerSnapshot::SourceKind::Compose:
-                            tex = m_renderer->getComposeTargetTexture(
-                                static_cast<uint32_t>(cl.sourceSlot));
+                            // Drawn in PASS 1 of this tick.
+                            if (cl.sourceSlot >= 0) {
+                                tex = TextureRef::composeWrite(
+                                    static_cast<uint32_t>(cl.sourceSlot));
+                            }
                             // Generative RT is written in linear-light, no OCIO.
                             break;
                     }

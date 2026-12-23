@@ -4,6 +4,7 @@
 
 #include <map>
 #include <set>
+#include <vector>
 
 using namespace entity;
 
@@ -25,6 +26,8 @@ struct FakeBackend : ComposeTargetPool::Backend {
         ++resizes;
         return true;
     }
+    std::vector<uint32_t> discarded;
+    void discard(uint32_t slot) override { discarded.push_back(slot); }
 };
 
 struct Rig {
@@ -139,4 +142,44 @@ TEST(ComposeTargetPool, DeferredResizeKeepsTheOwnersSlot) {
     r.pool.beginTick();
     EXPECT_EQ(r.pool.acquire(1, 200, 50), a);
     EXPECT_EQ(r.gpu.size[a], (std::pair{200u, 50u}));
+}
+
+// The picture of the last owner used to show for one frame.
+TEST(ComposeTargetPool, NewOwnerNeverSeesTheOldPicture) {
+    Rig r;
+    const uint32_t a = r.pool.acquire(1, 100, 50);
+    r.gpu.discarded.clear();
+    r.pool.beginTick();
+    r.pool.acquire(1, 100, 50);
+    EXPECT_TRUE(r.gpu.discarded.empty()) << "an owner keeps its own picture";
+    r.idle(kLong);
+    EXPECT_EQ(r.pool.acquire(2, 100, 50), a);
+    EXPECT_EQ(r.gpu.discarded, std::vector<uint32_t>{a});
+}
+
+// A full pool, and the renderer defers the resize for a while. Starting over
+// with another slot every tick never got anywhere.
+TEST(ComposeTargetPool, DeferredScratchResizeGoesOnWithTheSameSlot) {
+    struct Gate : FakeBackend {
+        uint32_t last{kNone};
+        int      ticksOnSame{0};
+        bool resize(uint32_t slot, uint32_t w, uint32_t h) override {
+            if (size.at(slot) == std::pair{w, h}) return true;
+            ticksOnSame = slot == last ? ticksOnSame + 1 : 0;
+            last = slot;
+            return ticksOnSame >= 3 && FakeBackend::resize(slot, w, h);
+        }
+    } gpu;
+    ComposeTargetPool pool(gpu, 4);
+    for (uint64_t owner = 0; owner < 4; ++owner) pool.acquire(owner, 100, 50);
+    pool.beginTick();
+    pool.beginTick();
+    uint32_t got = kNone;
+    int ticks = 0;
+    for (; got == kNone && ticks < 20; ++ticks) {
+        pool.beginTick();
+        got = pool.acquireScratch(30, 30);
+    }
+    EXPECT_NE(got, kNone);
+    EXPECT_LE(ticks, 5);
 }

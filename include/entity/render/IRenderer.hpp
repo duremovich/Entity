@@ -270,6 +270,10 @@ public:
                                             uint32_t width,
                                             uint32_t height) = 0;
 
+    // Forget the target's picture: until it has been drawn to again, reading it
+    // gives nothing. For a slot that is handed to a new owner (show thread only).
+    virtual void       discardComposeTarget(uint32_t slot) = 0;
+
     // Compose targets hold premultiplied alpha. `transparent` picks the clear:
     // true for layer content (generative layers, effects), which must let the
     // layers below show through; false for a screen, which starts opaque black.

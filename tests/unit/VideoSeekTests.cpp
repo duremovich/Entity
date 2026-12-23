@@ -90,7 +90,7 @@ void checkSeeks(AVCodecID id, int gop, const char* file) {
 
         ProResDecoder d;
         ASSERT_EQ(d.open(file), Result::Success);
-        for (int n : {0, 100, 1500, 29, 2399, 601, 2000, 2003, 1999, 899, 1, 2398}) {
+        for (int n : {0, 100, 1500, 29, 2399, 601, 2000, 2003, 2015, 1999, 899, 1, 2398}) {
             EXPECT_EQ(centreLevel(d, n), level[size_t(n)]) << "frame " << n;
             if (n + 1 < kFrames) {
                 EXPECT_EQ(centreLevel(d, n + 1), level[size_t(n + 1)]) << "after frame " << n;
@@ -105,6 +105,8 @@ void checkSeeks(AVCodecID id, int gop, const char* file) {
 
 TEST(VideoSeek, IntraOnly2997) { checkSeeks(AV_CODEC_ID_MJPEG, 1, "test_seek_intra.mov"); }
 TEST(VideoSeek, Gop2997)       { checkSeeks(AV_CODEC_ID_MPEG4, 12, "test_seek_gop.mov"); }
+// Its decoder works on several frames at once.
+TEST(VideoSeek, FrameThreaded2997) { checkSeeks(AV_CODEC_ID_FFVHUFF, 1, "test_seek_ffvhuff.mkv"); }
 TEST(VideoSeek, MillisecondTimestamps2997) {
     checkSeeks(AV_CODEC_ID_MJPEG, 1, "test_seek_ms.mkv");
 }
