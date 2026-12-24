@@ -13,12 +13,8 @@ Stage3DRenderer::Stage3DRenderer() {
     CameraControlSystem::reset(m_camera);
 }
 
-// Projection pipeline: pose → aspect-aware k1/k2 lens distortion →
-// optional IDW residual warp → screen pixel. The math here MUST match
-// what OutputManager applies when rendering to the physical projector;
-// the calibration window's right pane uses this function to simulate
-// the projector. See ADR-0011 for the framebuffer↔world chain and the
-// list of sites that must move together when the lens model changes.
+// The calibration window's right pane shows what the projector puts out: `lens` and
+// `warp` are then the projector's (ADR-0011).
 ImVec2 Stage3DRenderer::projectPoint(const glm::vec3& worldPos,
                                       ImVec2 screenPos, ImVec2 screenSize) const {
     // Update camera aspect ratio
@@ -36,50 +32,8 @@ ImVec2 Stage3DRenderer::projectPoint(const glm::vec3& worldPos,
         return ImVec2(-1, -1);
     }
 
-    // Perspective divide to NDC
-    glm::vec3 ndc = glm::vec3(clipPos) / clipPos.w;
-
-    // Optional radial lens distortion (Brown-Conrady, 2-term). Applied in
-    // normalized image coords (the lens's actual radially-symmetric coordinate
-    // system), NOT directly in NDC — for non-square aspect ratios these
-    // differ. When both coefficients are 0 (the default), this is a no-op.
-    if (lensK1 != 0.0f || lensK2 != 0.0f) {
-        const float aspect = screenSize.x / std::max(screenSize.y, 1.0f);
-        const float tanHalfFov = std::tan(glm::radians(tempCamera.fov) * 0.5f);
-        const float sx = aspect * tanHalfFov;
-        const float sy = tanHalfFov;
-        float nx = ndc.x * sx;
-        float ny = ndc.y * sy;
-        float r2 = nx * nx + ny * ny;
-        float scale = 1.0f + lensK1 * r2 + lensK2 * r2 * r2;
-        nx *= scale;
-        ny *= scale;
-        ndc.x = nx / sx;
-        ndc.y = ny / sy;
-    }
-
-    // Optional post-fit residual warp via inverse-distance weighting. Mirrors
-    // OutputManager's warp so the right-pane preview matches the physical
-    // projection when "Warp to Points" is enabled.
-    if (!warpResiduals.empty()) {
-        glm::vec2 uv((ndc.x + 1.0f) * 0.5f, (1.0f - ndc.y) * 0.5f);
-        glm::vec2 weighted(0.0f);
-        float wSum = 0.0f;
-        bool exact = false;
-        glm::vec2 exactRes(0.0f);
-        for (const auto& [predUV, res] : warpResiduals) {
-            glm::vec2 d = uv - predUV;
-            float dist2 = d.x * d.x + d.y * d.y;
-            if (dist2 < 1e-8f) { exact = true; exactRes = res; break; }
-            float w = 1.0f / (dist2 + 1e-6f);
-            weighted += res * w;
-            wSum += w;
-        }
-        if (exact) uv += exactRes;
-        else if (wSum > 1e-6f) uv += weighted / wSum;
-        ndc.x = uv.x * 2.0f - 1.0f;
-        ndc.y = 1.0f - uv.y * 2.0f;
-    }
+    glm::vec2 ndc = lens.distort(glm::vec2(clipPos) / clipPos.w);
+    if (!warp.empty()) ndc = calibration::uvToNdc(warp.apply(calibration::ndcToUv(ndc)));
 
     // Convert NDC to screen coordinates
     // NDC: -1,-1 = bottom-left, +1,+1 = top-right
@@ -840,21 +794,9 @@ Camera Stage3DRenderer::buildProjectorCamera(const glm::vec3& position,
                                              float aspect,
                                              float nearClip,
                                              float farClip) {
-    // Convention: rotation[0]=pitch(X), rotation[1]=yaw(Y), rotation[2]=roll(Z)
-    // Rotation order: Ry * Rx * Rz (yaw applied first in world space)
-    // forward = Ry*Rx*Rz * (0, 0, -1)
-    // With roll=0: forward = (-sin(yaw)*cos(pitch), sin(pitch), -cos(yaw)*cos(pitch))
-    float pitchRad = glm::radians(eulerDeg.x);
-    float yawRad   = glm::radians(eulerDeg.y);
-    float rollRad  = glm::radians(eulerDeg.z);
-
-    // Apply full Ry*Rx*Rz to the default forward direction (0, 0, -1)
-    glm::mat4 rot(1.0f);
-    rot = glm::rotate(rot, yawRad,   glm::vec3(0.0f, 1.0f, 0.0f));
-    rot = glm::rotate(rot, pitchRad, glm::vec3(1.0f, 0.0f, 0.0f));
-    rot = glm::rotate(rot, rollRad,  glm::vec3(0.0f, 0.0f, 1.0f));
-    glm::vec3 forward = glm::vec3(rot * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f));
-    glm::vec3 up      = glm::vec3(rot * glm::vec4(0.0f, 1.0f,  0.0f, 0.0f));
+    const glm::mat4 rot = calibration::projectorRotation(eulerDeg);
+    const glm::vec3 forward = -glm::vec3(rot[2]);
+    const glm::vec3 up      = glm::vec3(rot[1]);
 
     Camera cam;
     cam.position    = position;

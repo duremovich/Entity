@@ -1,0 +1,129 @@
+#include "entity/calibration/CalibrationSolver.hpp"
+#include "entity/calibration/ProjectorProjection.hpp"
+#include "entity/components/Projector.hpp"
+#include "entity/render/Stage3DRenderer.hpp"
+
+#include <gtest/gtest.h>
+
+// #40: one projection for the solver, the output and the calibration window.
+
+using namespace entity;
+using namespace entity::calibration;
+
+namespace {
+
+const glm::vec3  kPos{0.5f, 3.0f, 5.0f};
+const glm::vec3  kEuler{-25.0f, 10.0f, 12.0f};  // rolled, and looking down
+const glm::uvec2 kOutput{1920, 1080};
+const float      kAspect = 1920.0f / 1080.0f;
+const float      kFov    = 50.0f;
+
+const std::vector<glm::vec3> kWorld = {
+    {0, 0, 0},     {1, 0, 0},       {0, 0, 1},       {-1, 0.5f, 0},    {0.5f, 1, -1},
+    {-1, 0.2f, 1}, {1.2f, 0.7f, 1}, {-0.4f, 1.2f, 0}, {0.8f, 0.3f, -1}, {-1.3f, 0.9f, -0.7f}};
+
+glm::mat4 viewProjection(const glm::vec3& euler = kEuler) {
+    return projectorViewProjection(kPos, euler, kFov, kAspect, 0.1f, 50.0f);
+}
+
+void expectNear(const glm::vec2& a, const glm::vec2& b, float tolerance) {
+    EXPECT_NEAR(a.x, b.x, tolerance);
+    EXPECT_NEAR(a.y, b.y, tolerance);
+}
+
+/** How the output and the solver built the view before v32. */
+glm::mat4 oldViewProjection(const glm::vec3& euler) {
+    const glm::vec3 r = glm::radians(euler);
+    const glm::vec3 fwd(-std::sin(r.y) * std::cos(r.x), std::sin(r.x),
+                        -std::cos(r.y) * std::cos(r.x));
+    glm::vec3 up(0, 1, 0);
+    up = glm::normalize(std::cos(r.z) * up +
+                        std::sin(r.z) * glm::normalize(glm::cross(fwd, up)));
+    return glm::perspective(glm::radians(kFov), kAspect, 0.1f, 50.0f) *
+           glm::lookAt(kPos, kPos + fwd, up);
+}
+
+}  // namespace
+
+// The preview used to roll the other way than the output.
+TEST(ProjectorProjection, ThePreviewShowsWhatTheOutputDraws) {
+    const Lens<float> lens(kFov, kAspect, -0.15f, 0.05f);
+    std::vector<CalibrationPoint> points(3);
+    for (size_t i = 0; i < points.size(); ++i) {
+        points[i].worldPos    = {kWorld[i].x, kWorld[i].y, kWorld[i].z};
+        points[i].projectorUV = {0.3f + 0.2f * float(i), 0.6f};
+    }
+    const ResidualWarp warp(viewProjection(), lens, points);
+
+    Stage3DRenderer preview;
+    preview.setCamera(Stage3DRenderer::buildProjectorCamera(kPos, kEuler, kFov, kAspect, 0.1f, 50.0f));
+    preview.lens = lens;
+    preview.warp = warp;
+    for (const glm::vec3& w : kWorld) {
+        const auto uv = projectToUv(viewProjection(), w, lens);
+        ASSERT_TRUE(uv);
+        const ImVec2 px = preview.projectPoint(w, ImVec2(0, 0), ImVec2(1920, 1080));
+        expectNear({px.x / 1920.0f, px.y / 1080.0f}, warp.apply(*uv), 1e-4f);
+    }
+}
+
+TEST(ProjectorProjection, TheSolverFindsTheSameRollAndLens) {
+    const Lens<float> lens(kFov, kAspect, -0.08f, 0.0f);
+    std::vector<CorrespondencePair> pairs;
+    for (const glm::vec3& w : kWorld) pairs.push_back({w, *projectToUv(viewProjection(), w, lens)});
+    const CalibrationResult r = CalibrationSolver::solveRefine(
+        pairs, kOutput, kPos + glm::vec3(0.2f), kEuler + glm::vec3(3, -3, -5), kFov);
+    ASSERT_TRUE(r.success) << r.errorMessage;
+    EXPECT_LT(r.rmsErrorPixels, 0.5f);
+
+    // What the output draws with the result.
+    const glm::mat4 vp = projectorViewProjection(r.position, r.rotationEuler, r.fovDegrees, kAspect,
+                                                 0.1f, 50.0f);
+    const Lens<float> solved(r.fovDegrees, kAspect, r.distortionK1, r.distortionK2);
+    for (const CorrespondencePair& p : pairs) {
+        expectNear(*projectToUv(vp, p.worldPos, solved), p.projectorUV, 1.0f / 1080.0f);
+    }
+}
+
+TEST(ProjectorProjection, OldFilesKeepThePictureOnTheWall) {
+    for (const glm::vec3 euler : {glm::vec3(-25, 10, 12), glm::vec3(0, 40, -30),
+                                  glm::vec3(35, -120, 5), glm::vec3(-60, 0, 100),
+                                  glm::vec3(-20, 30, 0)}) {
+        const glm::vec3 converted(euler.x, euler.y, rollFromBeforeV32(euler.x, euler.z));
+        for (const glm::vec3& w : kWorld) {
+            const glm::vec4 a = oldViewProjection(euler) * glm::vec4(w, 1);
+            const glm::vec4 b = viewProjection(converted) * glm::vec4(w, 1);
+            for (int i = 0; i < 4; ++i) EXPECT_NEAR(a[i], b[i], 2e-4f);
+        }
+    }
+}
+
+TEST(ProjectorProjection, LooksStraightDown) {
+    const glm::vec3 below = kPos - glm::vec3(0, 3, 0);
+    const auto      uv    = projectToUv(viewProjection({-90, 0, 0}), below, Lens<float>());
+    ASSERT_TRUE(uv);
+    expectNear(*uv, {0.5f, 0.5f}, 1e-4f);
+    EXPECT_FALSE(projectToUv(viewProjection({90, 0, 0}), below, Lens<float>())) << "behind";
+}
+
+// Points at the same distance from the axis move by the same amount, in a
+// framebuffer that isn't square.
+TEST(ProjectorProjection, TheLensIsRound) {
+    const Lens<double> lens(90.0, 2.0, 0.1, 0.0);
+    const glm::dvec2   right = lens.distort({0.5, 0.0});  // image (1, 0)
+    const glm::dvec2   up    = lens.distort({0.0, 1.0});  // image (0, 1)
+    EXPECT_NEAR(right.x / 0.5, 1.1, 1e-9);
+    EXPECT_NEAR(up.y / 1.0, 1.1, 1e-9);
+}
+
+TEST(ProjectorProjection, TheWarpPutsPointsWhereTheyWereMeasured) {
+    CalibrationPoint p;
+    p.worldPos    = {0.2f, 0.1f, 0.0f};
+    p.projectorUV = {0.42f, 0.61f};
+    const Lens<float> lens(kFov, kAspect, 0.1f, 0.0f);
+    const ResidualWarp warp(viewProjection(), lens, std::vector{p});
+    expectNear(warp.apply(*projectToUv(viewProjection(), {0.2f, 0.1f, 0.0f}, lens)),
+               {0.42f, 0.61f}, 1e-5f);
+    EXPECT_TRUE(ResidualWarp().empty());
+    expectNear(ResidualWarp().apply({0.3f, 0.4f}), {0.3f, 0.4f}, 0.0f);
+}

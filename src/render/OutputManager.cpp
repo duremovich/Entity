@@ -8,6 +8,7 @@
  */
 
 #include "entity/render/OutputManager.hpp"
+#include "entity/calibration/ProjectorProjection.hpp"
 #include "entity/profile/Tracy.hpp"
 #include "entity/bus/Message.hpp"
 #include "entity/bus/Serialization.hpp"
@@ -627,31 +628,6 @@ uint32_t OutputManager::ensureOutputWindow(const bus::OutputSnapshot& snap) {
 // Projector view helpers
 // ---------------------------------------------------------------------------
 
-// Build a projector VP matrix from Projector params and output aspect ratio.
-// Convention: rotation[0]=pitch(X), rotation[1]=yaw(Y), rotation[2]=roll(Z).
-// Forward vector matches Stage3DRenderer::buildProjectorCamera(); roll is
-// applied by rotating the up vector around the forward axis.
-static glm::mat4 buildProjectorVP(const bus::ProjectorSnapshot& proj, float aspect) {
-    float pitch = glm::radians(proj.rotation[0]);
-    float yaw   = glm::radians(proj.rotation[1]);
-    float roll  = glm::radians(proj.rotation[2]);
-    glm::vec3 pos(proj.position[0], proj.position[1], proj.position[2]);
-    glm::vec3 fwd(
-        -std::sin(yaw) * std::cos(pitch),
-         std::sin(pitch),
-        -std::cos(yaw) * std::cos(pitch)
-    );
-    glm::vec3 up(0.0f, 1.0f, 0.0f);
-    if (std::abs(roll) > 1e-5f) {
-        glm::vec3 right = glm::normalize(glm::cross(fwd, up));
-        up = glm::normalize(std::cos(roll) * up + std::sin(roll) * right);
-    }
-    glm::mat4 view = glm::lookAt(pos, pos + fwd, up);
-    glm::mat4 projM = glm::perspective(glm::radians(proj.fovDegrees), aspect,
-                                       proj.nearClip, proj.farClip);
-    return projM * view;
-}
-
 // Compute the 4 world-space corners of a Screen's projection surface.
 // When the screen has a mesh, uses the mesh's local-space XY bounds; otherwise
 // falls back to Stage3DRenderer's default 16:9 × 1 quad. This matches what the
@@ -823,11 +799,8 @@ void OutputManager::renderToOutput(
             // Projector mesh-render pipeline: pose → per-vertex k1/k2
             // lens distortion → optional IDW residual warp → triangle.
             //
-            // The distortion step is load-bearing — see ADR-0011 for
-            // the framebuffer↔world chain. Skipping it here makes every
-            // vertex land off by the lens distortion amount even before
-            // the warp runs, which manifests as "warp doesn't quite hit
-            // the cal points".
+            // The projection itself is ProjectorProjection.hpp, shared with the
+            // solver and the calibration window's preview (ADR-0011).
             //
             // Projector-global state (VP, distortion params, residuals,
             // warp) is hoisted ABOVE the per-target loop — one physical
@@ -837,87 +810,17 @@ void OutputManager::renderToOutput(
             // ========================================================
             float aspect = output.height > 0 ? static_cast<float>(output.width) / output.height
                                               : 16.0f / 9.0f;
-            glm::mat4 vp = buildProjectorVP(proj, aspect);
-
-            // Lens distortion is applied per-vertex below (matches the
-            // solver's pinhole+k1+k2 model). Pre-compute the projection
-            // scale factors so both the residual-computation pass and
-            // the per-triangle pass use identical math.
-            const float tanHalfFov = std::tan(glm::radians(proj.fovDegrees) * 0.5f);
-            const float sx = aspect * tanHalfFov;
-            const float sy = tanHalfFov;
-            const bool hasDistortion = (proj.distortionK1 != 0.0f ||
-                                        proj.distortionK2 != 0.0f);
-
-            auto applyDistortionNDC = [&](glm::vec2 ndc) -> glm::vec2 {
-                if (!hasDistortion) return ndc;
-                float nx = ndc.x * sx;
-                float ny = ndc.y * sy;
-                float r2 = nx * nx + ny * ny;
-                float s  = 1.0f + proj.distortionK1 * r2
-                                + proj.distortionK2 * r2 * r2;
-                nx *= s; ny *= s;
-                return glm::vec2(nx / sx, ny / sy);
-            };
-
-            // Optional: post-fit residual warp via inverse-distance
-            // weighting of calibration-point residuals. For each cal
-            // point, compute (predicted UV via the calibrated
-            // pose+distortion, residual to user's measured UV). For
-            // every mesh-triangle vertex's projected UV, blend the
-            // residuals weighted by 1/distance². The result is a smooth
-            // 2D warp that lands every calibration point EXACTLY on
-            // its measured UV. Cal points are projector-global (live
-            // on the Projector component, not per-Screen), so this
-            // pass runs once regardless of target count.
-            struct ResidualSample {
-                glm::vec2 predUV;
-                glm::vec2 residual;
-            };
-            std::vector<ResidualSample> residuals;
-            const bool warpEnabled = proj.useResidualWarp &&
-                                     proj.isCalibrated &&
-                                     !proj.calibrationPoints.empty();
-            if (warpEnabled) {
-                residuals.reserve(proj.calibrationPoints.size());
-                for (const auto& cp : proj.calibrationPoints) {
-                    glm::vec3 wp(cp.worldPos[0], cp.worldPos[1], cp.worldPos[2]);
-                    glm::vec4 clip = vp * glm::vec4(wp, 1.0f);
-                    if (clip.w < 1e-5f) continue;
-
-                    // predUV must be in the SAME framebuffer space the
-                    // mesh vertices land in after rendering — i.e. with
-                    // distortion applied (matches the per-vertex distort
-                    // step below). Otherwise the warp leaves a residual
-                    // equal to the lens distortion at every cal point.
-                    glm::vec2 ndc = applyDistortionNDC(
-                        glm::vec2(clip.x / clip.w, clip.y / clip.w));
-
-                    glm::vec2 predUV((ndc.x + 1.0f) * 0.5f,
-                                     (1.0f - ndc.y) * 0.5f);
-                    glm::vec2 measUV(cp.projectorUV[0], cp.projectorUV[1]);
-                    residuals.push_back({predUV, measUV - predUV});
-                }
+            const glm::mat4 vp = calibration::projectorViewProjection(
+                glm::vec3(proj.position[0], proj.position[1], proj.position[2]),
+                glm::vec3(proj.rotation[0], proj.rotation[1], proj.rotation[2]),
+                proj.fovDegrees, aspect, proj.nearClip, proj.farClip);
+            const calibration::Lens<float> lens(proj.fovDegrees, aspect, proj.distortionK1,
+                                                proj.distortionK2);
+            // Once for all targets: calibration points belong to the projector.
+            calibration::ResidualWarp warp;
+            if (proj.useResidualWarp && proj.isCalibrated) {
+                warp = calibration::ResidualWarp(vp, lens, proj.calibrationPoints);
             }
-
-            auto applyWarp = [&](glm::vec2 uv) -> glm::vec2 {
-                if (residuals.empty()) return uv;
-                glm::vec2 weighted(0.0f);
-                float wSum = 0.0f;
-                for (const auto& r : residuals) {
-                    glm::vec2 d = uv - r.predUV;
-                    float dist2 = d.x * d.x + d.y * d.y;
-                    if (dist2 < 1e-8f) return uv + r.residual;
-                    // 1/dist² gives strong locality near control points,
-                    // smooth blend at distance. +epsilon prevents division
-                    // blowup right at a control point.
-                    float w = 1.0f / (dist2 + 1e-6f);
-                    weighted += r.residual * w;
-                    wSum += w;
-                }
-                if (wSum < 1e-6f) return uv;
-                return uv + weighted / wSum;
-            };
 
             // Per-target draw loop. Each screen contributes its own
             // compose-target texture and mesh. If a target has no live
@@ -996,30 +899,12 @@ void OutputManager::renderToOutput(
                             glm::vec2(c2.x / c2.w, c2.y / c2.w),
                         };
 
-                        // Apply lens distortion per-vertex so the framebuffer
-                        // pixel each mesh vertex occupies matches what the
-                        // projector lens (which physically distorts the output)
-                        // will then re-undistort to land at the world point.
-                        // Without this step every rendered vertex is offset by
-                        // the lens distortion, and the warp can't fully recover
-                        // it because its residuals are computed in distorted
-                        // space.
-                        if (hasDistortion) {
-                            for (int i = 0; i < 3; ++i)
-                                ndc[i] = applyDistortionNDC(ndc[i]);
-                        }
-
-                        // Apply residual warp by routing each vertex through UV
-                        // space, looking up its IDW-blended correction, and
-                        // converting back. Shared mesh vertices get the same
-                        // warp value so triangle edges stay watertight.
-                        if (warpEnabled) {
-                            for (int i = 0; i < 3; ++i) {
-                                glm::vec2 uv((ndc[i].x + 1.0f) * 0.5f,
-                                             (1.0f - ndc[i].y) * 0.5f);
-                                uv = applyWarp(uv);
-                                ndc[i].x = uv.x * 2.0f - 1.0f;
-                                ndc[i].y = 1.0f - uv.y * 2.0f;
+                        // Per vertex. Shared vertices get the same position, so
+                        // triangle edges stay watertight.
+                        for (glm::vec2& p : ndc) {
+                            p = lens.distort(p);
+                            if (!warp.empty()) {
+                                p = calibration::uvToNdc(warp.apply(calibration::ndcToUv(p)));
                             }
                         }
 

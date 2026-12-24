@@ -203,7 +203,11 @@ public:
     //      names, since every reference in the file (outputs, projector
     //      targets, routing, layer targets) is by name and resolves to the
     //      first match.
-    static constexpr int PROJECT_VERSION = 31;
+    // v32: a Projector's roll turns the way it does for every other object. The
+    //      output and the calibration solver used to turn it the other way (and
+    //      the preview didn't); the loader converts older files, so the picture
+    //      on the wall stays where it was.
+    static constexpr int PROJECT_VERSION = 32;
     static constexpr const char* FILE_EXTENSION = ".entity";
 
     /**

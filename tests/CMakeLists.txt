@@ -66,6 +66,7 @@ add_executable(EntityMediaTests
     unit/DecodeBufferAllocatorTests.cpp
     unit/DecodedFrameTests.cpp
     unit/CalibrationSolverTests.cpp
+    unit/ProjectorProjectionTests.cpp
     unit/WaitForGpuEarlyOutTests.cpp
     unit/DeviceLostFrameSkipTests.cpp
     unit/DmxMappingTests.cpp

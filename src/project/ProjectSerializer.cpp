@@ -5,6 +5,7 @@
  */
 
 #include "entity/core/PathUtf8.hpp"
+#include "entity/calibration/ProjectorProjection.hpp"
 #include "entity/project/ProjectSerializer.hpp"
 #include "entity/core/AtomicFile.hpp"
 #include "entity/project/ProjectManager.hpp"
@@ -2904,6 +2905,10 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                     proj.rotation = { pj["rotation"][0].get<float>(),
                                       pj["rotation"][1].get<float>(),
                                       pj["rotation"][2].get<float>() };
+                    if (version < 32) {
+                        proj.rotation[2] = calibration::rollFromBeforeV32(proj.rotation[0],
+                                                                          proj.rotation[2]);
+                    }
                 }
 
                 // Resolve linkedOutput by OutputDisplay name. Missing or stale

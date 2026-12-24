@@ -1,4 +1,5 @@
 #include "entity/calibration/CalibrationSolver.hpp"
+#include "entity/calibration/ProjectorProjection.hpp"
 
 #include <Eigen/Dense>
 #include <Eigen/SVD>
@@ -459,9 +460,7 @@ CalibrationResult CalibrationSolver::solve(const std::vector<CorrespondencePair>
 
 // Functor for Eigen::LevenbergMarquardt. Variables: 7
 // (px, py, pz, pitchDeg, yawDeg, rollDeg, fovDeg). Residuals: 2 per
-// correspondence (du_pixels, dv_pixels). Uses the same projection math as
-// Stage3DRenderer::buildProjectorCamera so the optimizer is consistent with
-// the rendering convention.
+// correspondence (du_pixels, dv_pixels).
 struct ProjectorRefineFunctor {
     using Scalar = double;
     using InputType = Eigen::VectorXd;
@@ -490,68 +489,19 @@ struct ProjectorRefineFunctor {
     int values() const { return 2 * static_cast<int>(pairs.size()); }
 
     int operator()(const Eigen::VectorXd& x, Eigen::VectorXd& fvec) const {
-        glm::vec3 pos(static_cast<float>(x(0)), static_cast<float>(x(1)), static_cast<float>(x(2)));
-        float pitchRad = glm::radians(static_cast<float>(x(3)));
-        float yawRad   = glm::radians(static_cast<float>(x(4)));
-        float rollRad  = glm::radians(static_cast<float>(x(5)));
-        float fov      = lockFov
-                         ? lockedFovValue
-                         : std::clamp(static_cast<float>(x(6)), 5.0f, 170.0f);
-        double k1      = lockDistortion ? 0.0 : x(7);
-        double k2      = lockDistortion ? 0.0 : x(8);
-
-        glm::vec3 fwd(
-            -std::sin(yawRad) * std::cos(pitchRad),
-             std::sin(pitchRad),
-            -std::cos(yawRad) * std::cos(pitchRad)
-        );
-        glm::vec3 up(0.0f, 1.0f, 0.0f);
-        if (std::abs(rollRad) > 1e-5f) {
-            float c = std::cos(rollRad), s = std::sin(rollRad);
-            glm::vec3 right = glm::normalize(glm::cross(fwd, up));
-            up = glm::normalize(c * up + s * right);
-        }
-        glm::mat4 view = glm::lookAt(pos, pos + fwd, up);
-        glm::mat4 projM = glm::perspective(glm::radians(fov), aspect, nearClip, farClip);
-        glm::mat4 vp   = projM * view;
-
-        // Aspect-aware distortion conversion factors. NDC has aspect baked in
-        // (clip.x is divided by aspect * tan(fov/2)); to compute distortion in
-        // the lens's actual radially-symmetric image-coord space we have to
-        // undo that scaling.
-        const double tanHalfFov = std::tan(glm::radians(static_cast<double>(fov)) * 0.5);
-        const double sx = static_cast<double>(aspect) * tanHalfFov;
-        const double sy = tanHalfFov;
+        const glm::vec3 pos(static_cast<float>(x(0)), static_cast<float>(x(1)), static_cast<float>(x(2)));
+        const glm::vec3 euler(static_cast<float>(x(3)), static_cast<float>(x(4)), static_cast<float>(x(5)));
+        const float fov = lockFov ? lockedFovValue
+                                  : std::clamp(static_cast<float>(x(6)), 5.0f, 170.0f);
+        const calibration::Lens<double> lens(fov, aspect, lockDistortion ? 0.0 : x(7),
+                                             lockDistortion ? 0.0 : x(8));
+        const glm::mat4 vp =
+            calibration::projectorViewProjection(pos, euler, fov, aspect, nearClip, farClip);
 
         for (size_t i = 0; i < pairs.size(); ++i) {
-            glm::vec4 clip = vp * glm::vec4(pairs[i].worldPos, 1.0f);
-            if (clip.w < 1e-5f) {
-                fvec(2 * i)     = 1.0e4;
-                fvec(2 * i + 1) = 1.0e4;
-                continue;
-            }
-            double ndc_x = clip.x / clip.w;
-            double ndc_y = clip.y / clip.w;
-
-            // Convert to normalized image coords (the lens's actual coordinate
-            // system; radially symmetric here even when output is non-square).
-            double nx = ndc_x * sx;
-            double ny = ndc_y * sy;
-
-            // Brown-Conrady radial distortion in image space.
-            double r2 = nx * nx + ny * ny;
-            double scale = 1.0 + k1 * r2 + k2 * r2 * r2;
-            nx *= scale;
-            ny *= scale;
-
-            // Back to distorted NDC, then to UV.
-            double dist_ndc_x = nx / sx;
-            double dist_ndc_y = ny / sy;
-
-            double u_pred = (dist_ndc_x + 1.0) * 0.5;
-            double v_pred = (1.0 - dist_ndc_y) * 0.5;
-            fvec(2 * i)     = (u_pred - pairs[i].projectorUV.x) * outputSize.x;
-            fvec(2 * i + 1) = (v_pred - pairs[i].projectorUV.y) * outputSize.y;
+            const auto uv = calibration::projectToUv(vp, pairs[i].worldPos, lens);
+            fvec(2 * i)     = uv ? (uv->x - pairs[i].projectorUV.x) * outputSize.x : 1.0e4;
+            fvec(2 * i + 1) = uv ? (uv->y - pairs[i].projectorUV.y) * outputSize.y : 1.0e4;
         }
         return 0;
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../calibration/ProjectorProjection.hpp"
 #include "../components/Camera.hpp"
 #include "../media/ObjLoader.hpp"
 #include <imgui.h>
@@ -237,25 +238,14 @@ public:
     glm::vec3 screenRotation{0.0f, 0.0f, 0.0f};   // Rotation in degrees (pitch, yaw, roll)
     glm::vec3 screenScale{1.0f, 1.0f, 1.0f};      // Scale factors
 
-    // Optional radial lens distortion applied in projectPoint after the
-    // perspective divide. 0 = ideal pinhole (default for the editor scene
-    // view). Set non-zero by ProjectorCalibrationWindow's right pane to
-    // simulate the physical projector lens, so the rendered preview matches
-    // what the user sees through the real projector.
-    float lensK1{0.0f};
-    float lensK2{0.0f};
-
-    // Optional post-fit residual warp (matches OutputManager's warp). Each
-    // entry is (predicted UV, residual UV) — projectPoint blends residuals
-    // via inverse-distance weighting and applies the result. Empty = no warp.
-    // Cleared by default; the calibration window's right pane sets it from
-    // the projector's calibration points so the preview matches what hits
-    // the physical projector.
-    std::vector<std::pair<glm::vec2, glm::vec2>> warpResiduals;
+    // Lens and "Warp to Points" of the projector whose view is drawn. The defaults
+    // change nothing. ProjectorCalibrationWindow sets them for its right pane.
+    calibration::Lens<float>  lens;
+    calibration::ResidualWarp warp;
 
     /**
      * Project a 3D world point to 2D screen coordinates using the renderer's
-     * current camera (and lensK1/K2 distortion if set). Public so the
+     * current camera (and lens and warp if set). Public so the
      * calibration window can compute predicted-vs-measured residual arrows.
      * @param worldPos Position in world space
      * @param screenPos Top-left corner of render area

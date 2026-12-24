@@ -176,19 +176,18 @@ projector, lens distortion (currently k1+k2; in the future maybe
 tangential p1+p2 or fisheye) must be applied with the same formula
 the solver fit it with.**
 
-Today this rule is enforced by hand at five sites:
+Since #40 (December 2026) the pose, the lens and the warp are written once, in
+`include/entity/calibration/ProjectorProjection.hpp`. The solver, the output and
+the calibration window all use it, so a new lens term is a change to `Lens` there
+plus its parameter in the solver and the project file. Before that the maths was
+copied to five sites, and they had drifted apart:
 
-1. `CalibrationSolver`'s `ProjectorRefineFunctor::operator()` (residuals)
-2. `OutputManager`'s projector mesh-render branch (per-vertex distortion)
-3. `OutputManager`'s warp-residual computation (predUV at each cal point)
-4. `Stage3DRenderer::projectPoint` (preview projection)
-5. `ProjectorCalibrationWindow::renderProjectorPane` (warp residuals
-   for the Stage3DRenderer preview)
-
-If you change the lens model in one and forget the others, cal points
-won't land. The four follow-up cards on the project board include a
-"single `projectorProjection()` helper" refactor to collapse this to
-one site.
+- The preview rolled a projector the other way than the output and the solver did,
+  whose roll also depended on the pitch. Roll now means what it means for every
+  other object (Ry * Rx * Rz); files from before v32 are converted on load, so
+  the picture on the wall stays where it was.
+- The preview's warp took the lens aspect from the pane instead of the output.
+- The lines that show what the solver missed by left the lens out.
 
 ## The warp absorbs ground truth
 
@@ -218,8 +217,7 @@ user actually notices the C⁰ artifact.
   fit" can leave it off and ship a deterministic pose.
 
 **Forbids:**
-- Editing lens-model code in just one of the five sites (see "the
-  framebuffer↔world chain" above). All five must move together.
+- Writing the projection anywhere but in `ProjectorProjection.hpp`.
 - Rendering projector output without applying distortion when k1/k2
   are non-zero. The output will be visibly off, the warp will fail
   to fully recover, and the bug looks like "warp doesn't work" rather
@@ -230,8 +228,6 @@ user actually notices the C⁰ artifact.
   smooth radial field. Sparse meshes (a 12-tri cube) show visible
   mid-edge distortion error. Dense meshes (anything subdivided to
   ~screen-pixel triangle size) are fine. Tracked as a follow-up.
-- Adding a new lens-model term (tangential, fisheye) is a five-site
-  change today. Refactor target.
 
 ## Alternatives considered
 

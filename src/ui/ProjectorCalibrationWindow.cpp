@@ -609,41 +609,17 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
     rebuildProjectorCamera(viewSize);
     m_renderer.setCamera(m_projectorCamera);
 
-    // Simulate physical lens distortion in the right-pane preview so the
-    // rendered mesh matches what the user sees through the real projector.
-    // (Output rendering stays distortion-free — the hardware lens does it.)
-    // Plus: mirror the post-fit residual warp so the preview tracks the
-    // physical output when "Warp to Points" is enabled.
+    // The preview goes through the same lens and "Warp to Points" as the output.
+    // The view has the output's aspect; the pane around it doesn't.
     if (m_engine && m_engine->getRegistry().valid(m_projectorEntity)) {
         if (const auto* p = m_engine->getRegistry().try_get<Projector>(m_projectorEntity)) {
-            m_renderer.lensK1 = p->distortionK1;
-            m_renderer.lensK2 = p->distortionK2;
-
-            m_renderer.warpResiduals.clear();
-            if (p->useResidualWarp && p->isCalibrated && !p->calibrationPoints.empty()) {
-                const float aspect = paneSize.x / std::max(paneSize.y, 1.0f);
-                const float tanHalfFov = std::tan(glm::radians(p->fovDegrees) * 0.5f);
-                const float sx = aspect * tanHalfFov;
-                const float sy = tanHalfFov;
-                glm::mat4 vpMat = m_projectorCamera.getViewProjectionMatrix();
-                m_renderer.warpResiduals.reserve(p->calibrationPoints.size());
-                for (const auto& cp : p->calibrationPoints) {
-                    glm::vec3 wp(cp.worldPos[0], cp.worldPos[1], cp.worldPos[2]);
-                    glm::vec4 clip = vpMat * glm::vec4(wp, 1.0f);
-                    if (clip.w < 1e-5f) continue;
-                    float ndc_x = clip.x / clip.w;
-                    float ndc_y = clip.y / clip.w;
-                    float nx = ndc_x * sx;
-                    float ny = ndc_y * sy;
-                    float r2 = nx * nx + ny * ny;
-                    float scale = 1.0f + p->distortionK1 * r2 + p->distortionK2 * r2 * r2;
-                    nx *= scale; ny *= scale;
-                    ndc_x = nx / sx;
-                    ndc_y = ny / sy;
-                    glm::vec2 predUV((ndc_x + 1.0f) * 0.5f, (1.0f - ndc_y) * 0.5f);
-                    glm::vec2 measUV(cp.projectorUV[0], cp.projectorUV[1]);
-                    m_renderer.warpResiduals.emplace_back(predUV, measUV - predUV);
-                }
+            m_renderer.lens = calibration::Lens<float>(p->fovDegrees, m_projectorCamera.aspectRatio,
+                                                       p->distortionK1, p->distortionK2);
+            m_renderer.warp = {};
+            if (p->useResidualWarp && p->isCalibrated) {
+                m_renderer.warp = calibration::ResidualWarp(
+                    m_projectorCamera.getViewProjectionMatrix(), m_renderer.lens,
+                    p->calibrationPoints);
             }
         }
     }
@@ -670,7 +646,7 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
     auto& reg = m_engine->getRegistry();
     // Render every target screen from the projector's POV. Lens distortion +
     // optional IDW residual warp are applied by Stage3DRenderer::projectPoint
-    // (set up above on m_renderer.lensK1/lensK2/warpResiduals), so all targets
+    // (set up above on m_renderer), so all targets
     // share the same projector-global lens model — one physical lens.
     for (auto e : getTargetScreens()) {
         const auto* screen = reg.try_get<Screen>(e);
@@ -693,10 +669,10 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
     }
     m_renderer.endRender(dl, viewPos, viewSize);
 
-    // Reset distortion so the next pane render (left scene pane on the next
-    // frame) doesn't pick it up.
-    m_renderer.lensK1 = 0.0f;
-    m_renderer.lensK2 = 0.0f;
+    // The scene pane draws with the same renderer.
+    const calibration::Lens<float> lens = m_renderer.lens;
+    m_renderer.lens = {};
+    m_renderer.warp = {};
 
     // Precision cursor mode: cover the rendered mesh with the same quadrant
     // checkerboard the physical projector is showing, so the right pane and
@@ -723,13 +699,7 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
                     ImVec2(split.x, viewPos.y + viewSize.y), G, 1.0f);
     }
 
-    // Compute predicted UV per point using the calibrated projector's pose
-    // (Stage3DRenderer's projectPoint already applies our lens distortion in
-    // the right pane). Draw a residual line from the user's crosshair to the
-    // predicted point — direction + magnitude of the solver's miss.
-    auto worldToViewPx = [&](const glm::vec3& wp) -> ImVec2 {
-        return m_renderer.projectPoint(wp, viewPos, viewSize);
-    };
+    const glm::mat4 projectorVP = m_projectorCamera.getViewProjectionMatrix();
 
     // Draw crosshairs at projector-UV positions + residual lines.
     for (int i = 0; i < static_cast<int>(m_points.size()); ++i) {
@@ -737,11 +707,13 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
         ImVec2 cp{viewPos.x + uv.x * viewSize.x, viewPos.y + uv.y * viewSize.y};
 
         // Residual line: from where the projector's camera says this 3D point
-        // projects → to where the user placed the crosshair. Color-coded by
-        // pixel magnitude (matches the points table traffic light).
+        // projects → to where the user placed the crosshair: what the solver
+        // missed by, so without "Warp to Points". Color-coded by pixel
+        // magnitude (matches the points table traffic light).
         if (m_hasSolution) {
-            ImVec2 pred = worldToViewPx(m_points[i].worldPos);
-            if (pred.x > -1e8f) {
+            if (const auto uvPred = calibration::projectToUv(projectorVP, m_points[i].worldPos, lens)) {
+                const ImVec2 pred{viewPos.x + uvPred->x * viewSize.x,
+                                  viewPos.y + uvPred->y * viewSize.y};
                 float dx = cp.x - pred.x, dy = cp.y - pred.y;
                 float pxMag = std::sqrt(dx*dx + dy*dy)
                             * (static_cast<float>(m_outputSize.x) / std::max(viewSize.x, 1.0f));

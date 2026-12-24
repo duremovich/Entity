@@ -718,6 +718,32 @@ TEST(ProjectSerializer, ProjectorBasicRoundTrip) {
     }
 }
 
+// Before v32 a projector's roll meant something else (ProjectorProjection.hpp).
+TEST(ProjectSerializer, ProjectorRollFromBeforeV32IsConverted) {
+    TempFile tf("projector_old_roll");
+    {
+        entt::registry registry;
+        entity::Timeline timeline(registry);
+        auto& p = registry.emplace<entity::Projector>(registry.create());
+        p.name     = "Rolled";
+        p.rotation = {-20.0f, 30.0f, 10.0f};
+        ASSERT_TRUE(entity::ProjectSerializer::save(timeline, tf.path));
+    }
+    nlohmann::json j;
+    std::ifstream(tf.path) >> j;
+    j["version"] = 31;
+    std::ofstream(tf.path) << j;
+
+    entt::registry registry;
+    entity::Timeline timeline(registry);
+    ASSERT_TRUE(entity::ProjectSerializer::load(timeline, tf.path));
+    const auto* p = findProjectorByName(registry, "Rolled");
+    ASSERT_NE(p, nullptr);
+    EXPECT_FLOAT_EQ(p->rotation[0], -20.0f);
+    EXPECT_FLOAT_EQ(p->rotation[1], 30.0f);
+    EXPECT_NEAR(p->rotation[2], -10.63f, 0.01f);
+}
+
 TEST(ProjectSerializer, ProjectorCalibrationPointsRoundTrip) {
     // The load-bearing case: every (worldPos, projectorUV, isAligned)
     // tuple the user placed must come back identical.
