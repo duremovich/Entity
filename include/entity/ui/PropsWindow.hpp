@@ -28,6 +28,7 @@ public:
 
     void render() override;
     const char* getName() const override { return "Props"; }
+    bool editsStage() const override { return true; }
 
     /**
      * Create a new prop with default settings. If any Models exist,

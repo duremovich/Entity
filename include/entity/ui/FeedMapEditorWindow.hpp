@@ -41,6 +41,7 @@ public:
 
     void render() override;
     const char* getName() const override { return "Feed Map Editor"; }
+    bool editsStage() const override { return true; }
 
     // Reasonable default size on first appearance — undocked the
     // window opens as a 1200x700 floater so the canvas has room.

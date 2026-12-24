@@ -1,4 +1,5 @@
 #include "entity/ui/OutputsWindow.hpp"
+#include "entity/command/StageEdit.hpp"
 #include "entity/ui/MathInput.hpp"
 #include "entity/bus/Message.hpp"
 #include "entity/color/OcioManager.hpp"
@@ -537,7 +538,7 @@ void OutputsWindow::deleteSelectedSurface() {
         if (surface) {
             std::cout << "[OutputsWindow] Deleted surface: " << surface->name << std::endl;
         }
-        registry.destroy(m_selectedSurface);
+        deleteStageObject(registry, m_selectedSurface);
     }
 
     m_selectedSurface = entt::null;
@@ -653,7 +654,7 @@ void OutputsWindow::renderOutputsPanel() {
         // Context menu for output
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem("Delete")) {
-                registry.destroy(entity);
+                deleteStageObject(registry, entity);
                 if (m_selectedOutput == entity) {
                     m_selectedOutput = entt::null;
                 }

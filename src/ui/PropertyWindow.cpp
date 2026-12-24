@@ -44,6 +44,7 @@
 #include "entity/components/Screen.hpp"
 #include "entity/components/Model.hpp"
 #include "entity/components/Projector.hpp"
+#include "entity/components/ParkedEntity.hpp"
 #include "entity/components/Prop.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/command/CommandDispatcher.hpp"
@@ -172,7 +173,8 @@ entt::entity PropertyWindow::shownEntity() const {
     // The order of renderContents().
     for (const entt::entity e : {m_timeline->getSelectedProjector(), m_timeline->getSelectedScreen(),
                                  m_timeline->getSelectedProp(), m_timeline->getSelectedClip()}) {
-        if (m_timeline->getRegistry().valid(e)) return e;
+        const auto& registry = m_timeline->getRegistry();
+        if (registry.valid(e) && !registry.all_of<ParkedEntity>(e)) return e;
     }
     return entt::null;
 }
@@ -229,21 +231,21 @@ void PropertyWindow::renderContents() {
 
     // Check for selected projector first (takes priority over screen/clip)
     entt::entity selectedProjector = m_timeline->getSelectedProjector();
-    if (selectedProjector != entt::null && registry.valid(selectedProjector)) {
+    if (registry.valid(selectedProjector) && registry.all_of<Projector>(selectedProjector)) {
         renderProjectorProperties();
         return;
     }
 
     // Check for selected screen
     entt::entity selectedScreen = m_timeline->getSelectedScreen();
-    if (selectedScreen != entt::null && registry.valid(selectedScreen)) {
+    if (registry.valid(selectedScreen) && registry.all_of<Screen>(selectedScreen)) {
         renderScreenProperties();
         return;
     }
 
     // Check for selected prop
     entt::entity selectedProp = m_timeline->getSelectedProp();
-    if (selectedProp != entt::null && registry.valid(selectedProp)) {
+    if (registry.valid(selectedProp) && registry.all_of<Prop>(selectedProp)) {
         renderPropProperties();
         return;
     }
@@ -2864,7 +2866,7 @@ void PropertyWindow::renderOALayerProperties(entt::entity entity) {
                            "visible effect until a target is set.");
         ImGui::PopStyleColor();
         ImGui::Separator();
-    } else if (!registry.valid(oal->target)) {
+    } else if (!registry.valid(oal->target) || !registry.any_of<Screen, Prop>(oal->target)) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.20f, 1.0f));
         ImGui::TextWrapped("WARNING: Target entity is gone (deleted?). Pick a "
                            "new Screen or Prop in the Target section below.");

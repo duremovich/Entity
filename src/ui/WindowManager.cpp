@@ -48,6 +48,36 @@ void WindowManager::shutdown() {
     m_windows.clear();
 }
 
+// One undo step per drag, typed text or click, as in PropertyWindow::render().
+void WindowManager::renderStageWindow(EditorWindow& window) {
+    // Nothing changes without a click or a key, and comparing isn't free.
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool input = ImGui::IsAnyMouseDown() || io.MouseReleased[0] || io.MouseReleased[1] ||
+                       io.InputQueueCharacters.Size > 0 || ImGui::GetActiveID() != 0 ||
+                       m_stageEditItem != 0 || ImGui::GetCurrentContext()->NavActivateId != 0;
+    if (!input) {
+        window.render();
+        return;
+    }
+    const auto before = StageEdit::capture(*m_registry);
+    window.render();
+    // A click straight into another widget: what was changed until now is the last one's.
+    const ImGuiID active = ImGui::GetActiveID();
+    // Not when nothing took over: Escape writes the old text back in this frame, and
+    // that belongs to the typing.
+    if (m_stageEditItem != 0 && active != m_stageEditItem &&
+        (active != 0 || ImGui::IsAnyMouseDown())) {
+        commitStageEdit();
+        m_stageEditItem = active;  // not again for the next window
+    }
+    m_stageEdit.add(before, StageEdit::capture(*m_registry));
+}
+
+void WindowManager::commitStageEdit() {
+    if (!m_stageEdit.empty() && m_stageEditDone) m_stageEditDone(std::move(m_stageEdit));
+    m_stageEdit = {};
+}
+
 void WindowManager::render() {
     // Drain any in-flight async file dialog so menu items + button
     // disabled-states see the result this frame.
@@ -229,7 +259,11 @@ void WindowManager::render() {
                     ImGui::EndPopup();
                 }
 
-                window->render();
+                if (window->editsStage() && m_registry) {
+                    renderStageWindow(*window);
+                } else {
+                    window->render();
+                }
             }
             ImGui::End();
             if (!open) {
@@ -246,6 +280,9 @@ void WindowManager::render() {
             window->popPreBeginStyles();
         }
     }
+
+    if (ImGui::GetActiveID() == 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) commitStageEdit();
+    m_stageEditItem = ImGui::GetActiveID();
 
     // Also of hidden windows: an import waits for its answer.
     for (auto& window : m_windows) window->renderModals();

@@ -22,6 +22,7 @@ public:
 
     void render() override;
     const char* getName() const override { return "Screens"; }
+    bool editsStage() const override { return true; }
 
     /**
      * Create a new screen with default settings

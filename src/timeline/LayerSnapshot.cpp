@@ -128,13 +128,15 @@ bool canUnpark(const entt::registry& registry, entt::entity e) {
 } // namespace
 
 // The library objects a layer points at can be deleted while the snapshot sits
-// in the undo stack or the clipboard, and their ids reused.
+// in the undo stack or the clipboard, and their ids reused. Links to a parked one
+// stay: undo may bring it back.
 void dropStaleReferences(entt::registry& registry, entt::entity e) {
     auto isScreen = [&](entt::entity t) {
-        return registry.valid(t) && registry.all_of<Screen>(t);
+        return registry.valid(t) && registry.any_of<Screen, ParkedEntity>(t);
     };
     if (auto* ref = registry.try_get<ContentRoutingRef>(e);
-        ref && !(registry.valid(ref->asset) && registry.all_of<ContentRoutingAsset>(ref->asset))) {
+        ref && !(registry.valid(ref->asset) &&
+              registry.any_of<ContentRoutingAsset, ParkedEntity>(ref->asset))) {
         registry.remove<ContentRoutingRef>(e);
     }
     if (auto* clip = registry.try_get<Clip>(e); clip && !isScreen(clip->targetScreen)) {

@@ -100,6 +100,8 @@ MappedMediaFrame mapClipToMediaFrame(const Clip& clip,
     const WrapResult w = wrapLocalFrame(clip.playbackMode, sourceLength, sourceLocalFrame);
     result.mediaFrame      = clip.mediaStartFrame + w.frame;
     result.pingPongReverse = w.reverse;
+    result.sourceEnded     = clip.playbackMode == PlaybackMode::Freeze &&
+                             sourceLocalFrame >= sourceLength;
     return result;
 }
 

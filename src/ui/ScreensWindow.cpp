@@ -1,4 +1,5 @@
 #include "entity/ui/ScreensWindow.hpp"
+#include "entity/command/StageEdit.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/components/Screen.hpp"
@@ -103,7 +104,7 @@ void ScreensWindow::render() {
         // Right-click context menu
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem("Delete")) {
-                registry.destroy(entity);
+                deleteStageObject(registry, entity);
                 if (timeline && selectedScreen == entity) {
                     timeline->setSelectedScreen(entt::null);
                 }
@@ -184,7 +185,7 @@ void ScreensWindow::render() {
 
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem("Delete")) {
-                registry.destroy(projEntity);
+                deleteStageObject(registry, projEntity);
                 if (timeline && selectedProjector == projEntity)
                     timeline->setSelectedProjector(entt::null);
             }

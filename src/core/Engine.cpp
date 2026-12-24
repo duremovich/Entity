@@ -470,6 +470,10 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         this->confirmUnsavedChanges([this, filePath] { loadProject(filePath); });
     });
 
+    m_windowManager->setStageEditing(&m_registry, [this](StageEdit edit) {
+        m_commandDispatcher->enqueue(std::make_unique<EditStageCommand>(std::move(edit)));
+    });
+
     // ADR-0009 — File > Close Project. Disabled when no project is open
     // (PM has no path) so the menu item is honest about what it does.
     m_windowManager->setCanCloseProjectCallback([this]() {
@@ -571,7 +575,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             // Drive what is selected on the Stage: "select the thing I want to
             // animate, then drop an OA layer for it."
             entt::entity target = m_timeline->getSelectedScreen();
-            if (!m_registry.valid(target)) target = m_timeline->getSelectedProp();
+            if (!m_registry.valid(target) || !m_registry.all_of<Screen>(target)) {
+                target = m_timeline->getSelectedProp();
+            }
             auto command = std::make_unique<CreateObjectAnimationLayerCommand>(trackIndex, startFrame, duration);
             command->setTarget(target);
             create(std::move(command));
@@ -4788,7 +4794,9 @@ void Engine::updatePrecompTabs() {
         m_precompSelection = inner->getSelectedClip();
         if (m_precompSelection != entt::null) m_timeline->setSelectedScreen(entt::null);
     }
-    const auto valid = [this](entt::entity e) { return m_registry.valid(e); };
+    const auto valid = [this](entt::entity e) {
+        return m_registry.valid(e) && m_registry.any_of<Screen, Prop, Projector>(e);
+    };
     const bool stage = valid(m_timeline->getSelectedScreen()) ||
                        valid(m_timeline->getSelectedProp()) ||
                        valid(m_timeline->getSelectedProjector());
@@ -5319,6 +5327,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     if (m_commandDispatcher) {
         m_commandDispatcher->clearHistory();
     }
+    if (m_windowManager) m_windowManager->discardStageEdit();
     destroyParkedEntities(m_registry);  // only the undo history needed them
 
     // Drop the clip clipboard — same reasoning as undo history.
@@ -5617,6 +5626,7 @@ void Engine::closeProject() {
     if (m_commandDispatcher) {
         m_commandDispatcher->clearHistory();
     }
+    if (m_windowManager) m_windowManager->discardStageEdit();
     destroyParkedEntities(m_registry);  // only the undo history needed them
 
     // Drop the clip clipboard — the routing-asset entity ref it holds

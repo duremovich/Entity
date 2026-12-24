@@ -53,6 +53,7 @@ public:
 
     void render() override;
     const char* getName() const override { return "Content Routing"; }
+    bool editsStage() const override { return true; }
     ImGuiWindowFlags getWindowFlags() const override { return ImGuiWindowFlags_None; }
 
     // Which part of a region is being dragged. Corners + edge

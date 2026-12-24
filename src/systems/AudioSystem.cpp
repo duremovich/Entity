@@ -78,6 +78,12 @@ AudioSpan audioSpan(const Clip& clip, int rate) {
             toSample(clip.mediaStartFrame + effectivePlaybackLength(clip))};
 }
 
+// Not the last frame when the source is over: Play would sound it once more.
+WrapResult audioPosition(const MappedMediaFrame& m, const Clip& clip) {
+    if (m.sourceEnded) return {effectivePlaybackLength(clip), false};
+    return {m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
+}
+
 } // namespace
 
 void AudioSystem::createWorker(entt::entity e, entt::registry& registry) {
@@ -328,7 +334,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         if (effectivePlaybackLength(clip) <= 0) continue;
         const MappedMediaFrame m = mapClipToMediaFrame(clip, phase, window.realEnd,
                                                        currentTLFrame, tlFPS);
-        const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
+        const WrapResult wrapped = audioPosition(m, clip);
 
         steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput,
                          m_audioEngine->deviceReopens(), playedUs);
@@ -470,7 +476,7 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         // buildRenderFrame displays).
         const MappedMediaFrame m = mapToMediaFrameFromCatalogEx(
             ce, currentTLFrame, tlFPS, rateNowNs);
-        const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
+        const WrapResult wrapped = audioPosition(m, clip);
         steerAudioWorker(*worker, clip, wrapped, nowNs, rate, tlFPS, shouldOutput,
                          m_audioEngine->deviceReopens(), playedUs);
     }

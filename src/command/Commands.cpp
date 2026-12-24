@@ -2211,12 +2211,29 @@ bool EditPropertiesCommand::undo(Engine& engine) {
 }
 
 bool EditPropertiesCommand::targetGone(Engine& engine) const {
-    return !engine.getRegistry().valid(m_entity);  // deleting a screen can't be undone
+    return !engine.getRegistry().valid(m_entity);  // a parked one may come back
 }
 
 nlohmann::json EditPropertiesCommand::toJson() const {
     // Not enough to run it again: nothing records scripts yet (#140).
     return {{"type", "EditProperties"}};
+}
+
+bool EditStageCommand::takeBack(Engine& engine, const StageEdit& edit, StageEdit& reverse) {
+    auto& registry = engine.getRegistry();
+    const auto before = StageEdit::capture(registry);
+    if (!edit.apply(registry, EntityEdit::Side::Before)) return false;
+    reverse = {};
+    reverse.add(before, StageEdit::capture(registry));
+    return true;
+}
+
+bool EditStageCommand::targetGone(Engine& engine) const {
+    return m_edit.targetGone(engine.getRegistry());
+}
+
+nlohmann::json EditStageCommand::toJson() const {
+    return {{"type", "EditStage"}};  // like EditProperties
 }
 
 bool SetTimelineDurationCommand::execute(Engine& engine) {
@@ -6681,7 +6698,8 @@ bool CreateObjectAnimationLayerCommand::execute(Engine& engine) {
     // Resolve target: first Screen entity in the registry. The user can
     // reassign to any Screen/Prop via the Properties panel after creation.
     auto& registry = engine.getRegistry();
-    entt::entity targetEntity = registry.valid(m_target) ? m_target : entt::entity{entt::null};
+    entt::entity targetEntity = registry.valid(m_target) && registry.any_of<Screen, Prop>(m_target)
+                                    ? m_target : entt::entity{entt::null};
     auto screenView = registry.view<Screen>();
     if (targetEntity == entt::null && !screenView.empty()) {
         targetEntity = *screenView.begin();
@@ -9901,7 +9919,9 @@ bool AssignScreenToDisplayCommand::undo(Engine& engine) {
     if (!om) return false;
 
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_outputEntity)) return false;
+    if (!registry.valid(m_outputEntity) || !registry.all_of<OutputDisplay>(m_outputEntity)) {
+        return false;
+    }
 
     if (m_createdOutput) {
         // Output didn't exist before — destroy it.

@@ -63,6 +63,7 @@ struct OutputSurface {
         float right{0.0f};
         float top{0.0f};
         float bottom{0.0f};
+        bool operator==(const SoftEdge&) const = default;
     } softEdge;
 
     // Visibility and rendering
@@ -87,6 +88,8 @@ struct OutputSurface {
         float y{0.0f};
         float width{1.0f};
         float height{1.0f};
+
+        bool operator==(const SourceRegion&) const = default;
 
         bool isFullRegion() const {
             return x == 0.0f && y == 0.0f && width == 1.0f && height == 1.0f;

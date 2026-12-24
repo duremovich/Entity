@@ -39,6 +39,9 @@ struct MappedMediaFrame {
     // frame (phase tail-hold or the realEnd-1 clamp): steer with no
     // decode-ahead and skip cache-miss recovery.
     bool inTailHold{false};
+    // True when a Freeze clip has used up its source: the picture stays, the
+    // sound is over.
+    bool sourceEnded{false};
 };
 
 // True while the clip keeps running at a section break where the playhead is

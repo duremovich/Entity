@@ -53,6 +53,8 @@ struct InputRegion {
     int32_t pixelWidth{1920};
     int32_t pixelHeight{1080};
 
+    bool operator==(const InputRegion&) const = default;
+
     /**
      * Update pixel coordinates from normalized coords and raster size.
      */

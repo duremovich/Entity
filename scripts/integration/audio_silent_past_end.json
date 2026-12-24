@@ -1,0 +1,84 @@
+{
+    "version": 1,
+    "description": "Play on the held last frame of a clip that is over makes no sound. It used to sound the last frame once more.",
+    "commands": [
+        {
+            "type": "AddScreen",
+            "name": "Past",
+            "width": 320,
+            "height": 240
+        },
+        {
+            "type": "ImportVideo",
+            "filepath": "tests/fixtures/audio/tone_1khz.mov",
+            "trackIndex": 0,
+            "position": 0
+        },
+        {
+            "type": "WaitFrames",
+            "count": 10
+        },
+        {
+            "type": "SetClipMediaOutFrame",
+            "trackIndex": 0,
+            "clipIndex": 0,
+            "mediaOutFrame": 59
+        },
+        {
+            "type": "SeekToFrame",
+            "frame": 30
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.5
+        },
+        {
+            "type": "ClearAudioCapture"
+        },
+        {
+            "type": "Play"
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.4
+        },
+        {
+            "type": "Pause"
+        },
+        {
+            "type": "AssertAudioCaptureGoertzel",
+            "targetHz": 1000.0,
+            "referenceHz": 500.0,
+            "minRatio": 3.0
+        },
+        {
+            "type": "SeekToFrame",
+            "frame": 90
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.5
+        },
+        {
+            "type": "ClearAudioCapture"
+        },
+        {
+            "type": "Play"
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.5
+        },
+        {
+            "type": "Pause"
+        },
+        {
+            "type": "AssertAudioCaptureRms",
+            "minRms": -1,
+            "maxRms": 0.0001
+        },
+        {
+            "type": "Exit"
+        }
+    ]
+}

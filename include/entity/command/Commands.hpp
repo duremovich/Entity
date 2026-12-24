@@ -3,6 +3,7 @@
 #include "Command.hpp"
 #include "UndoableCommand.hpp"
 #include "entity/command/EntityEdit.hpp"
+#include "entity/command/StageEdit.hpp"
 #include "entity/core/ClipClipboard.hpp"
 #include "entity/core/Types.hpp"
 #include "entity/components/Clip.hpp"   // PlaybackMode
@@ -1179,6 +1180,29 @@ public:
 private:
     entt::entity m_entity;
     EntityEdit   m_edit;
+};
+
+/** What a stage or routing window did. It wrote to the registry itself. */
+class EditStageCommand : public UndoableCommand {
+public:
+    explicit EditStageCommand(StageEdit edit) : m_edit(std::move(edit)) {}
+
+    // Not if a project was loaded in between.
+    bool execute(Engine& engine) override { return !targetGone(engine); }
+    bool undo(Engine& engine) override { return takeBack(engine, m_edit, m_undone); }
+    bool redo(Engine& engine) override { return takeBack(engine, m_undone, m_edit); }
+    bool targetGone(Engine& engine) const override;
+    const char* getTypeName() const override { return "EditStage"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Edit stage"; }
+
+private:
+    // Undoing a new screen also removes the routing it got since. So each way
+    // records what it changed, for the way back.
+    static bool takeBack(Engine& engine, const StageEdit& edit, StageEdit& reverse);
+
+    StageEdit m_edit;
+    StageEdit m_undone;
 };
 
 /** JSON: { "type": "SetTimelineDuration", "duration": 60000000 }  (microseconds) */

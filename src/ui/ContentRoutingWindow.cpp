@@ -1,4 +1,5 @@
 ﻿#include "entity/ui/ContentRoutingWindow.hpp"
+#include "entity/command/StageEdit.hpp"
 
 #include "entity/core/PathUtf8.hpp"
 #include "entity/ui/ContentRoutingCanvas.hpp"
@@ -129,14 +130,6 @@ int countUsage(entt::registry& reg, entt::entity assetEntity) {
         if (ref.asset == assetEntity) ++n;
     }
     return n;
-}
-
-// Clear every ContentRoutingRef::asset that matches `assetEntity` (used
-// before destroying the asset so dangling refs don't outlive it).
-void clearRefsTo(entt::registry& reg, entt::entity assetEntity) {
-    for (auto [_, ref] : reg.view<ContentRoutingRef>().each()) {
-        if (ref.asset == assetEntity) ref.asset = entt::null;
-    }
 }
 
 // Pick a unique asset name based on `base`. Increments a suffix until
@@ -804,9 +797,8 @@ void renderDeleteConfirm(entt::registry& reg, entt::entity& pendingDelete,
         }
         ImGui::Spacing();
         if (ImGui::Button("Delete", ImVec2(120, 0))) {
-            clearRefsTo(reg, pendingDelete);
             if (selected == pendingDelete) selected = entt::null;
-            reg.destroy(pendingDelete);
+            deleteStageObject(reg, pendingDelete);
             pendingDelete = entt::null;
             ImGui::CloseCurrentPopup();
         }

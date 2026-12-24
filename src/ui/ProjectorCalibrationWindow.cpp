@@ -151,7 +151,7 @@ void ProjectorCalibrationWindow::open(entt::entity projectorEntity) {
         // projector view on the actual display. Without this, the right pane
         // works (software render) but the physical output keeps showing the
         // flat sourceScreen texture until the user manually picks a route.
-        if (reg.valid(m_projectorEntity)) {
+        if (reg.valid(m_projectorEntity) && reg.all_of<Projector>(m_projectorEntity)) {
             auto& proj = reg.get<Projector>(m_projectorEntity);
 
             entt::entity targetOutput = entt::null;
@@ -346,7 +346,7 @@ void ProjectorCalibrationWindow::renderToolbar() {
     }
     ImGui::SetNextItemWidth(130);
     if (ImGui::BeginCombo("##CalibRoute", routeName.c_str())) {
-        if (ImGui::Selectable("Off", !reg.valid(m_routedOutputEntity)))
+        if (ImGui::Selectable("Off", routeName == "Off"))
             unrouteOutput();
         for (auto [e, od] : reg.view<OutputDisplay>().each()) {
             bool sel = (e == m_routedOutputEntity);
@@ -1207,7 +1207,7 @@ glm::vec2 ProjectorCalibrationWindow::projectThroughProjector(const glm::vec3& w
 
 void ProjectorCalibrationWindow::rebuildProjectorCamera(ImVec2 paneSize) {
     auto& reg = m_engine->getRegistry();
-    if (!reg.valid(m_projectorEntity)) return;
+    if (!reg.valid(m_projectorEntity) || !reg.all_of<Projector>(m_projectorEntity)) return;
     const auto& proj = reg.get<Projector>(m_projectorEntity);
 
     float aspect = paneSize.x / std::max(paneSize.y, 1.0f);
@@ -1248,7 +1248,13 @@ void ProjectorCalibrationWindow::syncOverlayPoints() {
     auto& reg = m_engine->getRegistry();
     if (!reg.valid(m_routedOutputEntity)) return;
     auto* od = reg.try_get<OutputDisplay>(m_routedOutputEntity);
+    // Not over another picture: deleted and brought back, or a source picked since.
     if (!od) return;
+    if (od->sourceProjector != m_projectorEntity) {
+        od->calibrationOverlay.enabled   = false;
+        od->calibrationOverlay.numPoints = 0;
+        return;
+    }
 
     auto& ov = od->calibrationOverlay;
     ov.enabled         = true;
@@ -1323,7 +1329,7 @@ void ProjectorCalibrationWindow::addCorrespondencePoint() {
 void ProjectorCalibrationWindow::applyResult() {
     if (!m_hasSolution || !m_engine) return;
     auto& reg = m_engine->getRegistry();
-    if (!reg.valid(m_projectorEntity)) return;
+    if (!reg.valid(m_projectorEntity) || !reg.all_of<Projector>(m_projectorEntity)) return;
     auto& proj = reg.get<Projector>(m_projectorEntity);
 
     // Defensive: don't apply NaN/Inf if the LM output is somehow degenerate.

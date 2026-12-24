@@ -9,6 +9,9 @@
 #include "entity/components/Layer.hpp"
 #include "entity/components/MediaLayer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/components/OutputDisplay.hpp"
+#include "entity/components/OutputSurface.hpp"
+#include "entity/components/ParkedEntity.hpp"
 #include "entity/components/Precomp.hpp"
 #include "entity/components/Projector.hpp"
 #include "entity/components/Prop.hpp"
@@ -85,8 +88,27 @@ template <> struct EditableFields<Prop> {
 template <> struct EditableFields<Projector> {
     static constexpr std::tuple list{
         &Projector::name, &Projector::position, &Projector::rotation, &Projector::fovDegrees,
-        &Projector::nearClip, &Projector::farClip, &Projector::enabled,
-        &Projector::targetSurfaceCount, &Projector::targetSurfaces};
+        &Projector::nearClip, &Projector::farClip, &Projector::targetSurfaceCount, &Projector::targetSurfaces, &Projector::linkedOutput};
+};
+// Not `enabled`, here or above, nor the display and its geometry: Ctrl+Z must not
+// turn a projector on or off, or move its window.
+template <> struct EditableFields<OutputDisplay> {
+    static constexpr std::tuple list{
+        &OutputDisplay::name, &OutputDisplay::inputRegion, &OutputDisplay::brightness, &OutputDisplay::gamma, &OutputDisplay::ocioDisplay,
+        &OutputDisplay::ocioView, &OutputDisplay::sourceScreen, &OutputDisplay::sourceProjector};
+};
+template <> struct EditableFields<OutputSurface> {
+    static constexpr std::tuple list{
+        &OutputSurface::name, &OutputSurface::corners, &OutputSurface::sourceUVs,
+        &OutputSurface::softEdge, &OutputSurface::visible, &OutputSurface::brightness,
+        &OutputSurface::gamma, &OutputSurface::gridSubdivisions, &OutputSurface::outputIndex,
+        &OutputSurface::sourceRegion};
+};
+template <> struct EditableFields<ContentRoutingAsset> {
+    static constexpr std::tuple list{
+        &ContentRoutingAsset::name, &ContentRoutingAsset::kind, &ContentRoutingAsset::targets,
+        &ContentRoutingAsset::tiledCount, &ContentRoutingAsset::tiledAxis,
+        &ContentRoutingAsset::sourceWidth, &ContentRoutingAsset::sourceHeight};
 };
 
 /**
@@ -109,7 +131,8 @@ public:
         std::optional<GenerativeLayer>, std::optional<ObjectAnimationLayer>,
         std::optional<SignalLayer>, std::optional<TextLayerState>,
         std::optional<Screen>, std::optional<Prop>,
-        std::optional<Projector>, std::optional<PrecompInstance>>;
+        std::optional<Projector>, std::optional<PrecompInstance>, std::optional<OutputDisplay>,
+        std::optional<OutputSurface>, std::optional<ContentRoutingAsset>>;
 
     enum class Side { Before, After };
 
@@ -133,7 +156,7 @@ public:
 
     /** False if the entity is gone. */
     bool apply(entt::registry& registry, entt::entity e, Side side) const {
-        if (!registry.valid(e)) return false;
+        if (!registry.valid(e) || registry.all_of<ParkedEntity>(e)) return false;
         std::apply([&](const auto&... c) { (applyOne(registry, e, c, side), ...); }, m_changes);
         return true;
     }
@@ -142,6 +165,10 @@ private:
     template <class C>
     static void captureOne(const entt::registry& registry, entt::entity e, std::optional<C>& out) {
         if (const C* c = registry.try_get<C>(e)) out = *c;
+        if constexpr (std::is_same_v<C, OutputDisplay>) {
+            // What the user picked, not what the calibration window borrowed it for.
+            if (out) endCalibrationRoute(*out);
+        }
     }
 
     template <class C, class F>
@@ -183,6 +210,15 @@ private:
                          Side side) {
         if (!differs(change)) return;
         C& c = registry.get_or_emplace<C>(e);
+        if constexpr (std::is_same_v<C, OutputDisplay>) {
+            // The calibration window has borrowed the output: like picking a source by
+            // hand, this ends that. Only one of the two fields may have changed.
+            if (c.calibrationRouteBackup.active &&
+                !(change.before.sourceScreen == change.after.sourceScreen &&
+                  change.before.sourceProjector == change.after.sourceProjector)) {
+                endCalibrationRoute(c);
+            }
+        }
         const C& from = side == Side::Before ? change.before : change.after;
         forFields<C>([&](size_t i, auto field) {
             if (change.changed[i]) c.*field = from.*field;
@@ -206,7 +242,8 @@ private:
                Change<ContentRoutingRef>, Change<GenerativeLayer>, Change<ObjectAnimationLayer>,
                Change<SignalLayer>, Change<TextLayerState>,
                Change<Screen>, Change<Prop>, Change<Projector>,
-               Change<PrecompInstance>>
+               Change<PrecompInstance>, Change<OutputDisplay>, Change<OutputSurface>,
+               Change<ContentRoutingAsset>>
         m_changes;
 };
 

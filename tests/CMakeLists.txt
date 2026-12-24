@@ -21,6 +21,7 @@ add_executable(EntityMediaTests
     unit/DeleteClipsCommandTests.cpp
     unit/LayerSnapshotTests.cpp
     unit/LayerEditUndoTests.cpp
+    unit/StageEditTests.cpp
     unit/ObjectAnimationLayerTests.cpp
     unit/CueTagTests.cpp
     unit/SectionBreakTests.cpp
@@ -547,6 +548,7 @@ if(ENTITY_ENABLE_UI_TESTS)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
     entity_add_integration_test(ui_properties_undo ui_properties_undo.json)
     entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
+    entity_add_integration_test(ui_stage_undo ui_stage_undo.json)
     entity_add_integration_test(ui_precomp_tabs ui_precomp_tabs.json)
     entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
     entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)
@@ -894,6 +896,17 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(integration_audio_reentry_seek PROPERTIES
+    LABELS "integration"
+    TIMEOUT 30
+)
+
+add_test(
+    NAME integration_audio_silent_past_end
+    COMMAND $<TARGET_FILE:EntityMediaEditor>
+            --headless --script ${CMAKE_SOURCE_DIR}/scripts/integration/audio_silent_past_end.json
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(integration_audio_silent_past_end PROPERTIES
     LABELS "integration"
     TIMEOUT 30
 )

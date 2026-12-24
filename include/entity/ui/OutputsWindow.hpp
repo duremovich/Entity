@@ -34,6 +34,7 @@ public:
 
     void render() override;
     const char* getName() const override { return "Outputs"; }
+    bool editsStage() const override { return true; }
 
     ImGuiWindowFlags getWindowFlags() const override {
         return ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;

@@ -341,6 +341,7 @@ target_sources(EntityMediaCore
         src/command/CommandDispatcher.cpp
         src/command/Commands.cpp
         src/command/PrecompCommands.cpp
+        src/command/StageEdit.cpp
 
         # Director (Phase D entry — owns Timeline, ProjectManager,
         # TranscodeManager, CommandDispatcher, AnimationSystem,
