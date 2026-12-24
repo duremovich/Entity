@@ -51,6 +51,14 @@ std::unordered_set<entt::entity> compute(
         cands.push_back({c.entity, d, inWin, c.waiting});
     }
 
+    const auto waiting = std::partition(cands.begin(), cands.end(),
+                                        [](const Cand& c) { return !c.waiting; });
+    if (cands.end() - waiting > p.mostWaiting) {
+        std::nth_element(waiting, waiting + p.mostWaiting, cands.end(),
+                         [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
+        cands.erase(waiting + p.mostWaiting, cands.end());
+    }
+
     if (static_cast<int>(cands.size()) > p.cap) {
         // Equal distance: playhead-window clips (possibly on screen right
         // now) outrank armed-only clips, so an armed cue can never starve

@@ -79,6 +79,8 @@ public:
     // between beginFrame() and the compositor pass so uploads land on the
     // open command list before any shader reads them.
     void present(const bus::RenderFrame& rf);
+    // The upload half of it. Only for clips that present() doesn't get.
+    void upload(const bus::RenderFrame& rf);
 
     // Phase D — refresh the per-clip section-fade-multiplier cache from
     // the bus payload. Called from present() but exposed separately so

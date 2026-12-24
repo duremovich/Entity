@@ -862,7 +862,7 @@ private:
     // (still-UNORM8) swap chain.
     struct ComposeTarget {
         // Stage 3d: triple-buffered backing resources. Show thread writes to
-        // resources[writeIndex % TRIPLE] each tick, then stores writeIndex into
+        // resources[writeIndex % TRIPLE] each tick it draws the target, then stores writeIndex into
         // lastStableIndex (release). Editor reads at lastStableIndex.load(acquire).
         // Sub-index 0 reuses the existing composeTargetSlot heap entry for
         // backward compatibility; sub-indices 1+2 use composeTargetTripleSlot.
@@ -872,6 +872,7 @@ private:
         D3D12_GPU_DESCRIPTOR_HANDLE  srvHandles[TRIPLE]{};
         std::atomic<uint32_t>        lastStableIndex{UINT32_MAX}; // UINT32_MAX = no stable frame yet
         uint32_t                     writeIndex{0};               // show thread only; next sub to write
+        bool                         drawn{false};                // show thread only; this tick
 
         // #75: gates editor readers across resizeComposeTarget's resource
         // swap + descriptor rewrite. Triple-buffering (above) only guards RT
@@ -893,6 +894,7 @@ private:
             : srvHandles{o.srvHandles[0], o.srvHandles[1], o.srvHandles[2]}
             , lastStableIndex(o.lastStableIndex.load(std::memory_order_relaxed))
             , writeIndex(o.writeIndex)
+            , drawn(o.drawn)
             , editorGate(std::move(o.editorGate))
             , snapshotResource(std::move(o.snapshotResource))
             , snapshotSrvHandle(o.snapshotSrvHandle)

@@ -69,6 +69,10 @@ public:
      */
     virtual void popPreBeginStyles() const {}
 
+    /** False: whether it is open is not part of a workspace. A saved workspace that
+     *  doesn't know a window opens it. */
+    virtual bool inWorkspaces() const { return true; }
+
 protected:
     bool m_visible{true};
 };

@@ -38,7 +38,44 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     (void)deltaTime;
 
     m_targets.beginTick();
+    compose(rf);
+}
 
+bool CompositorSystem::updatePreview(bus::RenderFrame& rf) {
+    ZoneScopedN("CompositorSystem::updatePreview");
+    if (!m_renderer || !m_renderer->isInitialized()) return false;
+    // The show's layers and effects come first, also those that aren't up yet.
+    constexpr std::size_t kLeaveFree = 12;
+    if (m_targets.slotCount() + kLeaveFree > IRenderer::MAX_COMPOSE_TARGETS) return false;
+
+    for (auto& screen : rf.screens) {
+        const std::uint32_t longest = std::max(screen.width, screen.height);
+        const std::uint32_t by      = (longest + 959) / 960;
+        if (by > 1) {
+            screen.width  = std::max(16u, screen.width / by);
+            screen.height = std::max(16u, screen.height / by);
+        }
+    }
+    m_previewing  = true;
+    m_previewMade = 0;
+    compose(rf);
+    m_previewing = false;
+
+    std::lock_guard<std::mutex> lock(m_previewMutex);
+    m_previewSlots.clear();
+    for (const auto& screen : rf.screens) {
+        if (screen.renderTargetValid) m_previewSlots[screen.entity] = screen.renderTargetSlot;
+    }
+    return true;
+}
+
+std::uint32_t CompositorSystem::previewSlot(std::uint64_t screen) const {
+    std::lock_guard<std::mutex> lock(m_previewMutex);
+    const auto it = m_previewSlots.find(screen);
+    return it != m_previewSlots.end() ? it->second : UINT32_MAX;
+}
+
+void CompositorSystem::compose(bus::RenderFrame& rf) {
     // The slots in the snapshot are the editor's copies: not filled in yet for a
     // new layer, and possibly someone else's (see ComposeTargetPool). Replace them
     // with ours before anything here or in OutputManager uses them.
@@ -50,7 +87,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     }
     for (auto& screen : rf.screens) {
         if (screen.renderTargetValid) m_editorSlots[screen.entity] = screen.renderTargetSlot;
-        screen.renderTargetSlot  = m_targets.keep(screen.entity);
+        screen.renderTargetSlot  = m_targets.keep(owner(screen.entity));
         screen.renderTargetValid = screen.renderTargetSlot != UINT32_MAX;
     }
     const auto setLayerSource = [&rf](std::uint64_t entity, std::uint32_t slot) {
@@ -84,8 +121,8 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                                });
         };
         for (const auto& gl : rf.generativeLayers) {
-            if (!isDrawn(gl.entity)) {
-                m_targets.keep(gl.entity);
+            if (!isDrawn(gl.entity) || !mayMake(gl.entity)) {
+                m_targets.keep(owner(gl.entity));
                 setLayerSource(gl.entity, UINT32_MAX);  // not drawn this tick
                 continue;
             }
@@ -164,7 +201,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     {
         ZoneScopedN("Compositor::pass2_screens");
         for (auto& screenSnap : rf.screens) {
-            if (!screenSnap.visible) continue;
+            if (!screenSnap.visible || !mayMake(screenSnap.entity)) continue;
 
             const std::uint32_t screenSlot = ensureScreenRenderTarget(screenSnap);
             screenSnap.renderTargetSlot  = screenSlot;
@@ -660,7 +697,7 @@ std::uint32_t CompositorSystem::ensureGenerativeRenderTarget(
     // guards degenerate authored values, 4096 ceiling bounds pool pressure.
     const uint32_t width  = std::clamp(gl.renderWidth,  16u, 4096u);
     const uint32_t height = std::clamp(gl.renderHeight, 16u, 4096u);
-    const std::uint32_t slot = m_targets.acquire(gl.entity, width, height);
+    const std::uint32_t slot = m_targets.acquire(owner(gl.entity), width, height);
     if (needsAck(gl.entity, slot)) {
         bus::GenerativeLayerRenderTargetAllocated reply{};
         reply.entity = gl.entity;
@@ -674,7 +711,7 @@ std::uint32_t CompositorSystem::ensureGenerativeRenderTarget(
 
 std::uint32_t CompositorSystem::ensureScreenRenderTarget(const bus::ScreenSnapshot& screenSnap) {
     const std::uint32_t slot =
-        m_targets.acquire(screenSnap.entity, screenSnap.width, screenSnap.height);
+        m_targets.acquire(owner(screenSnap.entity), screenSnap.width, screenSnap.height);
     if (needsAck(screenSnap.entity, slot)) {
         bus::ScreenRenderTargetAllocated reply{};
         reply.entity = screenSnap.entity;
@@ -696,7 +733,7 @@ bool CompositorSystem::needsAck(std::uint64_t entity, std::uint32_t slot) {
         }
         return false;
     }
-    if (!m_transport) return false;
+    if (!m_transport || m_previewing) return false;
     const auto it = m_editorSlots.find(entity);
     if (it != m_editorSlots.end() && it->second == slot) {
         m_lastAck.erase(entity);

@@ -9,6 +9,7 @@
     {"type": "UiClick", "ref": "//Timeline/**/###HoldTake"},
     {"type": "WaitSeconds", "count": 0.3},
     {"type": "AssertProgramHeld", "held": true},
+    {"type": "UiAssertItemExists", "ref": "//Preview/#CLOSE", "exists": true},
     {"type": "UiClick", "ref": "//Timeline/**/###HoldTake"},
     {"type": "WaitSeconds", "count": 0.5},
     {"type": "AssertProgramHeld", "held": false},

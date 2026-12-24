@@ -147,6 +147,8 @@ public:
     // views and fills `out`. Published latest-wins on D2R as a
     // bus::SceneSnapshot so the show thread never reads the registry.
     void buildSceneSnapshot(bus::SceneSnapshot& out) const;
+    // What a take would put on the screens: the document, whatever plays.
+    void buildPreviewScene(bus::SceneSnapshot& out) const;
 
     /** Hold (ADR-0031): layers come from `program`, the stage (screens, projectors,
      *  outputs, routings) from the document as ever. nullptr = all from the document. */

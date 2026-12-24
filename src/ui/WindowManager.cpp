@@ -613,6 +613,7 @@ bool WindowManager::flushPendingIniApply() {
     m_layoutLocked = m_pendingLayoutLocked;
 
     for (auto& window : m_windows) {
+        if (!window->inWorkspaces()) continue;
         const std::string n = window->getName();
         const bool hidden = std::find(m_pendingHiddenWindows.begin(),
                                       m_pendingHiddenWindows.end(), n)
@@ -707,7 +708,7 @@ std::string WindowManager::currentImGuiIni() const {
 std::vector<std::string> WindowManager::hiddenWindowNames() const {
     std::vector<std::string> hidden;
     for (const auto& window : m_windows) {
-        if (!window->isVisible()) hidden.push_back(window->getName());
+        if (window->inWorkspaces() && !window->isVisible()) hidden.push_back(window->getName());
     }
     return hidden;
 }
@@ -716,6 +717,7 @@ void WindowManager::setHiddenWindowsAndLock(const std::vector<std::string>& hidd
                                             bool locked) {
     m_layoutLocked = locked;
     for (auto& window : m_windows) {
+        if (!window->inWorkspaces()) continue;
         const std::string n = window->getName();
         const bool isHidden = std::find(hidden.begin(), hidden.end(), n) != hidden.end();
         window->setVisible(!isHidden);
@@ -776,7 +778,7 @@ void WindowManager::captureCurrentStateInto(const std::string& name) {
 
     w->hiddenWindows.clear();
     for (auto& window : m_windows) {
-        if (!window->isVisible()) {
+        if (window->inWorkspaces() && !window->isVisible()) {
             w->hiddenWindows.push_back(window->getName());
         }
     }
@@ -853,6 +855,7 @@ void WindowManager::resetActiveWorkspace() {
         m_pendingUndock.clear();
         m_pendingDock.clear();
         for (auto& window : m_windows) {
+            if (!window->inWorkspaces()) continue;
             const auto it = m_defaultVisibility.find(window->getName());
             window->setVisible(it == m_defaultVisibility.end() || it->second);
         }

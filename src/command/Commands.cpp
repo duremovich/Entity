@@ -1598,8 +1598,17 @@ static bool capture(Engine& engine, const std::string& what, const std::string& 
             if (!gen || gen->renderTargetSlot < 0) return std::nullopt;
             return static_cast<std::uint32_t>(gen->renderTargetSlot);
         }
+        const std::string preview = "<preview>";
+        const bool previewed      = screen.starts_with(preview);
+        const std::string name    = previewed ? screen.substr(preview.size()) : screen;
         for (auto [entity, s] : e.getRegistry().view<Screen>().each()) {
-            if (s.name == screen && s.renderTargetValid) return s.renderTargetSlot;
+            if (s.name != name) continue;
+            if (previewed) {
+                const std::uint32_t target = e.previewSlot(entity);
+                if (target != UINT32_MAX) return target;
+            } else if (s.renderTargetValid) {
+                return s.renderTargetSlot;
+            }
         }
         return std::nullopt;
     };
@@ -4475,6 +4484,11 @@ nlohmann::json AssertVideoTextureRebuildsCommand::toJson() const {
 
 CommandPtr AssertVideoTextureRebuildsCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertVideoTextureRebuildsCommand>(j.value("count", uint64_t{0}));
+}
+
+bool ShowPreviewCommand::execute(Engine& engine) {
+    engine.showPreviewWindow(m_visible);
+    return true;
 }
 
 bool HoldProgramCommand::execute(Engine& engine) {

@@ -2162,6 +2162,21 @@ private:
     bool m_hold;
 };
 
+/** Opens the Preview window. JSON: { "type": "ShowPreview", "visible": true } */
+class ShowPreviewCommand : public Command {
+public:
+    explicit ShowPreviewCommand(bool visible) : m_visible(visible) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "ShowPreview"; }
+    nlohmann::json toJson() const override { return {{"type", "ShowPreview"}, {"visible", m_visible}}; }
+    std::string getDescription() const override { return m_visible ? "Show preview" : "Hide preview"; }
+    static CommandPtr fromJson(const nlohmann::json& j) {
+        return std::make_unique<ShowPreviewCommand>(j.value("visible", true));
+    }
+private:
+    bool m_visible;
+};
+
 /** JSON: { "type": "AssertProgramHeld", "held": true } */
 class AssertProgramHeldCommand : public Command {
 public:

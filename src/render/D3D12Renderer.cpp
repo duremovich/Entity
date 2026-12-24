@@ -35,6 +35,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
+#include <utility>
 #include <vector>
 #include <filesystem>
 #include <fstream>
@@ -787,8 +788,9 @@ void D3D12Renderer::endShowFrame() {
     // Stage 3d: after Signal, GPU work for this tick is committed. Publish
     // each compose target's write index as the new stable read index so the
     // editor thread can sample the freshly-rendered sub-resource via ImGui.
+    // One that wasn't drawn keeps its picture: the next sub holds an older one.
     for (auto& ct : m_composeTargets) {
-        if (ct.ready) {
+        if (ct.ready && std::exchange(ct.drawn, false)) {
             ct.lastStableIndex.store(ct.writeIndex % ComposeTarget::TRIPLE,
                                      std::memory_order_release);
             // Advance to next sub-resource for the next show tick.
@@ -4309,6 +4311,7 @@ void D3D12Renderer::beginComposeTarget(uint32_t slot, bool transparent) {
 
     ComposeTarget& target = m_composeTargets[slot];
     m_currentComposeTargetSlot = slot;
+    target.drawn = true;
 
     // Transition the current write sub-resource from shader resource to render target.
     D3D12_RESOURCE_BARRIER barrier = {};

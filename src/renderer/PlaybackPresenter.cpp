@@ -59,7 +59,10 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
     // cache is consistent with the most recent bus payload even if the
     // GPU upload pass is gated off (headless / pre-init paths).
     refreshFadeMultiplierCache(rf);
+    upload(rf);
+}
 
+void PlaybackPresenter::upload(const bus::RenderFrame& rf) {
     if (!m_renderer || !m_frameCache) return;
 
     auto funcStart = std::chrono::high_resolution_clock::now();

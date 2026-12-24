@@ -23,8 +23,13 @@ def wait(seconds: float) -> dict:
     return {"type": "WaitSeconds", "count": seconds}
 
 
-def picture(name: str) -> dict:
-    return {"type": "CaptureHash", "hashFilepath": (WORK / f"{name}.hash").as_posix(), "screen": "S"}
+def picture(name: str, screen: str = "S") -> dict:
+    return {"type": "CaptureHash", "hashFilepath": (WORK / f"{name}.hash").as_posix(),
+            "screen": screen}
+
+
+def preview(name: str) -> dict:
+    return picture(name, "<preview>S")
 
 
 def on(kind: str, track: int = 0, **more) -> dict:
@@ -157,6 +162,29 @@ def part_later() -> None:
           "maxCount": 2}, *SOUND, picture("taken_1"), wait(0.3), picture("taken_2")])
     check(shown("later_1") != shown("later_2"), "the held show can still open a deleted clip")
     check(shown("taken_1") != shown("taken_2"), "and it plays on through the take")
+
+
+def part_preview() -> None:
+    """The Preview window shows what the take will bring, and the outputs don't notice."""
+    run([*looping(STILL, 1), on("SetClipOpacity", 1, opacity=0.5), wait(0.3),
+         picture("before"),
+         HOLD, {"type": "ShowPreview"}, wait(0.5), preview("same"),
+         on("SetClipOpacity", 1, opacity=1.0), wait(0.5), preview("faded"),
+         {"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
+         wait(0.7), preview("text"), picture("held"), *TAKE, picture("taken")])
+    check(shown("same") == shown("before"), "nothing changed: the preview is the program")
+    check(shown("held") == shown("before"), "the outputs don't show the changes")
+    check(shown("faded") != shown("before"), "the preview does")
+    check(shown("faded") != shown("text") == shown("taken"), "and it is what the take brings")
+    # A new clip has a file to open, and the show goes on beneath it.
+    run([*looping(MOVING), *PLAY, HOLD, *delete(),
+         {"type": "ImportVideo", "filepath": STILL, "trackIndex": 0, "position": 0},
+         on("SetClipDuration", duration=1200), {"type": "ShowPreview"}, wait(1.0),
+         preview("clip"), picture("moves_1"), wait(0.3), picture("moves_2"), *SOUND,
+         *TAKE, picture("clip_taken")])
+    check(shown("clip") == shown("clip_taken"), "also for a new clip")
+    check(shown("moves_1") != shown("moves_2") and shown("clip") != shown("moves_1"),
+          "while the held one plays on")
 
 
 globals()[f"part_{PART}"]()

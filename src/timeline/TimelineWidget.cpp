@@ -490,6 +490,7 @@ void TimelineWidget::render() {
             }
             if (ImGui::Button(held ? "Take###HoldTake" : "Hold###HoldTake")) {
                 m_commandDispatcher->enqueue(std::make_unique<HoldProgramCommand>(!held));
+                if (!held) m_engine->showPreviewWindow(true);
             }
             if (held) ImGui::PopStyleColor(2);
             if (ImGui::IsItemHovered()) {

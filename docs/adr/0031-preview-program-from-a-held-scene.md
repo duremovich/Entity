@@ -118,16 +118,24 @@ Where this differs from the text above, this holds.
 - **Take waits, 2 s at most,** until clips that only the document has have a picture, so
   they don't come up black. Their decoders open at the take and not before, and get
   what the show leaves of the worker cap: an edit must not cost the show a decoder or
-  room in the frame cache. The preview picture (step 2) will have to bend this.
+  room in the frame cache. While the Preview window is open the nearest 4 do get one.
 - **Side channels** are the price of the second registry: whatever is keyed by the
   document (slot replies from the show thread, remote ids, cues) has to be followed by
   hand. `HeldProgram::forgottenComponents()` reports a component that is neither copied
   nor known to be left out.
 
+- **The preview picture (3)** is a second `RenderFrame`, baked from the document and
+  drawn by the show thread after the outputs, into targets of its own: 960 pixels on the
+  long side at most, every other frame, only while the window is open. A show frame that
+  is late or had much to do stops it for half a second. It uploads frames only for clips
+  the held show doesn't have; the other textures are the show's. The scene goes through
+  a shared pointer instead of the bus, which the show thread unpacks several times over.
+  The Stage window still shows the program.
+
 Not there yet:
 
-- The editor shows the program during a hold, not your changes: there is no preview
-  picture.
+- The preview shows a trimmed, moved or replaced clip with the picture it has on the
+  outputs, and says so.
 - A playing clip that was trimmed, moved or given another file keeps its last picture
   after the take until its decoder has caught up (step 2).
 - The sound of a new clip starts a moment after the take: only its picture is waited for.

@@ -9,6 +9,7 @@
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <mutex>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -50,6 +51,12 @@ public:
     // replaced by the pool's (OutputManager reads them afterwards), and PASS 1.5
     // sets each ContentLayerSnapshot's `postEffectsSlot` before PASS 2 reads it.
     void update(bus::RenderFrame& rf, entt::registry& registry, float deltaTime);
+    /** Draws the screens of `rf` once more, for the editor only (ADR-0031): into targets
+     *  of their own, smaller, after update(). False if there is no room for them. */
+    bool updatePreview(bus::RenderFrame& rf);
+    /** Its target for a screen, UINT32_MAX = none yet. Any thread. */
+    std::uint32_t previewSlot(std::uint64_t screen) const;
+
     void shutdown(entt::registry& registry) override;
     const char* getName() const override { return "CompositorSystem"; }
 
@@ -79,6 +86,16 @@ public:
                        float drawOpacity);
 
 private:
+    void compose(bus::RenderFrame& rf);
+    // Making a target takes about a millisecond, so the preview gets one per tick.
+    bool mayMake(std::uint64_t entity) {
+        return !m_previewing || m_targets.keep(owner(entity)) != UINT32_MAX || m_previewMade++ == 0;
+    }
+    // Who owns a target: the entity, or the preview of it.
+    std::uint64_t owner(std::uint64_t entity) const {
+        return m_previewing ? entity | (std::uint64_t{1} << 62) : entity;
+    }
+
     void runEffectChain(bus::ContentLayerSnapshot& cl);
     void drawPrecomps(bus::RenderFrame& rf);
     bool awaitsFirstFrame(const bus::ContentLayerSnapshot& cl) const;
@@ -110,6 +127,11 @@ private:
     bool              m_poolExhaustedLogged{false};
     std::unordered_map<std::uint64_t, std::uint32_t> m_editorSlots;  // slots the editor knows
     std::unordered_map<std::uint64_t, std::uint32_t> m_lastAck;      // ticks since the first ack
+
+    bool               m_previewing{false};
+    int                m_previewMade{0};  // targets made for it this tick
+    mutable std::mutex m_previewMutex;
+    std::unordered_map<std::uint64_t, std::uint32_t> m_previewSlots;  // guarded by it
 };
 
 } // namespace entity

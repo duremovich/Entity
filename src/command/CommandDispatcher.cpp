@@ -507,6 +507,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("AssertVideoTextureRebuilds", AssertVideoTextureRebuildsCommand::fromJson);
     registerFactory("HoldProgram", HoldProgramCommand::holdFromJson);
     registerFactory("TakeProgram", HoldProgramCommand::takeFromJson);
+    registerFactory("ShowPreview", ShowPreviewCommand::fromJson);
     registerFactory("AssertProgramHeld", AssertProgramHeldCommand::fromJson);
     registerFactory("AssertPipelinesBuiltWhileDrawing", AssertPipelinesBuiltWhileDrawingCommand::fromJson);
     registerFactory("SetInputColorSpace", SetInputColorSpaceCommand::fromJson);

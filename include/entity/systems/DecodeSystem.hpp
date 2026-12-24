@@ -131,12 +131,13 @@ public:
     void shutdown(entt::registry& registry) override;
     const char* getName() const override { return "DecodeSystem"; }
 
-    /** Hold (ADR-0031): update() gets the held program. Clips that are only in
-     *  `document` get a worker once a take waits for them, and not before: they
-     *  would share the machine and the frame cache with the show. nullptr = no hold. */
-    void setDocument(entt::registry* document, bool takeWaits = false) {
-        m_document  = document;
-        m_takeWaits = takeWaits;
+    /** Hold (ADR-0031): update() gets the held program. Of the clips that are only in
+     *  `document`, the nearest `mostWaiting` get a worker, after the show's own: none
+     *  normally, as they would share the machine and the frame cache with the show, a
+     *  few for the preview, all of them once a take waits. nullptr = no hold. */
+    void setDocument(entt::registry* document, int mostWaiting = 0) {
+        m_document    = document;
+        m_mostWaiting = mostWaiting;
     }
 
     /**
@@ -277,7 +278,7 @@ private:
 
     std::atomic<bool> m_globalPaused{false};
     entt::registry*   m_document{nullptr};  // see setDocument()
-    bool              m_takeWaits{false};
+    int               m_mostWaiting{0};
     bool              m_wasScrubbing{false};
 
     // warmset::compute grace bookkeeping (editor-thread only, like m_workers).

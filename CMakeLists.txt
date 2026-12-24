@@ -282,6 +282,7 @@ target_sources(EntityMediaCore
         src/ui/SettingsWindow.cpp
         src/ui/ProjectorCalibrationWindow.cpp
         src/ui/CueListWindow.cpp
+        src/ui/PreviewWindow.cpp
         src/ui/ShowControlWindow.cpp
         src/ui/LayersWindow.cpp
         src/ui/EffectGraphWindow.cpp

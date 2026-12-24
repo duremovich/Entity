@@ -100,6 +100,22 @@ TEST(WarmSet, WaitingClipsGetWhatTheShowLeaves) {
     EXPECT_TRUE(warm.contains(ent(11)));
 }
 
+TEST(WarmSet, APreviewWarmsOnlyTheNearestFew) {
+    std::unordered_map<entt::entity, int64_t> lastWarm;
+    auto p = baseParams();
+    p.mostWaiting = 2;
+    std::vector<ClipSpan> clips;
+    for (uint32_t i = 0; i < 5; ++i) {
+        clips.push_back({ent(i), p.playheadFrame + 100 - 20 * FrameNumber(i), 10, true});
+    }
+    clips.push_back({ent(10), p.playheadFrame + 200, 40});
+    const auto warm = warmset::compute(clips, p, lastWarm);
+    EXPECT_EQ(warm.size(), 3u);
+    EXPECT_TRUE(warm.contains(ent(4)));
+    EXPECT_TRUE(warm.contains(ent(3)));
+    EXPECT_TRUE(warm.contains(ent(10)));
+}
+
 // 4. Grace: a clip that was warm stays warm < 5 s after leaving the window,
 //    drops after; grace members don't consume cap.
 TEST(WarmSet, GraceHysteresis) {

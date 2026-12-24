@@ -8,6 +8,7 @@
 #include "entity/core/Settings.hpp"
 #include "entity/core/FileLock.hpp"
 #include "entity/media/ObjLoader.hpp"
+#include <unordered_set>
 #include <map>
 #include "entity/media/TranscodeManager.hpp"
 #include "entity/ui/NoticeCenter.hpp"
@@ -257,6 +258,13 @@ public:
     /** The show plays the document again, as soon as its clips are ready (2 s at most). */
     void takeProgram();
     bool programHeld() const { return m_held != nullptr; }
+
+    /** The picture of a screen after a take. Only made while somebody asks, so call it
+     *  every frame. UINT32_MAX = not there yet, or nothing is held. */
+    std::uint32_t previewSlot(entt::entity screen);
+    /** Clips whose change the preview can't show: they show the program's frame. */
+    int clipsPreviewedAsTheyWere() const;
+    void showPreviewWindow(bool visible);
 
     /**
      * Get the DecodeSystem (per-clip decode workers). Used by the Clip Info
@@ -1250,6 +1258,25 @@ private:
     // Show frame after which nothing shows what the held program left behind.
     std::optional<uint64_t> m_releaseHeldAt;
     void updateTake();
+    // A scene of the document for the show thread to draw for the editor. Not on the
+    // bus: that thread unpacks everything on it several times, and must not pay for this.
+    struct PreviewScene {
+        bus::SceneSnapshot                scene;
+        std::unordered_set<std::uint64_t> newClips;  // not in the held program
+    };
+    void publishPreview();                        // editor
+    void drawPreview(std::chrono::nanoseconds work);  // show; `work` of this frame so far, no waiting
+    std::mutex                                           m_previewMutex;
+    std::shared_ptr<const PreviewScene>                  m_previewScene;  // guarded by it
+    std::shared_ptr<const PreviewScene>                  m_previewDrawn;  // show thread
+    std::chrono::steady_clock::time_point                m_previewDrawnAt{};    // all show thread
+    std::chrono::steady_clock::time_point                m_showLateAt{};
+    std::chrono::steady_clock::time_point                m_lastShowFrameAt{};
+    double                                               m_usualShowMs{0.0};
+    std::optional<std::chrono::steady_clock::time_point> m_previewAskedAt;
+    bool                                                 m_previewing{false};
+    bool                                                 m_previewSkip{false};
+
     void playFrom(HeldProgram* held);  // nullptr = the document
     void endHold();
     void releaseHeldSlots();

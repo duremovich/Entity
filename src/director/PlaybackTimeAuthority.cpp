@@ -649,6 +649,15 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     }
 }
 
+void PlaybackTimeAuthority::buildPreviewScene(bus::SceneSnapshot& out) const {
+    const FrameNumber now = m_timeline ? m_timeline->getCurrentFrame() : 0;
+    bakeStage(out, m_registry, now);
+    bakeLayers(out, m_registry, now);
+    // The precomp editor has a picture of its own.
+    std::erase_if(out.clipCatalog, [](const auto& ce) { return ce.precomp.preview; });
+    std::erase_if(out.generativeLayers, [](const auto& gl) { return gl.precomp.preview; });
+}
+
 void PlaybackTimeAuthority::bakeStage(bus::SceneSnapshot& out,
                                       const entt::registry& layers,
                                       FrameNumber currentFrameForOA) const {

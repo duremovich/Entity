@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
+#include <climits>
 #include <vector>
 
 #include <entt/entt.hpp>
@@ -28,6 +29,7 @@ struct Params {
     double      graceSeconds{5.0};        // fixed per spec
     int         cap{32};                  // Settings::decodeWorkerCap
     FrameNumber armedCueFrame{-1};        // -1 = no armed cue
+    int         mostWaiting{INT_MAX};     // ClipSpan::waiting clips, within the cap
     int64_t     nowNs{0};                 // caller-supplied steady_clock now
 };
 

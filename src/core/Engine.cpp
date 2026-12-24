@@ -45,6 +45,7 @@
 #include "entity/ui/ScreensWindow.hpp"
 #include "entity/ui/PropsWindow.hpp"
 #include "entity/ui/CueListWindow.hpp"
+#include "entity/ui/PreviewWindow.hpp"
 #include "entity/ui/ShowControlWindow.hpp"
 #include "entity/ui/LayersWindow.hpp"
 #include "entity/systems/TimelineSystem.hpp"
@@ -762,6 +763,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     m_windowManager->registerWindow(std::make_unique<ScreensWindow>(this));
     m_windowManager->registerWindow(std::make_unique<PropsWindow>(this));
     m_windowManager->registerWindow(std::make_unique<CueListWindow>(this));
+    m_windowManager->registerWindow(std::make_unique<PreviewWindow>(this));
     m_windowManager->registerWindow(std::make_unique<ShowControlWindow>(this));
     m_windowManager->registerWindow(std::make_unique<LayersWindow>(this));
 
@@ -1529,6 +1531,7 @@ void Engine::run() {
             bus::SceneSnapshot snap;
             m_timeAuthority->buildSceneSnapshot(snap);
             m_transport->send(bus::Direction::D2R, bus::serialize(bus::Message{snap}));
+            publishPreview();
         }
 
         // Editor-side render: back buffer, ImGui, editor swap chain.
@@ -1988,7 +1991,11 @@ void Engine::showThreadMain() {
         // Show frame: copy uploads + compositor + output draws + output Present.
         if (m_renderer) {
             drainCaptureRequestsPreFrame();
-            if (!m_renderer->beginShowFrame()) {
+            // It waits for the GPU and for vsync.
+            const auto beforeBegin = Clock::now();
+            const bool begun       = m_renderer->beginShowFrame();
+            const auto afterBegin  = Clock::now();
+            if (!begun) {
                 // Device lost (latched before or during beginShowFrame's
                 // fence wait): no show command list is active, so the
                 // compositor / output draws / D2R uploads below would
@@ -2098,6 +2105,7 @@ void Engine::showThreadMain() {
             if (m_outputManager) {
                 m_outputManager->renderOutputs(lastRF);
             }
+            drawPreview((beforeBegin - showIterStart) + (Clock::now() - afterBegin));
 
             m_renderer->endShowFrame();
         }
@@ -5854,7 +5862,12 @@ void Engine::playFrom(HeldProgram* held) {
     const bool takeWaits     = m_takeDeadline.has_value();
     m_timeAuthority->setProgram(held ? &held->registry() : nullptr);
     if (m_sectionScheduler) m_sectionScheduler->setRegistry(held ? held->registry() : m_registry);
-    if (m_decodeSystem) m_decodeSystem->setDocument(document, takeWaits);
+    // A few for the preview; the show must not notice.
+    constexpr int kPreviewDecoders = 4;
+    if (m_decodeSystem) {
+        m_decodeSystem->setDocument(document, takeWaits ? INT_MAX
+                                              : m_previewing ? kPreviewDecoders : 0);
+    }
     if (m_audioSystem) m_audioSystem->setDocument(document, takeWaits);
 }
 
@@ -5904,6 +5917,95 @@ bool Engine::documentReady() const {
     return true;
 }
 
+std::uint32_t Engine::previewSlot(entt::entity screen) {
+    m_previewAskedAt = std::chrono::steady_clock::now();
+    auto* compositor = m_rendererService ? m_rendererService->getCompositorSystem() : nullptr;
+    if (!m_previewing || !compositor) return UINT32_MAX;
+    return compositor->previewSlot(static_cast<std::uint64_t>(screen));
+}
+
+int Engine::clipsPreviewedAsTheyWere() const {
+    if (!m_held) return 0;
+    const FrameNumber now = m_timeline->getCurrentFrame();
+    int count = 0;
+    for (auto [e, clip] : m_registry.view<Clip>().each()) {
+        if (!m_held->plays(e) || m_registry.all_of<PrecompMember>(e)) continue;
+        const auto frame = m_timeAuthority->mediaFrameAt(e, clip, now, &m_registry);
+        if (!frame) continue;
+        const Clip& held = m_held->registry().get<Clip>(e);
+        if (held.filepath != clip.filepath ||
+            m_timeAuthority->mediaFrameAt(e, held, now, &m_held->registry()) != frame) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void Engine::showPreviewWindow(bool visible) {
+    if (m_windowManager) m_windowManager->setWindowVisible("Preview", visible);
+}
+
+void Engine::publishPreview() {
+    const bool asked = m_previewAskedAt && std::chrono::steady_clock::now() - *m_previewAskedAt <
+                                               std::chrono::milliseconds(500);
+    if (const bool on = m_held && asked; on != m_previewing) {
+        m_previewing = on;
+        if (m_held) playFrom(m_held.get());
+        std::lock_guard<std::mutex> lock(m_previewMutex);
+        m_previewScene.reset();
+    }
+    m_previewSkip = !m_previewSkip;  // half the frames will do
+    if (!m_previewing || m_previewSkip) return;
+
+    ZoneScopedN("Engine::publishPreview");
+    auto next = std::make_shared<PreviewScene>();
+    m_timeAuthority->buildPreviewScene(next->scene);
+    for (const auto& ce : next->scene.clipCatalog) {
+        if (!m_held->plays(static_cast<entt::entity>(ce.entity))) next->newClips.insert(ce.entity);
+    }
+    std::lock_guard<std::mutex> lock(m_previewMutex);
+    m_previewScene = std::move(next);
+}
+
+void Engine::drawPreview(std::chrono::nanoseconds work) {
+    using namespace std::chrono_literals;
+    // The program comes first. A frame that is late, or that had a lot to do, stops the
+    // preview for a while. Twice a second it gets its turn all the same, or the picture
+    // would stand still without a word.
+    const auto now        = std::chrono::steady_clock::now();
+    const double interval = std::chrono::duration<double, std::milli>(now - m_lastShowFrameAt).count();
+    m_lastShowFrameAt     = now;
+    if (m_usualShowMs <= 0.0 || interval > 1000.0) m_usualShowMs = std::min(interval, 1000.0 / 60.0);
+    if (work > 8ms || interval > 1.4 * m_usualShowMs) m_showLateAt = now;
+    m_usualShowMs += 0.02 * (interval - m_usualShowMs);
+
+    std::shared_ptr<const PreviewScene> preview;
+    {
+        std::lock_guard<std::mutex> lock(m_previewMutex);
+        preview = m_previewScene;
+    }
+    auto* compositor = m_rendererService ? m_rendererService->getCompositorSystem() : nullptr;
+    if (!preview || preview == m_previewDrawn || !compositor || !m_playbackPresenter) {
+        if (!preview) m_previewDrawn.reset();
+        return;
+    }
+    if (now - m_showLateAt < 500ms && now - m_previewDrawnAt < 500ms) return;
+
+    ZoneScopedN("Engine::drawPreview");
+    bus::RenderFrame rf;
+    m_timeAuthority->buildRenderFrame(rf, preview->scene);
+    // The other clips' textures are the show's.
+    bus::RenderFrame uploads;
+    uploads.playState = rf.playState;
+    for (const auto& clip : rf.activeClips) {
+        if (preview->newClips.contains(clip.entity)) uploads.activeClips.push_back(clip);
+    }
+    m_playbackPresenter->upload(uploads);
+    compositor->updatePreview(rf);
+    m_previewDrawn   = std::move(preview);
+    m_previewDrawnAt = now;
+}
+
 void Engine::updateTake() {
     if (m_releaseHeldAt && m_showFrameCount.load() >= *m_releaseHeldAt) releaseHeldSlots();
     if (!m_held || !m_takeDeadline) return;
@@ -5929,6 +6031,12 @@ void Engine::endHold() {
     m_takeDeadline.reset();
     if (!m_held) return;
     m_timeline->releasePlayback();
+    m_previewing = false;
+    {
+        std::lock_guard<std::mutex> lock(m_previewMutex);
+        m_previewScene.reset();
+    }
+    showPreviewWindow(false);
     playFrom(nullptr);
     for (const int slot : m_held->ownTextSlots()) {
         if (m_renderer) m_renderer->scheduleVideoTextureSlotFree(static_cast<uint32_t>(slot));

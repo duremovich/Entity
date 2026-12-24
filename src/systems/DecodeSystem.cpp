@@ -155,7 +155,7 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
             // The precomp editor's preview isn't held, so it goes on by itself.
             const auto* shadow = m_document->try_get<PrecompShadow>(entity);
             const bool preview = shadow && m_document->all_of<PrecompPreview>(shadow->instance);
-            if (preview || m_takeWaits) fn(*m_document, entity, clip);
+            if (preview || m_mostWaiting > 0) fn(*m_document, entity, clip);
         }
     };
 
@@ -180,6 +180,8 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                 armedCueFrame    = cue->frame;
             }
         }
+        // The precomp editor's preview is one of them, and may be all there is.
+        if (m_document && m_mostWaiting > 0) wp.mostWaiting = m_mostWaiting;
         std::vector<warmset::ClipSpan> spans;
         forEachClip([&](entt::registry& reg, entt::entity entity, const Clip& clip) {
             if (!clip.loaded) return;
