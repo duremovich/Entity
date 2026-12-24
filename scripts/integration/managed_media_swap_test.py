@@ -98,6 +98,7 @@ PLAYS = [
 
 
 def main() -> None:
+    sys.stdout.reconfigure(errors="replace")  # the editor prints more than cp1252 has
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
     editor = parser.parse_args().editor.resolve()

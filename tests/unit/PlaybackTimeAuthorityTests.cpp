@@ -404,6 +404,24 @@ TEST_F(PlaybackTimeAuthorityTest, FadeOutlastsTheSource) {
     }
 }
 
+// A looping clip that cycled at a break carries on from there after GO. Parked at
+// its end, it holds the frame it had come to, not the one it would have without
+// the first break.
+TEST_F(PlaybackTimeAuthorityTest, HeldFrameFollowsTheAnchorAfterABreak) {
+    timeline.setFrameRate(30.0);
+    Clip c;
+    fillClip(c, 0, 90, 20, 30.0, PlaybackMode::Loop);
+    ClipPlaybackPhase phase;
+    phase.postBreakMediaAnchor = 7;
+    phase.anchorTimelineFrame  = 30;
+    const auto last = mapClipToMediaFrame(c, &phase, 90, 89, 30.0);
+    const auto held = mapClipToMediaFrame(c, &phase, 90, 90, 30.0);
+    EXPECT_EQ(last.mediaFrame, (7 + 59) % 20);
+    EXPECT_EQ(held.mediaFrame, last.mediaFrame);
+    EXPECT_FALSE(last.inTailHold);
+    EXPECT_TRUE(held.inTailHold);
+}
+
 TEST_F(PlaybackTimeAuthorityTest,
        NormalExtension_MapToMediaFrame_NaturalPlaythroughPastClipEnd) {
     timeline.setFrameRate(30.0);

@@ -49,13 +49,20 @@ MappedMediaFrame mapClipToMediaFrame(const Clip& clip,
         return result;
     }
 
-    if (isInContinuation(clip, phase)) {
+    const bool continuing = isInContinuation(clip, phase);
+    // Past its real end the clip holds the last frame it showed: not the end
+    // of the trimmed source, which a shorter clip never got to.
+    if (!continuing && timelineFrame >= realEnd) {
+        timelineFrame = realEnd - 1;
+        result.inTailHold = true;
+    }
+
+    if (continuing) {
         // The timeline stands still at the break; the clip's own phase runs.
         sourceLocalFrame = static_cast<FrameNumber>(
             std::floor(std::max(phase->sourcePhaseFrames, 0.0)));
     } else if (phase && phase->postBreakMediaAnchor >= 0 &&
-               timelineFrame >= phase->anchorTimelineFrame &&
-               timelineFrame < realEnd) {
+               timelineFrame >= phase->anchorTimelineFrame) {
         // After a GO, carry on from the frame that was on screen. An anchor
         // ahead of the playhead is stale (a slow drag back can miss the reset
         // in resetAnchorsAcrossScrub) and would freeze the clip.
@@ -66,12 +73,6 @@ MappedMediaFrame mapClipToMediaFrame(const Clip& clip,
             static_cast<double>(timelineFrame - phase->anchorTimelineFrame) * ratio;
         sourceLocalFrame = static_cast<FrameNumber>(std::floor(std::max(local, 0.0)));
     } else {
-        // Past its real end the clip holds the last frame it showed: not the end
-        // of the trimmed source, which a shorter clip never got to.
-        if (timelineFrame >= realEnd) {
-            timelineFrame = realEnd - 1;
-            result.inTailHold = true;
-        }
         sourceLocalFrame =
             sourceFramesAt(clip, timelineFrame - clip.startFrame, timelineFrameRate);
     }
