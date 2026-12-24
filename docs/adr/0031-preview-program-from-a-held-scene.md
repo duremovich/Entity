@@ -1,6 +1,6 @@
 # ADR-0031: Preview / Program: the program is a held SceneSnapshot
 
-- **Status:** Proposed (needs a decision, see "Open questions"; nothing is built)
+- **Status:** Accepted (nothing is built yet)
 - **Date:** 2026-12-24
 - **Issue:** #5
 - **Builds on:** ADR-0003 (Director/Renderer), ADR-0014 (editor/show threads)
@@ -84,11 +84,9 @@ same playhead, so it answers "what would the audience see now with my changes?".
 - **Per-property staging** (edits are kept aside as overrides): works for faders and
   transforms, not for structure (adding, splitting, re-timing).
 
-## Open questions
+## Decided (Dylan, 2026-12-24)
 
-1. Is this for changing a running cue list ("fix it live"), or for a VJ who mixes
-   between two looks? The first is what this describes. The second is better served
-   by two clip decks and needs no hold.
-2. Does an audio edit (gain, mute) wait for the take as well? Proposed: yes.
-3. Should remote control (OSC, DMX) act on program while held? Proposed: yes; it is
-   an overlay on the show thread already.
+1. This is for changing a running show ("fix it live"), not for mixing between two
+   looks. That would be better served by two clip decks and needs no hold.
+2. Audio edits (gain, mute) wait for the take like everything else.
+3. Remote control (OSC, DMX) acts on the program while held.
