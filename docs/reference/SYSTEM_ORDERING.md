@@ -48,6 +48,10 @@ load, thousands of Hz in `--headless --script` mode with no decode work).
           so no show-thread fallback is needed (text doesn't animate — it only changes
           on explicit authoring commands).
 
+    During a hold (ADR-0031) the systems that play the show get the held program's
+    registry (`Engine::playingRegistry()`); Animation, Text and Generative run on both.
+    `Engine::playFrom()` tells the rest which one it is.
+
 4.  drainContentScannerDeltas()
        └─ Folds filesystem-watcher deltas into MediaBin.
 

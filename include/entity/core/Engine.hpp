@@ -1250,6 +1250,7 @@ private:
     // Show frame after which nothing shows what the held program left behind.
     std::optional<uint64_t> m_releaseHeldAt;
     void updateTake();
+    void playFrom(HeldProgram* held);  // nullptr = the document
     void endHold();
     void releaseHeldSlots();
     bool documentReady() const;

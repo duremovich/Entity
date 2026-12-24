@@ -86,6 +86,8 @@ std::shared_ptr<UploadHeapBuffer> UploadHeapBufferPool::acquire(size_t bytes) {
             buf = std::move(it->second.back());
             it->second.pop_back();
             --m_totalEntries;
+            m_idleBytes -= bytes;
+            m_liveBytes += bytes;
 
             // Remove the corresponding entry from insertion order tracking.
             // Scan from the front (oldest) to find a matching size entry that
@@ -104,6 +106,13 @@ std::shared_ptr<UploadHeapBuffer> UploadHeapBufferPool::acquire(size_t bytes) {
         // during the D3D12 CreateCommittedResource call).
         buf = allocateFresh(bytes);
         if (!buf) return nullptr;
+        std::vector<std::unique_ptr<UploadHeapBuffer>> over;
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            m_liveBytes += bytes;
+            over = takeOverLimit();
+        }
+        discard(std::move(over));
     }
 
     // Wrap in a shared_ptr with a custom deleter that fence-waits then recycles.
@@ -251,6 +260,54 @@ size_t UploadHeapBufferPool::bucketCount() const {
     return m_buckets.size();
 }
 
+size_t UploadHeapBufferPool::idleBytes() const {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    return m_idleBytes;
+}
+
+void UploadHeapBufferPool::setMaxBytes(size_t bytes) {
+    std::vector<std::unique_ptr<UploadHeapBuffer>> over;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        m_maxBytes = bytes;
+        over = takeOverLimit();
+    }
+    discard(std::move(over));
+}
+
+std::unique_ptr<UploadHeapBuffer> UploadHeapBufferPool::takeOldest() {
+    if (m_insertionOrder.empty()) return nullptr;
+    const size_t size = m_insertionOrder.front().size;
+    m_insertionOrder.erase(m_insertionOrder.begin());
+
+    auto it = m_buckets.find(size);
+    if (it == m_buckets.end() || it->second.empty()) return nullptr;
+    auto buf = std::move(it->second.front());
+    it->second.erase(it->second.begin());
+    if (it->second.empty()) m_buckets.erase(it);
+    --m_totalEntries;
+    m_idleBytes -= size;
+    return buf;
+}
+
+std::vector<std::unique_ptr<UploadHeapBuffer>> UploadHeapBufferPool::takeOverLimit() {
+    std::vector<std::unique_ptr<UploadHeapBuffer>> over;
+    while (m_maxBytes != 0 && m_idleBytes + m_liveBytes > m_maxBytes &&
+           !m_insertionOrder.empty()) {
+        if (auto buf = takeOldest()) over.push_back(std::move(buf));
+    }
+    return over;
+}
+
+void UploadHeapBufferPool::discard(std::vector<std::unique_ptr<UploadHeapBuffer>> bufs) {
+    if (bufs.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(m_deferMutex);
+        for (auto& buf : bufs) m_discarded.push_back(std::move(buf));
+    }
+    m_deferCv.notify_one();
+}
+
 // ---------------------------------------------------------------------------
 // allocateFresh (private)
 // ---------------------------------------------------------------------------
@@ -333,43 +390,29 @@ void UploadHeapBufferPool::release(std::unique_ptr<UploadHeapBuffer> buf) {
     // Reset fence value so a recycled buffer doesn't carry stale state.
     buf->lastCopyFenceValue = 0;
 
-    std::lock_guard<std::mutex> lk(m_mutex);
+    std::vector<std::unique_ptr<UploadHeapBuffer>> over;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        const size_t sz = buf->size;
+        m_liveBytes -= sz;
 
-    const size_t sz = buf->size;
-
-    // Global cap: evict the oldest entry across all buckets if needed.
-    // This runs first so a full-pool state with available bucket headroom
-    // succeeds (eviction frees a slot) rather than hitting the bucket check
-    // below and being silently dropped. Global cap is the hard limit;
-    // per-bucket cap only guards against one size monopolizing the pool.
-    // NOTE: eviction scan is O(m_maxTotal) via insertion-order vector; fine
-    // at the default cap of 32, worth a deque if maxTotal grows to 10k+.
-    if (m_totalEntries >= m_maxTotal && !m_insertionOrder.empty()) {
-        const size_t evictSize = m_insertionOrder.front().size;
-        m_insertionOrder.erase(m_insertionOrder.begin());
-
-        auto evit = m_buckets.find(evictSize);
-        if (evit != m_buckets.end() && !evit->second.empty()) {
-            evit->second.erase(evit->second.begin()); // evict oldest (front)
-            --m_totalEntries;
-            if (evit->second.empty()) {
-                m_buckets.erase(evit);
-            }
+        // The pool as a whole first: that may free a place in this bucket.
+        if (m_totalEntries >= m_maxTotal) {
+            if (auto oldest = takeOldest()) over.push_back(std::move(oldest));
         }
-    }
 
-    // Per-bucket cap — checked after global eviction. If the eviction above
-    // freed a slot in this bucket we'd still land here correctly. If eviction
-    // targeted a different bucket and this one is still full, drop.
-    auto& bucket = m_buckets[sz];
-    if (bucket.size() >= m_maxBuffersPerSize) {
-        // Bucket full — drop (let the unique_ptr destroy it).
-        return;
+        auto it = m_buckets.find(sz);
+        if (it != m_buckets.end() && it->second.size() >= m_maxBuffersPerSize) {
+            over.push_back(std::move(buf));
+        } else {
+            m_insertionOrder.push_back({sz});
+            m_buckets[sz].push_back(std::move(buf));
+            ++m_totalEntries;
+            m_idleBytes += sz;
+        }
+        for (auto& b : takeOverLimit()) over.push_back(std::move(b));
     }
-
-    m_insertionOrder.push_back({sz});
-    bucket.push_back(std::move(buf));
-    ++m_totalEntries;
+    discard(std::move(over));
 }
 
 // ---------------------------------------------------------------------------
@@ -405,22 +448,26 @@ void UploadHeapBufferPool::recycleWorkerFunc() {
 
     while (true) {
         UploadHeapBuffer* p = nullptr;
+        std::vector<std::unique_ptr<UploadHeapBuffer>> discarded;
 
         {
             std::unique_lock<std::mutex> lk(m_deferMutex);
             m_deferCv.wait(lk, [this] {
-                return !m_deferQueue.empty() || m_stopRequested.load(std::memory_order_acquire);
+                return !m_deferQueue.empty() || !m_discarded.empty() ||
+                       m_stopRequested.load(std::memory_order_acquire);
             });
 
-            if (m_deferQueue.empty()) {
+            discarded.swap(m_discarded);
+            if (!m_deferQueue.empty()) {
+                p = m_deferQueue.front();
+                m_deferQueue.pop();
+            } else if (discarded.empty()) {
                 // m_stopRequested is set and queue is drained — exit.
                 break;
             }
-
-            p = m_deferQueue.front();
-            m_deferQueue.pop();
         }
 
+        discarded.clear();  // frees them, outside the lock
         if (!p) continue;
 
         // Fence-wait. The buffer was placed here because the GPU hadn't

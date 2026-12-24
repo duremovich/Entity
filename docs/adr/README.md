@@ -40,6 +40,7 @@ that have moved on.
 | 0028 | [Live remote control of layers — a value store beside the timeline](0028-remote-control-plane.md) | Accepted | 2026-07 (written 2026-12-23) |
 | 0029 | [Precomps — nested timeline containers via shadow-entity instancing](0029-precomps-shadow-entity-instancing.md) | Accepted | 2026-07-11 |
 | 0030 | [Undo identifies layers by entity id; removed layers are parked](0030-undo-by-entity-identity.md) | Accepted | 2026-12-23 |
+| 0031 | [Preview / Program: the program is a held copy of the show](0031-preview-program-from-a-held-scene.md) | Accepted (step 1 built) | 2026-12-24 |
 
 ### Versions
 

@@ -85,6 +85,8 @@ public:
     IRenderer*         getRenderer() const noexcept;
     OutputManager*     getOutputManager() const noexcept    { return m_outputManager.get(); }
     FrameCache*        getFrameCache() const noexcept       { return m_frameCache.get(); }
+    // The cache's budget, and with it how much upload memory may stay allocated.
+    void               setFrameCacheBytes(size_t bytes);
     DecodeBufferPool*  getDecodeBufferPool() const noexcept { return m_decodeBufferPool.get(); }
     OcioManager*       getOcioManager() const noexcept      { return m_ocioManager.get(); }
     CompositorSystem*  getCompositorSystem() const noexcept { return m_compositorSystem.get(); }

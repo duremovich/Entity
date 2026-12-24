@@ -220,7 +220,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
 
-    // The clips that play, and those a take would bring (setDocument).
+    // The clips that play, and those a waiting take will bring (setDocument).
     const auto inShow = [&registry](entt::entity e) {
         return registry.valid(e) && registry.all_of<Clip, AudioSource>(e);
     };
@@ -228,7 +228,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         for (auto [entity, clip, as] : registry.view<Clip, AudioSource>().each()) {
             fn(registry, entity, clip, as);
         }
-        if (!m_document) return;
+        if (!m_document || !m_takeWaits) return;
         for (auto [entity, clip, as] : m_document->view<Clip, AudioSource>().each()) {
             if (!inShow(entity)) fn(*m_document, entity, clip, as);
         }
@@ -256,8 +256,10 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
             }
         }
         std::vector<warmset::ClipSpan> spans;
-        forEachClip([&](entt::registry&, entt::entity entity, const Clip& clip, AudioSource&) {
-            if (clip.loaded) spans.push_back({entity, clip.startFrame, clip.duration});
+        forEachClip([&](entt::registry& reg, entt::entity entity, const Clip& clip, AudioSource&) {
+            if (clip.loaded) {
+                spans.push_back({entity, clip.startFrame, clip.duration, &reg == m_document});
+            }
         });
         warm = warmset::compute(spans, wp, m_lastWarmNs);
         TracyPlot("Warm audio workers", static_cast<int64_t>(warm.size()));

@@ -139,7 +139,7 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
 
     FrameNumber currentTimelineFrame = m_timeline->getCurrentFrame();
 
-    // The clips that play, and those a take would bring (setDocument).
+    // The clips that play, and those a waiting take will bring (setDocument).
     const auto inShow = [&registry](entt::entity e) {
         return registry.valid(e) && registry.all_of<Clip, FrameBuffer>(e);
     };
@@ -151,7 +151,11 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         }
         if (!m_document) return;
         for (auto [entity, clip] : m_document->view<Clip, FrameBuffer>().each()) {
-            if (!inShow(entity)) fn(*m_document, entity, clip);
+            if (inShow(entity)) continue;
+            // The precomp editor's preview isn't held, so it goes on by itself.
+            const auto* shadow = m_document->try_get<PrecompShadow>(entity);
+            const bool preview = shadow && m_document->all_of<PrecompPreview>(shadow->instance);
+            if (preview || m_takeWaits) fn(*m_document, entity, clip);
         }
     };
 
@@ -179,20 +183,21 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         std::vector<warmset::ClipSpan> spans;
         forEachClip([&](entt::registry& reg, entt::entity entity, const Clip& clip) {
             if (!clip.loaded) return;
+            const bool waiting = &reg == m_document;
             // A clip in a precomp instance may be needed anywhere in it.
             if (const auto* shadow = reg.try_get<PrecompShadow>(entity)) {
                 if (reg.all_of<PrecompPreview>(shadow->instance)) {
                     // As if it came up last: the show gets the decoders first.
                     spans.push_back({entity, currentTimelineFrame + static_cast<FrameNumber>(
-                                                 wp.lookaheadSeconds * wp.timelineFps), 1});
+                                                 wp.lookaheadSeconds * wp.timelineFps), 1, waiting});
                     return;
                 }
                 if (const auto p = precompParams(reg, *m_timeline, shadow->instance)) {
-                    spans.push_back({entity, p->instanceStartFrame, p->instanceDuration});
+                    spans.push_back({entity, p->instanceStartFrame, p->instanceDuration, waiting});
                 }
                 return;
             }
-            spans.push_back({entity, clip.startFrame, clip.duration});
+            spans.push_back({entity, clip.startFrame, clip.duration, waiting});
         });
         warm = warmset::compute(spans, wp, m_lastWarmNs);
         TracyPlot("Warm decode workers", static_cast<int64_t>(warm.size()));

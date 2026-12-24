@@ -810,10 +810,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // engine's lifetime; the controller is destroyed in ~Engine before those
     // objects are torn down.
     {
-        // Keep a local copy of the pointers we capture.  Capturing the
-        // member pointers themselves is fine — the lambdas' lifetime is
-        // bounded by m_seekSyncController, which is destroyed before the
-        // systems it references.
+        // Capturing pointers, and `this` for playingRegistry(), is fine: the
+        // lambdas' lifetime is bounded by m_seekSyncController, which is
+        // destroyed before the systems it references.
         PlaybackTimeAuthority* timeAuthority = m_timeAuthority;
         DecodeSystem*          decodeSystem  = m_decodeSystem;
         AudioSystem*           audioSystem   = m_audioSystem;
@@ -2032,8 +2031,8 @@ void Engine::showThreadMain() {
                                     static_cast<entt::entity>(body.entity), body.enabled);
                             }
                         } else if constexpr (std::is_same_v<T, bus::ApplySettings>) {
-                            if (m_frameCache) {
-                                m_frameCache->setMaxBytes(static_cast<size_t>(body.frameCacheBytes));
+                            if (m_rendererService) {
+                                m_rendererService->setFrameCacheBytes(static_cast<size_t>(body.frameCacheBytes));
                             }
                         } else if constexpr (std::is_same_v<T, bus::InvalidateEffectPso>) {
                             // Hot reload: evict the stale PSO (parks
@@ -3622,8 +3621,10 @@ bool Engine::restoreOriginalMedia(const std::string& canonicalPath) {
     } else {
         m_notices.post(NoticeCenter::Severity::Error, NoticeCenter::Presentation::Modal,
                        "Could not restore the original",
-                       "\"" + canonicalPath + "\" was not changed. The archived original is "
-                       "missing, or another program has one of the files open.");
+                       "\"" + canonicalPath + "\" was not changed. " +
+                           (m_held ? "The held show may be playing it: press Take first."
+                                   : "The archived original is missing, or another program "
+                                     "has one of the files open."));
     }
     return ok;
 }
@@ -5846,10 +5847,22 @@ entt::registry& Engine::playingRegistry() {
     return m_held ? m_held->registry() : m_registry;
 }
 
+// Everything that has to know which registry plays, in one place. The per-frame
+// calls ask playingRegistry() or m_held.
+void Engine::playFrom(HeldProgram* held) {
+    entt::registry* document = held ? &m_registry : nullptr;
+    const bool takeWaits     = m_takeDeadline.has_value();
+    m_timeAuthority->setProgram(held ? &held->registry() : nullptr);
+    if (m_sectionScheduler) m_sectionScheduler->setRegistry(held ? held->registry() : m_registry);
+    if (m_decodeSystem) m_decodeSystem->setDocument(document, takeWaits);
+    if (m_audioSystem) m_audioSystem->setDocument(document, takeWaits);
+}
+
 void Engine::holdProgram() {
     if (!m_timeline || !m_timeAuthority) return;
     if (m_held) {
         m_takeDeadline.reset();  // Hold again: not yet
+        playFrom(m_held.get());
         return;
     }
     m_held = std::make_unique<HeldProgram>(m_registry, [this](const Clip& clip) {
@@ -5859,16 +5872,14 @@ void Engine::holdProgram() {
     if (m_renderer) m_renderer->holdVideoTextureSlotFrees(true);
     if (m_remoteControlStore) m_remoteControlStore->holdFrees(true);
     m_timeline->holdForPlayback();
-    m_timeAuthority->setProgram(&m_held->registry());
-    if (m_sectionScheduler) m_sectionScheduler->setRegistry(m_held->registry());
-    if (m_decodeSystem) m_decodeSystem->setDocument(&m_registry);
-    if (m_audioSystem) m_audioSystem->setDocument(&m_registry);
+    playFrom(m_held.get());
     std::cout << "[Program] held" << std::endl;
 }
 
 void Engine::takeProgram() {
     if (m_held && !m_takeDeadline) {
         m_takeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        playFrom(m_held.get());
     }
 }
 
@@ -5902,9 +5913,6 @@ void Engine::updateTake() {
 
     m_held->handBack(m_registry);
     const auto otherMedia = m_held->clipsWithOtherMedia(m_registry);
-    for (const int slot : m_held->ownTextSlots()) {
-        if (m_renderer) m_renderer->scheduleVideoTextureSlotFree(static_cast<uint32_t>(slot));
-    }
     endHold();
     for (entt::entity e : otherMedia) {
         // Those that are gone are cleaned up by the systems.
@@ -5921,10 +5929,10 @@ void Engine::endHold() {
     m_takeDeadline.reset();
     if (!m_held) return;
     m_timeline->releasePlayback();
-    m_timeAuthority->setProgram(nullptr);
-    if (m_sectionScheduler) m_sectionScheduler->setRegistry(m_registry);
-    if (m_decodeSystem) m_decodeSystem->setDocument(nullptr);
-    if (m_audioSystem) m_audioSystem->setDocument(nullptr);
+    playFrom(nullptr);
+    for (const int slot : m_held->ownTextSlots()) {
+        if (m_renderer) m_renderer->scheduleVideoTextureSlotFree(static_cast<uint32_t>(slot));
+    }
     m_held.reset();
 }
 
@@ -6562,6 +6570,12 @@ void Engine::drainRendererToDirector() {
                 // that window (one tick under sequential ticking).
                 const auto entity = static_cast<entt::entity>(body.entity);
                 auto* videoTex = m_registry.try_get<VideoTexture>(entity);
+                if (m_held && body.ok && body.descriptorSlot >= 0) {
+                    // Asked for just before the hold. If the document has no use for the
+                    // slot any more, freeing it waits for the take.
+                    m_held->giveSlot(entity, static_cast<uint32_t>(body.descriptorSlot),
+                                     body.generation);
+                }
                 if (body.ok && body.descriptorSlot >= 0 &&
                     (!videoTex || videoTex->isAllocated())) {
                     // Nobody to take it: the clip was deleted while the request
@@ -6636,8 +6650,11 @@ void Engine::drainRendererToDirector() {
                 // PASS 2 blits it onto the target screen via the unified
                 // ContentLayerSnapshot path.
                 const auto entity = static_cast<entt::entity>(body.entity);
-                if (auto* gen = m_registry.try_get<GenerativeLayer>(entity)) {
-                    gen->renderTargetSlot = static_cast<int>(body.slot);
+                for (entt::registry* reg : {&m_registry, &playingRegistry()}) {
+                    if (!reg->valid(entity)) continue;
+                    if (auto* gen = reg->try_get<GenerativeLayer>(entity)) {
+                        gen->renderTargetSlot = static_cast<int>(body.slot);
+                    }
                 }
             } else if constexpr (std::is_same_v<T, bus::EffectChainRenderTargetAllocated>) {
                 // PASS 1.5 of the compositor allocated one of the two
@@ -6646,12 +6663,14 @@ void Engine::drainRendererToDirector() {
                 // next SceneSnapshot carries it; show-side PASS 1.5 reuses
                 // the slot until the layer/chain goes away.
                 const auto entity = static_cast<entt::entity>(body.entity);
-                if (!m_registry.valid(entity)) return;
-                auto& rts = m_registry.get_or_emplace<EffectChainRenderTargets>(entity);
-                if (body.side == 0) rts.slotA = static_cast<std::int32_t>(body.slot);
-                else                rts.slotB = static_cast<std::int32_t>(body.slot);
-                rts.width  = body.width;
-                rts.height = body.height;
+                for (entt::registry* reg : {&m_registry, &playingRegistry()}) {
+                    if (!reg->valid(entity)) continue;
+                    auto& rts = reg->get_or_emplace<EffectChainRenderTargets>(entity);
+                    if (body.side == 0) rts.slotA = static_cast<std::int32_t>(body.slot);
+                    else                rts.slotB = static_cast<std::int32_t>(body.slot);
+                    rts.width  = body.width;
+                    rts.height = body.height;
+                }
             } else if constexpr (std::is_same_v<T, bus::EffectCompileFailed>) {
                 // Phase 6 — user-authored HLSL compile failure. Editor-side
                 // surface (red badge on the affected node in the graph

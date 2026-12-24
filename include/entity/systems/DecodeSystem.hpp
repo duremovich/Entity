@@ -131,9 +131,13 @@ public:
     void shutdown(entt::registry& registry) override;
     const char* getName() const override { return "DecodeSystem"; }
 
-    /** Hold (ADR-0031): update() gets the held program; clips that are only in
-     *  `document` are kept ready for the take. nullptr = no hold. */
-    void setDocument(entt::registry* document) { m_document = document; }
+    /** Hold (ADR-0031): update() gets the held program. Clips that are only in
+     *  `document` get a worker once a take waits for them, and not before: they
+     *  would share the machine and the frame cache with the show. nullptr = no hold. */
+    void setDocument(entt::registry* document, bool takeWaits = false) {
+        m_document  = document;
+        m_takeWaits = takeWaits;
+    }
 
     /**
      * Show-thread editor-stall fallback (issue #74, ADR-0014 amendment).
@@ -272,7 +276,8 @@ private:
     std::thread::id   m_editorThreadId;
 
     std::atomic<bool> m_globalPaused{false};
-    entt::registry* m_document{nullptr};  // see setDocument()
+    entt::registry*   m_document{nullptr};  // see setDocument()
+    bool              m_takeWaits{false};
     bool              m_wasScrubbing{false};
 
     // warmset::compute grace bookkeeping (editor-thread only, like m_workers).

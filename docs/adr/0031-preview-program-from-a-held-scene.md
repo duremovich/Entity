@@ -1,4 +1,4 @@
-# ADR-0031: Preview / Program: the program is a held SceneSnapshot
+# ADR-0031: Preview / Program: the program is a held copy of the show
 
 - **Status:** Accepted. Step 1 (Hold and Cut) is built, see the amendment at the end
 - **Date:** 2026-12-24
@@ -116,7 +116,13 @@ Where this differs from the text above, this holds.
 - **Media doesn't change** during a hold: transcodes and new versions wait, as they do
   during playback (ADR-0010).
 - **Take waits, 2 s at most,** until clips that only the document has have a picture, so
-  they don't come up black. Their decoders already run during the hold.
+  they don't come up black. Their decoders open at the take and not before, and get
+  what the show leaves of the worker cap: an edit must not cost the show a decoder or
+  room in the frame cache. The preview picture (step 2) will have to bend this.
+- **Side channels** are the price of the second registry: whatever is keyed by the
+  document (slot replies from the show thread, remote ids, cues) has to be followed by
+  hand. `HeldProgram::forgottenComponents()` reports a component that is neither copied
+  nor known to be left out.
 
 Not there yet:
 
@@ -124,5 +130,7 @@ Not there yet:
   picture.
 - A playing clip that was trimmed, moved or given another file keeps its last picture
   after the take until its decoder has caught up (step 2).
+- The sound of a new clip starts a moment after the take: only its picture is waited for.
+- Restore Original and an import that replaces a file the held show plays are refused.
 - No Drop button: undo, then take.
 - Content routings are not held, like the rest of the stage.

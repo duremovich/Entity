@@ -128,15 +128,11 @@ cmake -B build -S . -DENABLE_D3D12_DEBUG=OFF -DCMAKE_TOOLCHAIN_FILE=...
 # builds go in their own tree so the two configs don't fight over
 # artifacts — CI builds and tests both configs.
 cmake -B build-noprof -S . -DENTITY_ENABLE_TRACY=OFF -DCMAKE_TOOLCHAIN_FILE=...
-
-# Enable unit tests that need a real (or WARP) D3D12 device (default OFF).
-# Convention: separate tree, same reasoning.
-cmake -B build-d3d12tests -S . -DENTITY_HAVE_D3D12_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=...
 ```
 
 The build directories you may see in a working checkout: `build/`
-(default, Tracy ON), `build-noprof/` (Tracy OFF), `build-d3d12tests/`
-(device-dependent unit tests), `build-asan/` (AddressSanitizer).
+(default, Tracy ON), `build-noprof/` (Tracy OFF), `build-asan/`
+(AddressSanitizer).
 
 ### AddressSanitizer
 

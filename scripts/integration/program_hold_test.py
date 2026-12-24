@@ -76,7 +76,7 @@ def looping(path: str, track: int = 0) -> list:
 
 
 def part_delete() -> None:
-    run([*looping(MOVING), *PLAY, HOLD, *delete(),
+    log = run([*looping(MOVING), *PLAY, HOLD, *delete(),
          {"type": "ImportVideo", "filepath": STILL, "trackIndex": 0, "position": 0},
          on("SetClipDuration", duration=1200), wait(0.5),
          picture("held_1"), wait(0.3), picture("held_2"), *SOUND,
@@ -86,6 +86,10 @@ def part_delete() -> None:
          {"type": "AssertAudioCaptureRms", "minRms": -1, "maxRms": 0.0005},
          wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 1}])
     check(shown("held_1") != shown("held_2"), "the deleted clip plays on while held")
+    held = log[log.index("[Program] held"):log.index("[Command] Executing: Take")]
+    taking = log[log.index("[Command] Executing: Take"):log.index("[Program] taken")]
+    check("createWorker" not in held and "createWorker" in taking,
+          "the new clip opens its file when it is taken, not before")
     check(shown("held_3") not in (shown("held_2"), shown("taken_1")), "also while the editor hangs")
     check(shown("taken_1") == shown("taken_2") != shown("held_2"), "the take shows the new clip")
 

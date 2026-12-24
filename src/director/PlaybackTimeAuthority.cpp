@@ -488,7 +488,7 @@ FrameNumber PlaybackTimeAuthority::mapToMediaFrame(const Clip& clip, FrameNumber
 FrameNumber PlaybackTimeAuthority::mapToMediaFrame(entt::entity entity,
                                                    const Clip& clip,
                                                    FrameNumber timelineFrame) const {
-    return mapClipToMediaFrame(clip, m_registry.try_get<ClipPlaybackPhase>(entity),
+    return mapClipToMediaFrame(clip, playing().try_get<ClipPlaybackPhase>(entity),
                                clipWindow(clip).realEnd, timelineFrame,
                                m_timeline ? m_timeline->getFrameRate() : 30.0).mediaFrame;
 }
@@ -607,7 +607,7 @@ void PlaybackTimeAuthority::buildActiveSet(std::vector<ActiveClip>& out) const {
     if (!m_timeline) return;
 
     FrameNumber currentFrame = m_timeline->getCurrentFrame();
-    auto view = m_registry.view<Clip, VideoTexture>();
+    auto view = playing().view<const Clip, const VideoTexture>();
     for (auto [entity, clip, videoTex] : view.each()) {
         if (!videoTex.isAllocated()) continue;
         const auto mediaFrame = mediaFrameAt(entity, clip, currentFrame);
@@ -624,13 +624,15 @@ void PlaybackTimeAuthority::buildActiveSet(std::vector<ActiveClip>& out) const {
 
 void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     entt::registry& layers = m_program ? *m_program : m_registry;
-    bakeStage(out, layers);
-    bakeLayers(out, layers);
+    // Once: the show thread moves the playhead meanwhile.
+    const FrameNumber now = m_timeline ? m_timeline->getCurrentFrame() : 0;
+    bakeStage(out, layers, now);
+    bakeLayers(out, layers, now);
     if (!m_program || m_registry.view<PrecompPreview>().empty()) return;
 
     // The precomp editor's preview isn't part of the show, so it isn't held.
     bus::SceneSnapshot document;
-    bakeLayers(document, m_registry);
+    bakeLayers(document, m_registry, now);
     std::unordered_set<std::uint64_t> preview;
     for (auto& ce : document.clipCatalog) {
         if (!ce.precomp.preview) continue;
@@ -648,7 +650,8 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
 }
 
 void PlaybackTimeAuthority::bakeStage(bus::SceneSnapshot& out,
-                                      const entt::registry& layers) const {
+                                      const entt::registry& layers,
+                                      FrameNumber currentFrameForOA) const {
     // Stage primitives baked here: Screens, OutputSurfaces, Projectors,
     // OutputDisplays, ClipCatalog. Props (Prop component) are intentionally
     // NOT baked — they exist only for editor pre-vis (see Prop.hpp). The
@@ -658,7 +661,6 @@ void PlaybackTimeAuthority::bakeStage(bus::SceneSnapshot& out,
     // Build OA fold-in lookup: for each Screen entity, find the highest-priority
     // (lowest trackIndex) active OA layer that targets it and has override flags set.
     // Lower trackIndex wins (v1 deterministic multi-layer policy; see Phase 3.5 for UI).
-    FrameNumber currentFrameForOA = m_timeline ? m_timeline->getCurrentFrame() : 0;
     auto oaScan = layers.view<ObjectAnimationLayer, ObjectAnimationOutput, Layer>();
 
     out.screens.clear();
@@ -820,9 +822,8 @@ void PlaybackTimeAuthority::bakeStage(bus::SceneSnapshot& out,
     }
 }
 
-void PlaybackTimeAuthority::bakeLayers(bus::SceneSnapshot& out, entt::registry& layers) const {
-    const FrameNumber currentFrameForOA = m_timeline ? m_timeline->getCurrentFrame() : 0;
-
+void PlaybackTimeAuthority::bakeLayers(bus::SceneSnapshot& out, entt::registry& layers,
+                                       FrameNumber currentFrameForOA) const {
     // Clip catalog — all registry reads for clip/layer/phase state happen here
     // on the editor thread. The show thread reads only out.clipCatalog.
     out.clipCatalog.clear();

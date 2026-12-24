@@ -14,12 +14,15 @@
 #include "entity/components/GenerativeLayer.hpp"
 #include "entity/components/HeldMedia.hpp"
 #include "entity/components/Layer.hpp"
+#include "entity/components/LayerTrackUiState.hpp"
 #include "entity/components/MediaLayer.hpp"
 #include "entity/components/MunchersGameState.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
 #include "entity/components/ObjectAnimationOutput.hpp"
 #include "entity/components/Precomp.hpp"
+#include "entity/components/ParkedEntity.hpp"
 #include "entity/components/RemotePatch.hpp"
+#include "entity/components/ScaleLock.hpp"
 #include "entity/components/SignalLayer.hpp"
 #include "entity/components/SolidLayerState.hpp"
 #include "entity/components/TextLayerState.hpp"
@@ -27,6 +30,7 @@
 #include "entity/components/VideoTexture.hpp"
 #include "entity/media/Decoder.hpp"
 
+#include <algorithm>
 #include <iostream>
 
 namespace entity {
@@ -45,8 +49,24 @@ void inPoolOrder(const entt::registry& from, const entt::registry& to, Fn&& fn) 
     }
 }
 
+// A component that playback reads belongs in this list.
+using Copied = entt::type_list<
+    Layer, FrameBuffer, VideoTexture, AudioSource, ClipPlaybackPhase, Transform, MediaLayer,
+    AnimatedProperties, RemotePatch, ContentRoutingRef, EffectChain, Effect, EffectParameters,
+    EffectAnimatedParameters, EffectChainRenderTargets, GenerativeLayer, MunchersGameState,
+    TextLayerState, SolidLayerState, PrecompInstance, PrecompShadow, ObjectAnimationLayer,
+    ObjectAnimationOutput, SignalLayer>;
+
+// Clip is copied by hand, its open decoder is in HeldMedia, the rest is for the editor.
+using LeftOut = entt::type_list<Clip, ClipDecodeState, LayerTrackUiState, ScaleLock, ParkedEntity>;
+
 template <typename... C>
-void copyPools(const entt::registry& from, entt::registry& to) {
+bool isOneOf(const entt::type_info& type, entt::type_list<C...>) {
+    return ((type == entt::type_id<C>()) || ...);
+}
+
+template <typename... C>
+void copyPools(const entt::registry& from, entt::registry& to, entt::type_list<C...>) {
     (inPoolOrder<C>(from, to, [&](entt::entity e) {
         if constexpr (std::is_empty_v<C>) {
             to.emplace<C>(e);
@@ -78,14 +98,11 @@ HeldProgram::HeldProgram(entt::registry& document, const ColorSpaceOf& colorSpac
     for (entt::entity e : document.view<Clip>()) add(e);
     for (entt::entity e : document.view<Effect>()) add(e);
 
-    // A component that playback reads belongs in this list. HeldProgramTests compares
-    // the snapshots of both registries.
-    copyPools<Layer, FrameBuffer, VideoTexture, AudioSource, ClipPlaybackPhase, Transform,
-              MediaLayer, AnimatedProperties, RemotePatch, ContentRoutingRef, EffectChain,
-              Effect, EffectParameters, EffectAnimatedParameters, EffectChainRenderTargets,
-              GenerativeLayer, MunchersGameState, TextLayerState, SolidLayerState,
-              PrecompInstance, PrecompShadow, ObjectAnimationLayer, ObjectAnimationOutput,
-              SignalLayer>(document, m_registry);
+    copyPools(document, m_registry, Copied{});
+    for (const std::string& name : forgottenComponents(document)) {
+        std::cerr << "[HeldProgram] component not covered, a hold ignores it: " << name
+                  << std::endl;
+    }
 
     inPoolOrder<Clip>(document, m_registry, [&](entt::entity e) {
         const Clip& clip = document.get<Clip>(e);
@@ -116,6 +133,27 @@ bool HeldProgram::playsFile(const std::string& path) const {
         if (media.path == path) return true;
     }
     return false;
+}
+
+void HeldProgram::giveSlot(entt::entity e, uint32_t slot, uint32_t generation) {
+    auto* texture = m_registry.valid(e) ? m_registry.try_get<VideoTexture>(e) : nullptr;
+    if (!texture || texture->isAllocated()) return;
+    texture->descriptorSlot = slot;
+    texture->generation     = generation;
+}
+
+std::vector<std::string> HeldProgram::forgottenComponents(const entt::registry& document) const {
+    std::vector<std::string> out;
+    for (auto&& [id, pool] : document.storage()) {
+        const entt::type_info& type = pool.info();
+        if (type == entt::type_id<entt::entity>()) continue;
+        if (isOneOf(type, Copied{}) || isOneOf(type, LeftOut{})) continue;
+        if (std::any_of(pool.begin(), pool.end(),
+                        [&](entt::entity e) { return m_registry.valid(e); })) {
+            out.emplace_back(type.name());
+        }
+    }
+    return out;
 }
 
 void HeldProgram::handBack(entt::registry& document) const {

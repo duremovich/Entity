@@ -38,7 +38,7 @@ std::unordered_set<entt::entity> compute(
     const FrameNumber armEnd   = armed ? p.armedCueFrame + ahead : 0;
 
     // Candidates = window ∪ armed window, keyed by best distance for cap sort.
-    struct Cand { entt::entity e; int64_t dist; bool inWin; };
+    struct Cand { entt::entity e; int64_t dist; bool inWin; bool waiting; };
     std::vector<Cand> cands;
     cands.reserve(clips.size());
     for (const ClipSpan& c : clips) {
@@ -48,7 +48,7 @@ std::unordered_set<entt::entity> compute(
         int64_t d = std::numeric_limits<int64_t>::max();
         if (inWin) d = std::min(d, intervalDistance(c, p.playheadFrame));
         if (inArm) d = std::min(d, intervalDistance(c, p.armedCueFrame));
-        cands.push_back({c.entity, d, inWin});
+        cands.push_back({c.entity, d, inWin, c.waiting});
     }
 
     if (static_cast<int>(cands.size()) > p.cap) {
@@ -57,6 +57,7 @@ std::unordered_set<entt::entity> compute(
         // an active clip of its worker at the cap boundary.
         std::nth_element(cands.begin(), cands.begin() + p.cap, cands.end(),
                          [](const Cand& a, const Cand& b) {
+                             if (a.waiting != b.waiting) return b.waiting;
                              if (a.dist != b.dist) return a.dist < b.dist;
                              return a.inWin && !b.inWin;
                          });

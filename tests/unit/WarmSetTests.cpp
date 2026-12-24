@@ -85,6 +85,21 @@ TEST(WarmSet, CapNearestWins) {
     EXPECT_FALSE(warm.contains(ent(9)));
 }
 
+// A hold: clips that wait for the take never cost the show a decoder, however near.
+TEST(WarmSet, WaitingClipsGetWhatTheShowLeaves) {
+    std::unordered_map<entt::entity, int64_t> lastWarm;
+    auto p = baseParams();
+    std::vector<ClipSpan> clips;
+    for (uint32_t i = 0; i < 4; ++i) clips.push_back({ent(i), p.playheadFrame, 40, true});
+    clips.push_back({ent(10), p.playheadFrame, 40});
+    clips.push_back({ent(11), p.playheadFrame + 100, 40});  // comes up next
+    p.cap = 3;
+    const auto warm = warmset::compute(clips, p, lastWarm);
+    EXPECT_EQ(warm.size(), 3u);
+    EXPECT_TRUE(warm.contains(ent(10)));
+    EXPECT_TRUE(warm.contains(ent(11)));
+}
+
 // 4. Grace: a clip that was warm stays warm < 5 s after leaving the window,
 //    drops after; grace members don't consume cap.
 TEST(WarmSet, GraceHysteresis) {

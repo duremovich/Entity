@@ -188,6 +188,43 @@ TEST_F(HeldProgramTest, TakeHandsTheBreakStateBack) {
     EXPECT_FALSE(doc.get<ClipPlaybackPhase>(stale).inContinuation);
 }
 
+TEST_F(HeldProgramTest, AForgottenComponentIsReported) {
+    struct SomethingNew { int x{0}; };
+    const auto e = clip(0, 100, 0, 1);
+    EXPECT_TRUE(HeldProgram(doc, nullptr).forgottenComponents(doc).empty());
+    doc.emplace<SomethingNew>(e);
+    EXPECT_EQ(HeldProgram(doc, nullptr).forgottenComponents(doc).size(), 1u);
+}
+
+TEST_F(HeldProgramTest, ASlotThatComesLateStillArrives) {
+    const auto e = clip(0, 100, 0, 1);
+    doc.get<VideoTexture>(e) = {};
+    HeldProgram held(doc, nullptr);
+    held.giveSlot(e, 7, 3);
+    held.giveSlot(e, 8, 4);  // it has one
+    held.giveSlot(screen, 9, 5);
+    EXPECT_EQ(held.registry().get<VideoTexture>(e).descriptorSlot, 7u);
+    EXPECT_EQ(held.registry().get<VideoTexture>(e).generation, 3u);
+}
+
+TEST(HeldRemoteSlots, KeepTheirOldNameUntilTheTake) {
+    remote::RemoteControlStore store;
+    const auto works = [&](const char* id) {
+        return store.setParamById(id, remote::RemoteParam::Opacity, 0.5f);
+    };
+    const int slot = store.allocateSlot("a");
+    store.holdFrees(true);
+    ASSERT_TRUE(store.renameSlot(slot, "b"));
+    EXPECT_TRUE(works("a"));
+    EXPECT_TRUE(works("b"));
+    ASSERT_TRUE(store.renameSlot(slot, "a"));  // undo
+    ASSERT_TRUE(store.renameSlot(slot, "c"));
+    store.holdFrees(false);
+    EXPECT_FALSE(works("a"));
+    EXPECT_FALSE(works("b"));
+    EXPECT_TRUE(works("c"));
+}
+
 TEST(HeldRemoteSlots, FollowTheirIdUntilTheTake) {
     remote::RemoteControlStore store;
     const int slot = store.allocateSlot("title");

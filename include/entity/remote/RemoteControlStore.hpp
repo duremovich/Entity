@@ -98,6 +98,7 @@ private:
 
     bool          m_holdFrees{false};  // both guarded by m_idMutex
     std::set<int> m_heldFrees;
+    std::set<std::string> m_heldIds;  // renamed during a hold; the show still listens to them
 
     mutable std::mutex                   m_idMutex;
     std::unordered_map<std::string, int> m_idToSlot;

@@ -39,6 +39,12 @@ public:
     /** Text textures it shows. The document must not draw into them. */
     const std::unordered_set<int>& textSlots() const { return m_textSlots; }
 
+    /** A texture slot that was asked for before the hold and came after it. */
+    void giveSlot(entt::entity e, uint32_t slot, uint32_t generation);
+
+    /** Components of what is held that are neither copied nor known to be left out. */
+    std::vector<std::string> forgottenComponents(const entt::registry& document) const;
+
     /** Take: what happened on the way (breaks, the game) goes back to the document. */
     void handBack(entt::registry& document) const;
 

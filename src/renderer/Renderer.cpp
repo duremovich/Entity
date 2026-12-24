@@ -1,4 +1,5 @@
 #include "entity/renderer/Renderer.hpp"
+#include <algorithm>
 
 #include "entity/color/OcioManager.hpp"
 #include "entity/core/SceneState.hpp"
@@ -125,6 +126,7 @@ Result Renderer::initialize(GLFWwindow* window,
         m_d3d12Renderer->getShowFence(),
         /*maxBuffersPerSize=*/kPoolMax,
         /*maxTotal=*/kPoolMax);
+    setFrameCacheBytes(m_frameCache->maxBytes());
     // Wire pool into D3D12Renderer so copyUploadBufferToVideoTextureSlot can
     // call recordCopyDone after recording CopyTextureRegion.
     m_d3d12Renderer->setUploadHeapPool(m_uploadHeapPool.get());
@@ -214,6 +216,14 @@ void Renderer::shutdown() {
 Result Renderer::resize(uint32_t width, uint32_t height) {
     if (!m_d3d12Renderer) return Result::Failure;
     return m_d3d12Renderer->resize(width, height);
+}
+
+void Renderer::setFrameCacheBytes(size_t bytes) {
+    m_frameCache->setMaxBytes(bytes);
+    // Room for frames that are being decoded or were just evicted. Without it the pool
+    // would free and allocate a buffer for every frame that plays.
+    constexpr size_t kLeastRoom = size_t{512} << 20;
+    if (m_uploadHeapPool) m_uploadHeapPool->setMaxBytes(bytes + std::max(bytes / 4, kLeastRoom));
 }
 
 } // namespace entity

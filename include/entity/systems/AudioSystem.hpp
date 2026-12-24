@@ -39,7 +39,10 @@ public:
     const char* getName() const override { return "AudioSystem"; }
 
     /** See DecodeSystem::setDocument(). What is only in `document` stays silent. */
-    void setDocument(entt::registry* document) { m_document = document; }
+    void setDocument(entt::registry* document, bool takeWaits = false) {
+        m_document  = document;
+        m_takeWaits = takeWaits;
+    }
 
     /**
      * Show-thread editor-stall fallback (issue #74, ADR-0014 amendment).
@@ -146,11 +149,12 @@ private:
     // warmset::compute grace bookkeeping (editor-thread only, NOT covered by
     // m_workersMutex).
     std::unordered_map<entt::entity, int64_t> m_lastWarmNs;
+    entt::registry* m_document{nullptr};  // see setDocument(); editor thread only
+    bool            m_takeWaits{false};
 
     // Workers signaled to stop + unregistered from the mixer but not yet
     // joined (retire-and-reap teardown). Drained by reapRetiredWorkers() once
     // each thread sets `finished`, and unconditionally in shutdown/dtor.
-    entt::registry* m_document{nullptr};
     std::vector<std::pair<entt::entity, std::shared_ptr<AudioDecodeWorker>>> m_retiredWorkers;
 };
 

@@ -121,7 +121,7 @@ public:
     // if it isn't showing. Also right for clips in a precomp instance.
     std::optional<FrameNumber> mediaFrameAt(entt::entity entity, const Clip& clip,
                                             FrameNumber mainFrame,
-                                              const entt::registry* where = nullptr) const;
+                                            const entt::registry* where = nullptr) const;
 
     // Entity-aware overload (Phase C — Normal continuation phase). When the
     // entity carries a ClipPlaybackPhase component with `inContinuation` set,
@@ -206,8 +206,8 @@ private:
 
     // What the show plays: the held program, or else the document.
     const entt::registry& playing() const { return m_program ? *m_program : m_registry; }
-    void bakeStage(bus::SceneSnapshot& out, const entt::registry& layers) const;
-    void bakeLayers(bus::SceneSnapshot& out, entt::registry& layers) const;
+    void bakeStage(bus::SceneSnapshot& out, const entt::registry& layers, FrameNumber now) const;
+    void bakeLayers(bus::SceneSnapshot& out, entt::registry& layers, FrameNumber now) const;
 
     entt::registry& m_registry;
     entt::registry* m_program{nullptr};

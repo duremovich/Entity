@@ -159,6 +159,13 @@ public:
     size_t entries() const;
     size_t bucketCount() const;
 
+    // Most bytes to have allocated, idle and in use together; 0 = no limit. Only idle
+    // buffers are freed for it, oldest first, so it must leave room above what is normally
+    // in use, or every frame would allocate. Counting only idle ones would be wrong: a
+    // seek returns all frames at once, and they are needed again right after.
+    void setMaxBytes(size_t bytes);
+    size_t idleBytes() const;
+
     // Enqueue a raw UploadHeapBuffer* onto the deferred-recycle queue.
     // Called from the shared_ptr deleter when the GPU fence has NOT yet
     // been signaled — the deleter must not block (show thread), so it
@@ -183,6 +190,13 @@ private:
     // fence-wait). If the pool is gone (weak_ptr expired) the buffer falls
     // through to plain destruction (the unique_ptr in the deleter simply drops).
     void release(std::unique_ptr<UploadHeapBuffer> buf);
+
+    // With m_mutex held: takes the oldest idle buffer out of the pool.
+    std::unique_ptr<UploadHeapBuffer> takeOldest();
+    // With m_mutex held: takes out what is over m_maxBytes.
+    std::vector<std::unique_ptr<UploadHeapBuffer>> takeOverLimit();
+    // Frees on the recycle worker: it can take milliseconds, and callers may be the show thread.
+    void discard(std::vector<std::unique_ptr<UploadHeapBuffer>> bufs);
 
     // Background worker: pops from m_deferQueue, waits on each buffer's fence,
     // then calls release(). Exits when m_stopRequested is set and the queue is
@@ -213,10 +227,14 @@ private:
     size_t m_maxBuffersPerSize;
     size_t m_maxTotal;
     size_t m_totalEntries{0};
+    size_t m_maxBytes{0};
+    size_t m_idleBytes{0};
+    size_t m_liveBytes{0};  // handed out, or waiting for the GPU
 
     // Deferred-recycle worker — fence-waits on slow-path drops off the
     // show thread.
     std::queue<UploadHeapBuffer*> m_deferQueue;   // raw owning ptrs
+    std::vector<std::unique_ptr<UploadHeapBuffer>> m_discarded;  // guarded by m_deferMutex
     std::mutex                    m_deferMutex;
     std::condition_variable       m_deferCv;
     std::atomic<bool>             m_stopRequested{false};

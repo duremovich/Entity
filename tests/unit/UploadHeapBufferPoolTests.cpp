@@ -1,15 +1,4 @@
-/**
- * UploadHeapBufferPool unit tests.
- *
- * Tests 1-4 use a real D3D12 device + fence. The entire file is compiled only
- * when ENTITY_HAVE_D3D12_TESTS is defined (CMake option, default OFF).
- * Each test calls GTEST_SKIP() if D3D12CreateDevice fails (headless CI / no GPU).
- *
- * Test 5 exercises the fence-wait path by signaling a fence value and
- * verifying the deleter observes it.
- */
-
-#if defined(ENTITY_HAVE_D3D12_TESTS)
+// UploadHeapBufferPool, on a WARP device: every machine has one, also CI.
 
 #include "entity/render/UploadHeapBufferPool.hpp"
 
@@ -42,21 +31,11 @@ std::atomic<uint64_t>      g_nextFenceValue{1};
 bool                       g_d3dAvailable{false};
 
 void InitD3D() {
-    // Try hardware adapter first; fall back to WARP.
     ComPtr<IDXGIFactory4> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
-
-    // Attempt hardware device first.
-    HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0,
-                                   IID_PPV_ARGS(&g_device));
-    if (FAILED(hr)) {
-        // Try WARP (software rasterizer).
-        ComPtr<IDXGIAdapter> warpAdapter;
-        if (SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warpAdapter)))) {
-            hr = D3D12CreateDevice(warpAdapter.Get(), D3D_FEATURE_LEVEL_11_0,
-                                   IID_PPV_ARGS(&g_device));
-        }
-    }
+    ComPtr<IDXGIAdapter> warp;
+    if (FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)))) return;
+    HRESULT hr = D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_device));
     if (FAILED(hr) || !g_device) return;
 
     D3D12_COMMAND_QUEUE_DESC qDesc = {};
@@ -101,9 +80,7 @@ protected:
     }
 
     void SetUp() override {
-        if (!g_d3dAvailable) {
-            GTEST_SKIP() << "D3D12 device not available; skipping GPU test.";
-        }
+        ASSERT_TRUE(g_d3dAvailable) << "no WARP device";
     }
 
     // Helper: create a pool wrapping the global device/queue/fence.
@@ -214,6 +191,38 @@ TEST_F(UploadHeapBufferPoolTest, GlobalCapHonored) {
 
     // Pool should hold at most maxTotal entries.
     EXPECT_LE(pool->entries(), maxTotal);
+}
+
+// The limit counts buffers in use and idle ones together, and only idle ones go.
+TEST_F(UploadHeapBufferPoolTest, ByteLimitFreesIdleBuffersOfAnOldSize) {
+    constexpr size_t kOld = 64 * 1024, kNew = 32 * 1024;
+    auto pool = makePool(100, 100);
+    pool->setMaxBytes(4 * kOld);
+
+    // A seek: everything comes back at once, and stays.
+    auto hold = [&](size_t size, int count) {
+        std::vector<std::shared_ptr<UploadHeapBuffer>> bufs;
+        for (int i = 0; i < count; ++i) bufs.push_back(pool->acquire(size));
+        return bufs;
+    };
+    hold(kOld, 4);
+    EXPECT_EQ(pool->idleBytes(), 4 * kOld);
+
+    // Clips of another size: the old buffers make room.
+    auto live = hold(kNew, 4);
+    EXPECT_EQ(pool->idleBytes(), 2 * kOld);
+    live.clear();
+    EXPECT_EQ(pool->idleBytes(), 2 * kOld + 4 * kNew);
+
+    // More in use than the limit allows: nothing is refused, nothing idle is kept.
+    live = hold(kOld, 6);
+    for (const auto& buf : live) ASSERT_NE(buf, nullptr);
+    EXPECT_EQ(pool->idleBytes(), 0u);
+    live.clear();
+    EXPECT_EQ(pool->idleBytes(), 4 * kOld);
+
+    pool->setMaxBytes(kOld);
+    EXPECT_EQ(pool->idleBytes(), kOld);
 }
 
 // ---------------------------------------------------------------------------
@@ -397,4 +406,3 @@ TEST_F(UploadHeapBufferPoolTest, WorkerDrainsDeferredQueueOnShutdown) {
     SUCCEED(); // if we got here without deadlock, the test passes
 }
 
-#endif // ENTITY_HAVE_D3D12_TESTS

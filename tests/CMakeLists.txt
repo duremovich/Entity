@@ -12,6 +12,7 @@ add_executable(EntityMediaTests
     unit/AudioRepositionTests.cpp
     unit/EditorReadGateTests.cpp
     unit/TextureUploaderGenerationTests.cpp
+    unit/UploadHeapBufferPoolTests.cpp
     unit/KeyframeRoundtripTests.cpp
     unit/KeyframeEasingTests.cpp
     unit/TimelineZoomLadderTests.cpp
@@ -115,31 +116,6 @@ target_link_libraries(EntityMediaTests
 include(GoogleTest)
 # The default 5 s is too short for a cold exe on a busy machine, and fails the build.
 gtest_discover_tests(EntityMediaTests DISCOVERY_TIMEOUT 60)
-
-# ============================================================================
-# D3D12-device-requiring unit tests.
-#
-# Gated on ENTITY_HAVE_D3D12_TESTS (default OFF) so the standard ctest sweep
-# stays clean on machines without a GPU / in headless CI. Set the option ON to
-# build UploadHeapBufferPoolTests and run it against a real D3D12 device.
-# Each individual test calls GTEST_SKIP() if D3D12CreateDevice fails.
-# ============================================================================
-
-if(ENTITY_HAVE_D3D12_TESTS)
-    add_executable(UploadHeapBufferPoolTests
-        unit/UploadHeapBufferPoolTests.cpp
-    )
-    target_compile_definitions(UploadHeapBufferPoolTests
-        PRIVATE ENTITY_HAVE_D3D12_TESTS
-    )
-    target_link_libraries(UploadHeapBufferPoolTests
-        PRIVATE
-            EntityMediaCore
-            GTest::gtest
-            GTest::gtest_main
-    )
-    gtest_discover_tests(UploadHeapBufferPoolTests DISCOVERY_TIMEOUT 60)
-endif()
 
 # Dev-time fixture regeneration tool (not wired into CTest).
 # Pure FFmpeg consumers — gate on HAVE_FFMPEG and attach FFmpeg explicitly.

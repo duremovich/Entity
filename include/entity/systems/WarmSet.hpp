@@ -16,6 +16,8 @@ struct ClipSpan {
     entt::entity entity{entt::null};
     FrameNumber  startFrame{0};
     FrameNumber  duration{0};
+    // Not playing yet, only wanted for a take (ADR-0031): gets what the show leaves.
+    bool         waiting{false};
 };
 
 struct Params {
@@ -35,7 +37,8 @@ struct Params {
  * warm = (overlaps [playhead - backward, playhead + lookahead])
  *      ∪ (overlaps [armedCueFrame, armedCueFrame + lookahead])   [if armed]
  *      capped to `cap` by ascending distance-to-playhead (armed-only
- *      clips use distance-to-armed-frame), then
+ *      clips use distance-to-armed-frame), the show's clips before those
+ *      that wait for a take, then
  *      ∪ grace members (left the warm set < graceSeconds ago).
  *
  * Grace members ride on top of the cap: they are already-open decoders

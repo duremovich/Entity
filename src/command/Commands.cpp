@@ -62,6 +62,7 @@
 #include "entity/media/ObjLoader.hpp"
 #include "entity/core/ClipPlaybackDiagnostics.hpp"
 #include "entity/renderer/PlaybackPresenter.hpp"   // AssertClipPresentedFrame
+#include "entity/renderer/Renderer.hpp"
 #include <imgui.h>
 #include <chrono>
 #include <cstring>
@@ -4626,7 +4627,7 @@ bool SetFrameCacheBudgetCommand::execute(Engine& engine) {
         std::cerr << "[SetFrameCacheBudget] FAIL: no FrameCache" << std::endl;
         return false;
     }
-    cache->setMaxBytes(static_cast<size_t>(m_bytes));
+    engine.getRendererService()->setFrameCacheBytes(static_cast<size_t>(m_bytes));
     std::cout << "[SetFrameCacheBudget] OK budget=" << m_bytes
               << " (bytesUsed now=" << cache->bytesUsed()
               << ", entries=" << cache->entryCount() << ")" << std::endl;
@@ -5932,7 +5933,7 @@ CommandPtr FireCueCommand::fromJson(const nlohmann::json& j) {
 bool ArmCueCommand::execute(Engine& engine) {
     auto* timeline = engine.editTimeline();
     if (!timeline) return false;
-    const CueTag* cue = timeline->findCueTag(m_number);
+    const CueTag* cue = timeline->findPlaybackCue(m_number);
     if (!cue) {
         std::cerr << "[ArmCue] WARN: no cue with number " << m_number << std::endl;
         return false;

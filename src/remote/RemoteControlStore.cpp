@@ -1,5 +1,6 @@
 #include "entity/remote/RemoteControlStore.hpp"
 #include "entity/core/Utf8Sanitize.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace entity::remote {
@@ -49,12 +50,12 @@ void RemoteControlStore::holdFrees(bool hold) {
     if (hold) return;
     for (const int slot : m_heldFrees) freeSlotLocked(slot);
     m_heldFrees.clear();
+    for (const std::string& id : m_heldIds) m_idToSlot.erase(id);
+    m_heldIds.clear();
 }
 
 void RemoteControlStore::freeSlotLocked(int slot) {
-    for (auto it = m_idToSlot.begin(); it != m_idToSlot.end(); ++it) {
-        if (it->second == slot) { m_idToSlot.erase(it); break; }
-    }
+    std::erase_if(m_idToSlot, [slot](const auto& entry) { return entry.second == slot; });
     Slot& s = m_slots[static_cast<std::size_t>(slot)];
     s.engagedFlag.store(0, std::memory_order_relaxed);
     s.presentMask.store(0, std::memory_order_relaxed);
@@ -64,21 +65,28 @@ void RemoteControlStore::freeSlotLocked(int slot) {
 bool RemoteControlStore::renameSlot(int slot, const std::string& newId) {
     if (slot < 0 || slot >= kMaxRemotePatches || newId.empty()) return false;
     std::lock_guard<std::mutex> lock(m_idMutex);
-    if (m_idToSlot.count(newId)) return false;
-    for (auto it = m_idToSlot.begin(); it != m_idToSlot.end(); ++it) {
-        if (it->second == slot) {
-            m_idToSlot.erase(it);
-            m_idToSlot.emplace(newId, slot);
-            return true;
-        }
+    // Its own name from before the hold may come back.
+    const bool back = m_heldIds.contains(newId) && findSlotLocked(newId) == slot;
+    if (!back && m_idToSlot.count(newId)) return false;
+    const auto now = std::find_if(m_idToSlot.begin(), m_idToSlot.end(), [&](const auto& entry) {
+        return entry.second == slot && !m_heldIds.contains(entry.first);
+    });
+    if (now == m_idToSlot.end()) return false;
+    if (m_holdFrees) {
+        m_heldIds.insert(now->first);
+    } else {
+        m_idToSlot.erase(now);
     }
-    return false;
+    m_heldIds.erase(newId);
+    m_idToSlot.emplace(newId, slot);
+    return true;
 }
 
 void RemoteControlStore::reset() {
     std::lock_guard<std::mutex> lock(m_idMutex);
     m_idToSlot.clear();
     m_heldFrees.clear();
+    m_heldIds.clear();
     for (auto& s : m_slots) {
         s.engagedFlag.store(0, std::memory_order_relaxed);
         s.presentMask.store(0, std::memory_order_relaxed);
