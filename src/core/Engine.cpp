@@ -518,7 +518,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     });
 
     // Register windows with window manager
-    m_windowManager->registerWindow(std::make_unique<MediaBinWindow>(this));
+    auto mediaBin = std::make_unique<MediaBinWindow>(this);
+    mediaBin->setFindMissingMediaCallback([wm = m_windowManager.get()] { wm->pickFolderAndFindMissingMedia(); });
+    m_windowManager->registerWindow(std::move(mediaBin));
 
     // Create and configure TimelineWindow
     auto timelineWindow = std::make_unique<TimelineWindow>(m_timeline);
@@ -630,6 +632,15 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             if (!probe || !probe->valid) return 0.0;
             if (probe->framerate <= 0.0 || probe->totalFrames <= 0) return 0.0;
             return static_cast<double>(probe->totalFrames) / probe->framerate;
+        });
+        timelineWidget->setMediaMissingLookup([this](const std::string& path) {
+            if (!m_projectManager) return false;
+            // Almost always none; the lookup below walks the library.
+            const auto& files = m_projectManager->loadedMediaFiles();
+            if (std::none_of(files.begin(), files.end(),
+                             [](const auto& e) { return e.missingOnDisk; })) return false;
+            const auto* entry = m_projectManager->findLatestInGroup(path);
+            return entry && entry->missingOnDisk;
         });
     }
     m_windowManager->registerWindow(std::move(timelineWindow));
@@ -3509,9 +3520,14 @@ int Engine::findMissingMedia(const std::filesystem::path& searchDir) {
     const auto result = m_projectManager->findMissingManagedMedia(searchDir);
     if (result.copied == 0) return 0;
 
+    openRestoredClips(result.restored);
+    return result.copied;
+}
+
+void Engine::openRestoredClips(const std::vector<std::string>& storedPaths) {
     // A clip whose file was missing never got a decoder. Open the ones that
     // can be opened now; the rest of the project stays as it is.
-    for (const auto& path : result.restored) reprobeMedia(path);
+    for (const auto& path : storedPaths) reprobeMedia(path);
     std::vector<entt::entity> clips;
     for (auto [e, clip] : m_registry.view<Clip>(entt::exclude<ClipDecodeState>).each()) {
         std::error_code ec;
@@ -3520,7 +3536,6 @@ int Engine::findMissingMedia(const std::filesystem::path& searchDir) {
         }
     }
     reopenClips(clips);
-    return result.copied;
 }
 
 int Engine::countLinkedEntries() const {
@@ -5207,6 +5222,18 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
             }
         }
 
+        // The scanner only reports files that go away while it watches. Those
+        // that were gone before the project was opened are found here.
+        for (auto& e : m_projectManager->loadedMediaFilesMutable()) {
+            if (e.pathKind != ProjectManager::PathKind::Managed) continue;
+            std::error_code mec;
+            e.missingOnDisk =
+                !std::filesystem::exists(projectRoot / entity::utf8ToPath(e.originalPath), mec);
+            if (e.missingOnDisk) {
+                std::cout << "[Engine] missing " << e.originalPath << std::endl;
+            }
+        }
+
         // Same pass for the objects/ tree. ingestObjectFile is idempotent
         // — repeat visits during a project that's already been loaded
         // hit the "library entry already exists" branch and only
@@ -5517,6 +5544,7 @@ void Engine::drainContentScannerDeltas() {
         broadcastEffectPsoInvalidations();
     }
 
+    std::vector<std::string> restored;
     for (const auto& d : deltas) {
         if (d.source == ContentScanner::DeltaSource::EffectSource) continue;
         const bool isObject = (d.source == ContentScanner::DeltaSource::Object);
@@ -5555,13 +5583,11 @@ void Engine::drainContentScannerDeltas() {
                 // idempotent so it's safe even if a Linked entry happens
                 // to point at the same file — the dedupe is via
                 // findEntry by string equality of `originalPath`.
-                if (m_projectManager->findEntry(d.relativePath) != nullptr) {
-                    // Already known (manual import got here first, or
-                    // we're seeing a file already in the loaded library).
-                    // Re-clear missingOnDisk in case the file came back.
-                    if (auto* e = m_projectManager->findEntry(d.relativePath); e) {
-                        e->missingOnDisk = false;
-                    }
+                if (auto* e = m_projectManager->findEntry(d.relativePath)) {
+                    // Already known: imported by hand, loaded with the project,
+                    // or a missing file that came back.
+                    if (e->missingOnDisk) restored.push_back(d.relativePath);
+                    e->missingOnDisk = false;
                     continue;
                 }
                 auto& entry = m_projectManager->addMediaFile(
@@ -5591,6 +5617,7 @@ void Engine::drainContentScannerDeltas() {
             }
         }
     }
+    if (!restored.empty()) openRestoredClips(restored);
 }
 
 void Engine::saveProjectInteractive(std::function<void()> onSaved) {

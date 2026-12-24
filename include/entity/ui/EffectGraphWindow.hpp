@@ -82,6 +82,11 @@ private:
     // effect at the same numeric ID gets a fresh placement.
     std::unordered_set<std::uint64_t> m_placedNodes;
     entt::entity                      m_lastSelectedClip{entt::null};
+    // Frames until the view is fitted to the nodes (their sizes are only known
+    // once drawn); 0 = leave it. A view the user moved is only fitted on request.
+    int                               m_fitIn{0};
+    bool                              m_viewTouched{false};
+    ImVec2                            m_canvasSize{0.0f, 0.0f};
 
     // Context-menu state: canvas position of the background right-click
     // (new nodes land there) and the node the node-menu targets.

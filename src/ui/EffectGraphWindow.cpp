@@ -10,6 +10,8 @@
 #include "entity/timeline/Timeline.hpp"
 #include "entity/ui/EffectUiCommon.hpp"
 
+#include <cmath>
+#include <algorithm>
 #include <imgui.h>
 #include <imgui-node-editor/imgui_node_editor.h>
 
@@ -138,6 +140,7 @@ void EffectGraphWindow::render() {
     if (selected != m_lastSelectedClip) {
         m_placedNodes.clear();
         m_lastSelectedClip = selected;
+        m_viewTouched = false;
     }
 
     // imgui-node-editor's canvas miscomputes its widget rect (renders
@@ -148,8 +151,17 @@ void EffectGraphWindow::render() {
     // tracks resize / undock / drag correctly. Found empirically; using
     // a hint line so it doubles as UX guidance instead of an invisible
     // spacer.
+    if (ImGui::SmallButton("Fit")) m_fitIn = 1;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show all nodes");
+    ImGui::SameLine();
     ImGui::TextDisabled("Pan: right-click drag.  Zoom: mouse wheel.  "
                         "Drag pins to connect.  Right-click: add / edit.");
+
+    const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
+    if (canvasSize.x != m_canvasSize.x || canvasSize.y != m_canvasSize.y) {
+        m_canvasSize = canvasSize;
+        if (!m_viewTouched) m_fitIn = 2;
+    }
 
     ed::SetCurrentEditor(static_cast<ed::EditorContext*>(m_editorContext));
     // No explicit size — the library samples GetContentRegionAvail()
@@ -164,6 +176,7 @@ void EffectGraphWindow::render() {
     auto placeOnce = [this](std::uint64_t key, ed::NodeId id, ImVec2 initialPos) {
         if (m_placedNodes.insert(key).second) {
             ed::SetNodePosition(id, initialPos);
+            if (!m_viewTouched) m_fitIn = 2;
         }
     };
 
@@ -198,6 +211,15 @@ void EffectGraphWindow::render() {
 
     // One node per effect.
     ImVec2 nextPos(220, 80);
+    // A node added to a graph that is laid out goes below what is in its place.
+    const auto isTaken = [&](ImVec2 pos) {
+        return std::any_of(chain->nodes.begin(), chain->nodes.end(), [&](entt::entity e) {
+            const auto* other = registry.valid(e) ? registry.try_get<Effect>(e) : nullptr;
+            return other && (other->graphX != 0.0f || other->graphY != 0.0f) &&
+                   std::abs(other->graphX - pos.x) < 180.0f &&
+                   std::abs(other->graphY - pos.y) < 150.0f;
+        });
+    };
     if (chain) {
         for (auto fxEnt : chain->nodes) {
             if (!registry.valid(fxEnt)) continue;
@@ -213,6 +235,7 @@ void EffectGraphWindow::render() {
             // spaces the unsaved nodes correctly.
             const bool hasSavedPos = (fx->graphX != 0.0f || fx->graphY != 0.0f);
             ImVec2 initialPos = hasSavedPos ? ImVec2(fx->graphX, fx->graphY) : nextPos;
+            while (!hasSavedPos && isTaken(initialPos)) initialPos.y += 170.0f;
             placeOnce(nodeIdU64, nid, initialPos);
             if (!hasSavedPos) {
                 nextPos.x += 200;
@@ -551,6 +574,12 @@ void EffectGraphWindow::render() {
         ImGui::EndPopup();
     }
     ed::Resume();
+
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        (ImGui::GetIO().MouseWheel != 0.0f || ImGui::IsMouseDragging(ImGuiMouseButton_Right))) {
+        m_viewTouched = true;
+    }
+    if (m_fitIn > 0 && --m_fitIn == 0) ed::NavigateToContent(0.0f);
 
     ed::End();
     ed::SetCurrentEditor(nullptr);

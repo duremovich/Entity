@@ -136,6 +136,19 @@ bool RecentProjects::saveTo(const fs::path& file) const {
     return true;
 }
 
+fs::path RecentProjects::lastParentDir() const {
+    for (const auto& e : m_entries) {
+        const fs::path file = entity::utf8ToPath(e.path);
+        const fs::path root = file.parent_path();
+        std::error_code ec;
+        // Only <parent>/<name>/<name>.entity, which is what New Project makes.
+        if (root.filename() == file.stem() && fs::is_directory(root.parent_path(), ec)) {
+            return root.parent_path();
+        }
+    }
+    return {};
+}
+
 void RecentProjects::touch(const std::string& path) {
     if (path.empty()) return;
 

@@ -21,6 +21,7 @@
 #include <entt/entt.hpp>
 #include <filesystem>
 #include <shared_mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,9 @@ public:
 
     // --- Save / load ---------------------------------------------------------
 
+    /** Why `name` can't be the name of a project (and so of a folder); nullopt = it can. */
+    static std::optional<std::string> projectNameError(const std::string& name);
+
     /**
      * Create a new structured project (ADR-0009) on disk. Builds the
      * subdirectory tree under `parentDir/projectName/`, writes an empty
@@ -80,7 +84,7 @@ public:
      *     └── .cache/thumbnails/
      *
      * Fails (returns false, leaves state unchanged) if:
-     *   - `projectName` is empty or contains a path separator
+     *   - `projectName` breaks the rules of projectNameError()
      *   - `<parentDir>/<projectName>` already exists on disk
      *   - the filesystem rejects directory creation or file write
      *
@@ -122,7 +126,7 @@ public:
      * resolve against the new root.
      *
      * Refuses (returns false) if:
-     *   - `projectName` is empty or contains a path separator
+     *   - `projectName` breaks the rules of projectNameError()
      *   - `<parentDir>/<projectName>` already exists on disk
      *   - the current project hasn't been saved at least once
      *     (no source content tree to copy from)
@@ -505,6 +509,7 @@ public:
     CollectResult collectLinkedIntoProject(const std::string& subfolder = "unsorted");
 
     const std::vector<MediaLibraryEntry>& loadedMediaFiles() const { return m_loadedMediaFiles; }
+    std::vector<MediaLibraryEntry>& loadedMediaFilesMutable() { return m_loadedMediaFiles; }
 
     // --- Object library (3D models) -----------------------------------------
 

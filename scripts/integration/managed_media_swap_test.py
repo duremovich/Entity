@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Media files that change under an open project (#125, #126).
+"""Media files that change under an open project (#125, #126, #28).
 
 Transcode, Restore Original and Find Missing Media replace a file while a clip
 uses it. Each run opens the same project with an unsaved edit in it, swaps the
@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -136,6 +137,17 @@ def main() -> None:
     check(is_original(MEDIA), "the missing file was copied in")
     check(saved_opacity() == 0.25, "the unsaved edit survived the search")
     check(saved_clip()["audio"]["gain"] == 0.5, "the clip's audio gain is still saved")
+
+    # Copied back by hand while the project is open (#28).
+    MEDIA.rename(elsewhere / "tone2.mov")
+    back = threading.Timer(4.0, lambda: (elsewhere / "tone2.mov").rename(MEDIA))
+    back.start()
+    run(editor, "file comes back by itself", [
+        {"type": "SeekToFrame", "frame": 40},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 40,
+         "tolerance": 1, "timeoutSeconds": 20},
+        *PLAYS])
+    back.join()
 
     # Always Transcode on load: the video is done, the still is left alone.
     project = json.loads(PROJECT.read_text(encoding="utf-8"))

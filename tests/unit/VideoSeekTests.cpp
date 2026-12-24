@@ -1,6 +1,6 @@
 // Seeking in 29.97 fps video lands on the frame that was asked for (#79). The
 // files are encoded here; each frame's grey level says which one it is.
-#include "entity/media/ProResDecoder.hpp"
+#include "entity/media/FFmpegDecoder.hpp"
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -72,7 +72,7 @@ bool encode(const std::string& path, AVCodecID id, int gop) {
     return ok;
 }
 
-int centreLevel(ProResDecoder& d, FrameNumber n) {
+int centreLevel(FFmpegDecoder& d, FrameNumber n) {
     DecodedFrame out;
     if (d.decodeFrame(n, out) != Result::Success) return -1;
     return out.data()[(32 * 64 + 32) * 4];
@@ -84,11 +84,11 @@ void checkSeeks(AVCodecID id, int gop, const char* file) {
     {
         // Played straight through, the numbers are right by definition.
         std::vector<int> level;
-        ProResDecoder straight;
+        FFmpegDecoder straight;
         ASSERT_EQ(straight.open(file), Result::Success);
         for (int n = 0; n < kFrames; ++n) level.push_back(centreLevel(straight, n));
 
-        ProResDecoder d;
+        FFmpegDecoder d;
         ASSERT_EQ(d.open(file), Result::Success);
         for (int n : {0, 100, 1500, 29, 2399, 601, 2000, 2003, 2015, 1999, 899, 1, 2398}) {
             EXPECT_EQ(centreLevel(d, n), level[size_t(n)]) << "frame " << n;

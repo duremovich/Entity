@@ -1,5 +1,5 @@
 #include "entity/media/Decoder.hpp"
-#include "entity/media/ProResDecoder.hpp"
+#include "entity/media/FFmpegDecoder.hpp"
 #include "entity/media/PNGSequenceDecoder.hpp"
 #include "entity/media/HAPDecoder.hpp"
 #include <algorithm>
@@ -18,7 +18,7 @@ namespace entity {
 std::unique_ptr<Decoder> createDecoder(MediaType mediaType) {
     switch (mediaType) {
         case MediaType::VideoProRes4444:
-            return std::make_unique<ProResDecoder>();
+            return std::make_unique<FFmpegDecoder>();
         case MediaType::VideoHAP:
         case MediaType::VideoHAPAlpha:
         case MediaType::VideoHAPQ:
@@ -68,7 +68,7 @@ static MediaType probeContainer(const std::string& filepath) {
             } else {
                 // Fall back — unknown codec in .mov, default to ProRes path
                 // (the generic FFmpeg decoder will handle H.264 etc. even if
-                // labeled ProRes — factory picks ProResDecoder which is
+                // labeled ProRes — factory picks FFmpegDecoder which is
                 // actually a generic FFmpeg decoder per class documentation).
                 result = MediaType::VideoProRes4444;
             }

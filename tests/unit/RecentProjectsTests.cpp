@@ -161,3 +161,16 @@ TEST(RecentProjects, StoragePathIsPlatformSpecific) {
     EXPECT_EQ(p.filename(), fs::path("recent_projects.json"));
     EXPECT_EQ(p.parent_path().filename(), fs::path("Entity"));
 }
+
+// #24
+TEST(RecentProjects, LastParentDirIsWhereTheLastProjectWasMade) {
+    const fs::path base = fs::temp_directory_path() / "entity_last_parent_dir_test";
+    fs::create_directories(base / "Shows" / "Foo");
+    entity::RecentProjects recent;
+    EXPECT_TRUE(recent.lastParentDir().empty());
+    recent.touch((base / "Shows" / "Foo" / "Foo.entity").string());
+    recent.touch((base / "gone" / "Bar" / "Bar.entity").string());  // its parent is gone
+    recent.touch((base / "loose.entity").string());                 // not in a project folder
+    EXPECT_EQ(recent.lastParentDir(), base / "Shows");
+    fs::remove_all(base);
+}

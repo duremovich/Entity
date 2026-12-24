@@ -1,5 +1,6 @@
 #include "entity/ui/FileDialog.hpp"
 
+#include "entity/core/PathUtf8.hpp"
 #include <iostream>
 
 #ifdef _WIN32
@@ -204,12 +205,22 @@ FileDialogTask::~FileDialogTask() {
     }
 }
 
+// A dialog that hangs or fails leaves a trace of where it got to (#25).
+template <class Run>
+static std::filesystem::path logged(const char* kind, Run run) {
+    std::cerr << "[FileDialog] " << kind << " dialog up" << std::endl;
+    std::filesystem::path picked = run();
+    std::cerr << "[FileDialog] " << kind << " dialog done: "
+              << (picked.empty() ? std::string("(cancelled)") : pathToUtf8(picked)) << std::endl;
+    return picked;
+}
+
 std::unique_ptr<FileDialogTask> openFileDialogAsync(
     const std::wstring& title,
     const std::vector<FileDialogFilter>& filters)
 {
     return std::make_unique<FileDialogTask>([title, filters]() {
-        return runOpenFileDialog(title, filters);
+        return logged("open", [&] { return runOpenFileDialog(title, filters); });
     });
 }
 
@@ -220,7 +231,7 @@ std::unique_ptr<FileDialogTask> saveFileDialogAsync(
     const std::filesystem::path& suggestedPath)
 {
     return std::make_unique<FileDialogTask>([title, filters, defaultExtension, suggestedPath]() {
-        return runSaveFileDialog(title, filters, defaultExtension, suggestedPath);
+        return logged("save", [&] { return runSaveFileDialog(title, filters, defaultExtension, suggestedPath); });
     });
 }
 
@@ -229,7 +240,7 @@ std::unique_ptr<FileDialogTask> pickFolderDialogAsync(
     const std::filesystem::path& initialFolder)
 {
     return std::make_unique<FileDialogTask>([title, initialFolder]() {
-        return runPickFolderDialog(title, initialFolder);
+        return logged("folder", [&] { return runPickFolderDialog(title, initialFolder); });
     });
 }
 

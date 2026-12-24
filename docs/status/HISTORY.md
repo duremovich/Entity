@@ -1448,7 +1448,7 @@ Implemented PNG sequence decoder with stb_image library.
 
 **Files**: PNGSequenceDecoder.hpp/cpp
 
-### ProResDecoder (2025-11-23)
+### ProResDecoder (2025-11-23; now `FFmpegDecoder`)
 
 FFmpeg-based ProRes 4444 decoding with YUV to RGBA conversion.
 

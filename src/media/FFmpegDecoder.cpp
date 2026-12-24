@@ -1,4 +1,4 @@
-#include "entity/media/ProResDecoder.hpp"
+#include "entity/media/FFmpegDecoder.hpp"
 #include "entity/media/AlphaPremultiply.hpp"
 #include "entity/core/Settings.hpp"
 #include "entity/profile/Tracy.hpp"
@@ -19,13 +19,13 @@ extern "C" {
 
 namespace entity {
 
-ProResDecoder::ProResDecoder() = default;
+FFmpegDecoder::FFmpegDecoder() = default;
 
-ProResDecoder::~ProResDecoder() {
+FFmpegDecoder::~FFmpegDecoder() {
     close();
 }
 
-Result ProResDecoder::open(const std::string& filepath) {
+Result FFmpegDecoder::open(const std::string& filepath) {
     if (m_isOpen) {
         close();
     }
@@ -38,7 +38,7 @@ Result ProResDecoder::open(const std::string& filepath) {
     if (ret < 0) {
         char errBuf[256];
         av_strerror(ret, errBuf, sizeof(errBuf));
-        std::cerr << "ProResDecoder: Failed to open file: " << errBuf << std::endl;
+        std::cerr << "FFmpegDecoder: Failed to open file: " << errBuf << std::endl;
         return Result::FileNotFound;
     }
 
@@ -47,7 +47,7 @@ Result ProResDecoder::open(const std::string& filepath) {
     if (ret < 0) {
         char errBuf[256];
         av_strerror(ret, errBuf, sizeof(errBuf));
-        std::cerr << "ProResDecoder: Failed to find stream info: " << errBuf << std::endl;
+        std::cerr << "FFmpegDecoder: Failed to find stream info: " << errBuf << std::endl;
         cleanupFFmpeg();
         return Result::DecoderError;
     }
@@ -64,7 +64,7 @@ Result ProResDecoder::open(const std::string& filepath) {
     }
 
     if (m_videoStreamIndex < 0 || !codecpar) {
-        std::cerr << "ProResDecoder: No video stream found in file" << std::endl;
+        std::cerr << "FFmpegDecoder: No video stream found in file" << std::endl;
         cleanupFFmpeg();
         return Result::DecoderError;
     }
@@ -72,12 +72,12 @@ Result ProResDecoder::open(const std::string& filepath) {
     // 4. Find decoder
     const AVCodec* codec = avcodec_find_decoder(codecpar->codec_id);
     if (!codec) {
-        std::cerr << "ProResDecoder: Unsupported codec" << std::endl;
+        std::cerr << "FFmpegDecoder: Unsupported codec" << std::endl;
         cleanupFFmpeg();
         return Result::DecoderError;
     }
 
-    std::cout << "ProResDecoder: Using codec: " << codec->long_name << std::endl;
+    std::cout << "FFmpegDecoder: Using codec: " << codec->long_name << std::endl;
 
     // Detect intra-only vs inter-frame. Intra-only codecs (ProRes, HAP,
     // PNG, MJPEG) decode every frame independently, so a BACKWARD seek
@@ -89,7 +89,7 @@ Result ProResDecoder::open(const std::string& filepath) {
         const AVCodecDescriptor* desc = avcodec_descriptor_get(codec->id);
         m_intraOnly     = desc && (desc->props & AV_CODEC_PROP_INTRA_ONLY);
         m_resyncPending = false;
-        std::cout << "ProResDecoder: codec is "
+        std::cout << "FFmpegDecoder: codec is "
                   << (m_intraOnly ? "intra-only" : "inter-frame (long-GOP)")
                   << std::endl;
     }
@@ -97,14 +97,14 @@ Result ProResDecoder::open(const std::string& filepath) {
     // 5. Create codec context
     m_codecContext = avcodec_alloc_context3(codec);
     if (!m_codecContext) {
-        std::cerr << "ProResDecoder: Failed to allocate codec context" << std::endl;
+        std::cerr << "FFmpegDecoder: Failed to allocate codec context" << std::endl;
         cleanupFFmpeg();
         return Result::DecoderError;
     }
 
     ret = avcodec_parameters_to_context(m_codecContext, codecpar);
     if (ret < 0) {
-        std::cerr << "ProResDecoder: Failed to copy codec parameters" << std::endl;
+        std::cerr << "FFmpegDecoder: Failed to copy codec parameters" << std::endl;
         cleanupFFmpeg();
         return Result::DecoderError;
     }
@@ -134,7 +134,7 @@ Result ProResDecoder::open(const std::string& filepath) {
     if (ret < 0) {
         char errBuf[256];
         av_strerror(ret, errBuf, sizeof(errBuf));
-        std::cerr << "ProResDecoder: Failed to open codec: " << errBuf << std::endl;
+        std::cerr << "FFmpegDecoder: Failed to open codec: " << errBuf << std::endl;
         cleanupFFmpeg();
         return Result::DecoderError;
     }
@@ -200,14 +200,14 @@ Result ProResDecoder::open(const std::string& filepath) {
                   pixFmt == AV_PIX_FMT_YUVA444P12LE ||
                   pixFmt == AV_PIX_FMT_YUVA444P12BE);
 
-    std::cout << "ProResDecoder: Pixel format: " << av_get_pix_fmt_name(pixFmt)
+    std::cout << "FFmpegDecoder: Pixel format: " << av_get_pix_fmt_name(pixFmt)
               << " (alpha=" << (m_hasAlpha ? "yes" : "no") << ")" << std::endl;
 
     // 9. Allocate frame and packet
     m_frame = av_frame_alloc();
     m_packet = av_packet_alloc();
     if (!m_frame || !m_packet) {
-        std::cerr << "ProResDecoder: Failed to allocate frame/packet" << std::endl;
+        std::cerr << "FFmpegDecoder: Failed to allocate frame/packet" << std::endl;
         cleanupFFmpeg();
         return Result::DecoderError;
     }
@@ -215,20 +215,20 @@ Result ProResDecoder::open(const std::string& filepath) {
     m_isOpen = true;
     m_currentFrame = -1;
 
-    std::cout << "ProResDecoder: Opened successfully" << std::endl;
+    std::cout << "FFmpegDecoder: Opened successfully" << std::endl;
     std::cout << "  Resolution: " << m_width << "x" << m_height << std::endl;
     std::cout << "  Frame rate: " << m_frameRate << " fps" << std::endl;
     std::cout << "  Duration: " << m_duration << " frames" << std::endl;
 
     return Result::Success;
 #else
-    std::cerr << "ProResDecoder: FFmpeg not available (HAVE_FFMPEG not defined)" << std::endl;
+    std::cerr << "FFmpegDecoder: FFmpeg not available (HAVE_FFMPEG not defined)" << std::endl;
     std::cerr << "  File: " << filepath << std::endl;
     return Result::NotImplemented;
 #endif
 }
 
-void ProResDecoder::close() {
+void FFmpegDecoder::close() {
     if (!m_isOpen) {
         return;
     }
@@ -247,9 +247,9 @@ void ProResDecoder::close() {
     m_currentFrame = -1;
 }
 
-Result ProResDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) {
+Result FFmpegDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) {
     if (!m_isOpen) {
-        std::cerr << "ProResDecoder: Attempted to decode from closed decoder" << std::endl;
+        std::cerr << "FFmpegDecoder: Attempted to decode from closed decoder" << std::endl;
         return Result::Failure;
     }
 
@@ -321,7 +321,7 @@ Result ProResDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFram
 #else
     (void)frameNumber;
     (void)outFrame;
-    std::cerr << "ProResDecoder: decodeFrame - FFmpeg not available" << std::endl;
+    std::cerr << "FFmpegDecoder: decodeFrame - FFmpeg not available" << std::endl;
     return Result::NotImplemented;
 #endif
 }
@@ -345,19 +345,19 @@ int64_t streamStart(const AVStream* stream) {
 } // namespace
 #endif
 
-Result ProResDecoder::seek(FrameNumber frameNumber) {
+Result FFmpegDecoder::seek(FrameNumber frameNumber) {
     if (!m_isOpen) {
-        std::cerr << "ProResDecoder: Attempted to seek in closed decoder" << std::endl;
+        std::cerr << "FFmpegDecoder: Attempted to seek in closed decoder" << std::endl;
         return Result::Failure;
     }
 
     // Validate frame number
     if (frameNumber < 0) {
-        std::cerr << "ProResDecoder: Seek frame number cannot be negative: " << frameNumber << std::endl;
+        std::cerr << "FFmpegDecoder: Seek frame number cannot be negative: " << frameNumber << std::endl;
         return Result::InvalidParameter;
     }
     if (m_duration > 0 && frameNumber >= m_duration) {
-        std::cerr << "ProResDecoder: Seek frame " << frameNumber << " exceeds duration " << m_duration << std::endl;
+        std::cerr << "FFmpegDecoder: Seek frame " << frameNumber << " exceeds duration " << m_duration << std::endl;
         return Result::InvalidParameter;
     }
 
@@ -379,7 +379,7 @@ Result ProResDecoder::seek(FrameNumber frameNumber) {
         if (ret < 0) {
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
-            std::cerr << "ProResDecoder: Seek failed: " << errBuf << std::endl;
+            std::cerr << "FFmpegDecoder: Seek failed: " << errBuf << std::endl;
             return Result::DecoderError;
         }
     }
@@ -397,7 +397,7 @@ Result ProResDecoder::seek(FrameNumber frameNumber) {
     return Result::Success;
 #else
     (void)frameNumber;
-    std::cerr << "ProResDecoder: seek - FFmpeg not available" << std::endl;
+    std::cerr << "FFmpegDecoder: seek - FFmpeg not available" << std::endl;
     return Result::NotImplemented;
 #endif
 }
@@ -405,7 +405,7 @@ Result ProResDecoder::seek(FrameNumber frameNumber) {
 // Inverse of seek()'s frame-number -> timestamp mapping: recovers a decoded
 // frame's true number from its presentation timestamp, so an inter-frame
 // seek can resync after landing on an unknown GOP keyframe.
-FrameNumber ProResDecoder::frameNumberFromPts(AVFrame* frame) const {
+FrameNumber FFmpegDecoder::frameNumberFromPts(AVFrame* frame) const {
 #ifdef HAVE_FFMPEG
     if (!frame || !m_formatContext || m_videoStreamIndex < 0) return m_currentFrame;
     int64_t pts = frame->best_effort_timestamp;
@@ -422,7 +422,7 @@ FrameNumber ProResDecoder::frameNumberFromPts(AVFrame* frame) const {
 #endif
 }
 
-Result ProResDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
+Result FFmpegDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
 #ifdef HAVE_FFMPEG
     if (!srcFrame) {
         return Result::InvalidParameter;
@@ -456,7 +456,7 @@ Result ProResDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
         );
 
         if (!m_swsContext) {
-            std::cerr << "ProResDecoder: Failed to create SwsContext" << std::endl;
+            std::cerr << "FFmpegDecoder: Failed to create SwsContext" << std::endl;
             return Result::DecoderError;
         }
     }
@@ -464,7 +464,7 @@ Result ProResDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
     // Validate frame dimensions match decoder state to prevent buffer overflow
     if (srcFrame->width != static_cast<int>(m_width) ||
         srcFrame->height != static_cast<int>(m_height)) {
-        std::cerr << "ProResDecoder: Frame dimensions mismatch: expected "
+        std::cerr << "FFmpegDecoder: Frame dimensions mismatch: expected "
                   << m_width << "x" << m_height
                   << ", got " << srcFrame->width << "x" << srcFrame->height << std::endl;
         return Result::DecoderError;
@@ -475,7 +475,7 @@ Result ProResDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
     // against the tight-packed size only (the actual allocation is always >=).
     size_t expectedSize = static_cast<size_t>(m_width) * m_height * 4;
     if (outFrame.size() < expectedSize) {
-        std::cerr << "ProResDecoder: Output buffer too small: " << outFrame.size()
+        std::cerr << "FFmpegDecoder: Output buffer too small: " << outFrame.size()
                   << " bytes, need " << expectedSize << std::endl;
         return Result::DecoderError;
     }
@@ -519,7 +519,7 @@ Result ProResDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
             );
         }
         if (height <= 0) {
-            std::cerr << "ProResDecoder: sws_scale failed" << std::endl;
+            std::cerr << "FFmpegDecoder: sws_scale failed" << std::endl;
             return Result::DecoderError;
         }
 
@@ -549,7 +549,7 @@ Result ProResDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
             );
         }
         if (height <= 0) {
-            std::cerr << "ProResDecoder: sws_scale failed" << std::endl;
+            std::cerr << "FFmpegDecoder: sws_scale failed" << std::endl;
             return Result::DecoderError;
         }
     }
@@ -581,12 +581,12 @@ Result ProResDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
 #else
     (void)srcFrame;
     (void)outFrame;
-    std::cerr << "ProResDecoder: convertToRGBA - FFmpeg not available" << std::endl;
+    std::cerr << "FFmpegDecoder: convertToRGBA - FFmpeg not available" << std::endl;
     return Result::NotImplemented;
 #endif
 }
 
-Result ProResDecoder::decodeNextPacket(bool actuallyDecode) {
+Result FFmpegDecoder::decodeNextPacket(bool actuallyDecode) {
 #ifdef HAVE_FFMPEG
     int ret;
 
@@ -626,7 +626,7 @@ Result ProResDecoder::decodeNextPacket(bool actuallyDecode) {
             }
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
-            std::cerr << "ProResDecoder: av_read_frame failed: " << errBuf << std::endl;
+            std::cerr << "FFmpegDecoder: av_read_frame failed: " << errBuf << std::endl;
             return Result::DecoderError;
         }
 
@@ -651,7 +651,7 @@ Result ProResDecoder::decodeNextPacket(bool actuallyDecode) {
         if (ret < 0) {
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
-            std::cerr << "ProResDecoder: avcodec_send_packet failed: " << errBuf << std::endl;
+            std::cerr << "FFmpegDecoder: avcodec_send_packet failed: " << errBuf << std::endl;
             return Result::DecoderError;
         }
 
@@ -667,18 +667,18 @@ Result ProResDecoder::decodeNextPacket(bool actuallyDecode) {
         } else {
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
-            std::cerr << "ProResDecoder: avcodec_receive_frame failed: " << errBuf << std::endl;
+            std::cerr << "FFmpegDecoder: avcodec_receive_frame failed: " << errBuf << std::endl;
             return Result::DecoderError;
         }
     }
 #else
     (void)actuallyDecode;
-    std::cerr << "ProResDecoder: decodeNextPacket - FFmpeg not available" << std::endl;
+    std::cerr << "FFmpegDecoder: decodeNextPacket - FFmpeg not available" << std::endl;
     return Result::NotImplemented;
 #endif
 }
 
-void ProResDecoder::cleanupFFmpeg() {
+void FFmpegDecoder::cleanupFFmpeg() {
 #ifdef HAVE_FFMPEG
     // Cleanup in reverse order of allocation
     if (m_swsContext) {

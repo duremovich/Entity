@@ -16,6 +16,8 @@
 #include "entity/media/Decoder.hpp"
 #include "entity/media/TranscodeManager.hpp"  // isHapMediaType
 #include "entity/media/DecodedFrame.hpp"
+#include <cstring>
+#include <cctype>
 #include <algorithm>
 #include <iostream>
 #include <unordered_map>
@@ -33,6 +35,29 @@ void ProjectManager::initialize(Timeline* timeline, entt::registry* registry, IR
     m_renderer = renderer;
 }
 
+std::optional<std::string> ProjectManager::projectNameError(const std::string& name) {
+    if (name.empty()) return "Project name is empty.";
+    for (const char c : name) {
+        // A path separator would quietly create nested folders.
+        if (static_cast<unsigned char>(c) < 0x20 || std::strchr("<>:\"/\\|?*", c)) {
+            return "Project name can't contain any of  < > : \" / \\ | ? *";
+        }
+    }
+    if (name.back() == '.' || name.back() == ' ') {
+        return "Project name can't end with a dot or a space.";
+    }
+    // Windows device names, also with an extension: "nul.show" is NUL.
+    std::string stem = name.substr(0, name.find('.'));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    for (char& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const bool numbered = stem.size() == 4 && stem[3] >= '1' && stem[3] <= '9' &&
+                          (stem.starts_with("COM") || stem.starts_with("LPT"));
+    if (numbered || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") {
+        return "\"" + stem + "\" is reserved by Windows. Pick another name.";
+    }
+    return std::nullopt;
+}
+
 bool ProjectManager::createNew(const std::filesystem::path& parentDir,
                                 const std::string& projectName,
                                 std::string* errorOut) {
@@ -42,17 +67,7 @@ bool ProjectManager::createNew(const std::filesystem::path& parentDir,
         return false;
     };
 
-    if (projectName.empty()) {
-        return fail("Project name is empty.");
-    }
-    // Reject path separators here — std::filesystem would otherwise quietly
-    // create nested directories from "act1/scene2" or similar, which is not
-    // what the launcher's "Project name" field means.
-    if (projectName.find('/')  != std::string::npos ||
-        projectName.find('\\') != std::string::npos) {
-        return fail("Project name must not contain path separators ('" +
-                    projectName + "').");
-    }
+    if (auto error = projectNameError(projectName)) return fail(std::move(*error));
 
     const std::filesystem::path projectRoot = parentDir / projectName;
 
@@ -78,6 +93,8 @@ bool ProjectManager::createNew(const std::filesystem::path& parentDir,
         return fail("Failed to create '" + entity::pathToUtf8(dir) + "': " + ec.message());
     };
 
+    std::cerr << "[ProjectManager] createNew: making folders in "
+              << entity::pathToUtf8(projectRoot) << std::endl;
     // Build the subdirectory tree. create_directories cascades, so
     // .cache/thumbnails creates .cache/ on the way. The legacy
     // content/unsorted/ subdir is no longer created (#32) — imports
@@ -103,6 +120,8 @@ bool ProjectManager::createNew(const std::filesystem::path& parentDir,
 
     entt::registry tmpRegistry;
     Timeline tmpTimeline(tmpRegistry);
+    std::cerr << "[ProjectManager] createNew: writing " << entity::pathToUtf8(projectFile)
+              << std::endl;
     if (!ProjectSerializer::save(tmpTimeline, projectFile, this)) {
         std::string serializerErr = ProjectSerializer::getLastError();
         // Best-effort cleanup of the half-built tree so the next attempt at
@@ -126,8 +145,8 @@ bool ProjectManager::saveAsBundle(const std::filesystem::path& parentDir,
     namespace fs = std::filesystem;
     m_lastSaveError.clear();  // only the final save() below sets it
 
-    if (projectName.empty()) {
-        std::cerr << "[ProjectManager] saveAsBundle: projectName is empty" << std::endl;
+    if (const auto error = projectNameError(projectName)) {
+        std::cerr << "[ProjectManager] saveAsBundle: " << *error << std::endl;
         return false;
     }
     if (projectName.find('/')  != std::string::npos ||

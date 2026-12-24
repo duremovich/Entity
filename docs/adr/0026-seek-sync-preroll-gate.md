@@ -30,7 +30,7 @@ frame, then release — playback begins cleanly, both streams from the same fram
 > **Scope note — what this gate does *not* do.** The seek-sync plan was
 > originally motivated by a *multi-second* mid-clip-seek desync (audio seconds
 > ahead of video). Investigation during implementation found that this was a
-> separate **decoder correctness bug**: `ProResDecoder` assumed an intra-only
+> separate **decoder correctness bug**: `FFmpegDecoder` assumed an intra-only
 > codec and, on an inter-frame (H.264) seek, returned the GOP keyframe's pixels
 > mislabeled as the target frame — so video sat a whole GOP behind while audio
 > played correctly. That is fixed independently (commit `12590ae`). The preroll

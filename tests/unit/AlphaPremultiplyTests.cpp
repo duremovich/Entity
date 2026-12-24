@@ -2,7 +2,7 @@
 // (see LICENSE)
 //
 // Unit tests for entity::media::premultiplyRgbaRows — the fused
-// alpha-premultiply + row-copy pass extracted from ProResDecoder::convertToRGBA.
+// alpha-premultiply + row-copy pass extracted from FFmpegDecoder::convertToRGBA.
 //
 // Coverage:
 //   - Premultiply math correctness for a == 0, a == 255, a == 128 (rounding).

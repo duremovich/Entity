@@ -65,7 +65,8 @@ struct VersionGroup {
     std::string groupKey;                                          // e.g. "act1/intro"
     std::string logicalPath;                                       // e.g. "act1/intro.mov"
     std::vector<const ProjectManager::MediaLibraryEntry*> members; // sorted ascending by version tag
-    const ProjectManager::MediaLibraryEntry* primary{nullptr};     // latest member (== members.back())
+    // The version that plays: the latest one on disk, or the latest if all are gone.
+    const ProjectManager::MediaLibraryEntry* primary{nullptr};
     std::string latestTag;                                         // empty if group has only unversioned
 };
 
@@ -110,7 +111,9 @@ std::vector<VersionGroup> buildGroups(
                     entity::pathToUtf8(std::filesystem::path(b->originalPath).stem())).tag;
                 return compareVersionTags(aTag, bTag) < 0;
             });
-        g.primary = g.members.back();
+        const auto present = std::find_if(g.members.rbegin(), g.members.rend(),
+                                          [](const auto* e) { return !e->missingOnDisk; });
+        g.primary = present != g.members.rend() ? *present : g.members.back();
         g.latestTag = parseVersion(
             entity::pathToUtf8(std::filesystem::path(g.primary->originalPath).stem())).tag;
     }
@@ -175,6 +178,48 @@ FolderNode buildFolderTree(const std::vector<VersionGroup>& groups) {
         node->groups.push_back(&g);
     }
     return root;
+}
+
+struct SortKey {
+    std::string text;
+    double      number{0.0};
+    bool        isVersion{false};
+};
+
+bool lessCi(const std::string& a, const std::string& b) {
+    return std::lexicographical_compare(
+        a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) {
+            return std::tolower(x) < std::tolower(y);
+        });
+}
+
+// Sort the files in each folder by the table's sort column, then by name. Folders
+// stay above files and are only ordered by name.
+template <class KeyOf>
+void sortFolderTree(FolderNode& node, const ImGuiTableColumnSortSpecs& spec, const KeyOf& keyOf) {
+    const bool down = spec.SortDirection == ImGuiSortDirection_Descending;
+    if (spec.ColumnIndex == 0) {
+        std::stable_sort(node.subfolders.begin(), node.subfolders.end(),
+                         [&](const FolderNode& a, const FolderNode& b) {
+                             return down ? lessCi(b.name, a.name) : lessCi(a.name, b.name);
+                         });
+    }
+    std::vector<std::pair<SortKey, const VersionGroup*>> rows;
+    rows.reserve(node.groups.size());
+    for (const auto* g : node.groups) rows.emplace_back(keyOf(*g), g);
+    std::stable_sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) {
+        const SortKey& x = down ? b.first : a.first;
+        const SortKey& y = down ? a.first : b.first;
+        if (x.number != y.number) return x.number < y.number;
+        if (x.text != y.text) {
+            return x.isVersion ? compareVersionTags(x.text, y.text) < 0 : lessCi(x.text, y.text);
+        }
+        return down && spec.ColumnIndex == 0
+            ? lessCi(b.second->logicalPath, a.second->logicalPath)
+            : lessCi(a.second->logicalPath, b.second->logicalPath);
+    });
+    for (std::size_t i = 0; i < rows.size(); ++i) node.groups[i] = rows[i].second;
+    for (auto& sub : node.subfolders) sortFolderTree(sub, spec, keyOf);
 }
 
 // Rendered in the Status column per entry. Returns true if the entry is
@@ -567,8 +612,9 @@ void MediaBinWindow::render() {
     if (ImGui::BeginTable("MediaBinTable", 8,
                            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                            ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
-                           ImGuiTableFlags_Resizable)) {
-        ImGui::TableSetupColumn("Filename",    ImGuiTableColumnFlags_WidthFixed, 320.0f);
+                           ImGuiTableFlags_Resizable | ImGuiTableFlags_Sortable)) {
+        ImGui::TableSetupColumn("Filename",    ImGuiTableColumnFlags_WidthFixed |
+                                               ImGuiTableColumnFlags_DefaultSort, 320.0f);
         ImGui::TableSetupColumn("Version",     ImGuiTableColumnFlags_WidthFixed, 80.0f);
         ImGui::TableSetupColumn("Codec",       ImGuiTableColumnFlags_WidthFixed, 180.0f);
         ImGui::TableSetupColumn("Resolution",  ImGuiTableColumnFlags_WidthFixed, 100.0f);
@@ -580,6 +626,27 @@ void MediaBinWindow::render() {
         ImGui::TableHeadersRow();
 
         const std::string_view filter{m_filterBuf};
+
+        // Prefer the clip's (most accurate); fall back to the probe so that files
+        // without a clip still have a resolution, duration, fps and alpha.
+        struct Metadata {
+            bool known{false};
+            uint32_t width{0}, height{0};
+            FrameNumber duration{0};
+            double framerate{0.0};
+            bool hasAlpha{false};
+        };
+        auto metadataOf = [&](const VersionGroup& g, const ProbeInfo* probe) -> Metadata {
+            if (auto it = metadataCache.find(g.logicalPath); it != metadataCache.end()) {
+                const auto& [w, h, fps, frames, alpha] = it->second;
+                return {true, w, h, frames, fps, alpha};
+            }
+            if (probe && probe->valid) {
+                return {true, probe->width, probe->height, probe->totalFrames,
+                        probe->framerate, probe->hasAlpha};
+            }
+            return {};
+        };
 
         // Render one VersionGroup as a table row. The Filename column
         // always shows just the leaf filename — folder context comes from
@@ -606,7 +673,7 @@ void MediaBinWindow::render() {
             std::optional<ProbeInfo> probeOpt;
             if (m_engine && m_engine->probeWorker()) {
                 probeOpt = m_engine->probeWorker()->tryGet(filepath);
-                if (!probeOpt) m_engine->probeWorker()->enqueue(filepath);
+                if (!probeOpt && !entry.missingOnDisk) m_engine->probeWorker()->enqueue(filepath);
             }
             const ProbeInfo* probe = probeOpt ? &*probeOpt : nullptr;
             const bool isHap = probe ? probe->isHap : false;
@@ -623,10 +690,15 @@ void MediaBinWindow::render() {
             // Filepath is unique per entry, so it's a stable ID across
             // filter-toggle. ImGui hashes the C-string.
             ImGui::PushID(filepath.c_str());
+            const bool missing = entry.missingOnDisk;
+            if (missing) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            }
             ImGui::TreeNodeEx(displayName.c_str(),
                 ImGuiTreeNodeFlags_Leaf
                 | ImGuiTreeNodeFlags_NoTreePushOnOpen
                 | ImGuiTreeNodeFlags_SpanAvailWidth);
+            if (missing) ImGui::PopStyleColor();
 
             // Tooltip lists the resolved version + every member of the
             // group so users can confirm what's on disk.
@@ -638,9 +710,10 @@ void MediaBinWindow::render() {
                 }
                 if (group.members.size() > 1) {
                     ImGui::Separator();
-                    ImGui::TextDisabled("%zu versions on disk:", group.members.size());
+                    ImGui::TextDisabled("%zu versions:", group.members.size());
                     for (auto it = group.members.rbegin(); it != group.members.rend(); ++it) {
-                        ImGui::BulletText("%s", (*it)->originalPath.c_str());
+                        ImGui::BulletText("%s%s", (*it)->originalPath.c_str(),
+                                          (*it)->missingOnDisk ? "  (missing)" : "");
                     }
                 } else {
                     ImGui::Text("Source: %s", filepath.c_str());
@@ -682,12 +755,17 @@ void MediaBinWindow::render() {
             // Right-click context menu: cancel running transcodes, kick
             // off one manually when auto-transcode is off.
             if (ImGui::BeginPopupContextItem("mediabin_row")) {
+                if (missing && m_findMissingMedia) {
+                    if (ImGui::MenuItem("Find missing media...")) m_findMissingMedia();
+                    ImGui::Separator();
+                }
                 if (status.hasActiveWorker && status.transState == TranscodeState::Running) {
                     if (ImGui::MenuItem("Cancel transcode")) {
                         if (tmgr) tmgr->cancel(filepath);
                     }
                 }
                 const bool canQueue =
+                    !missing &&
                     !status.isSourceAlreadyHap &&
                     !(probe && (probe->sourceCodecName == "png" ||
                                 probe->sourceCodecName == "dpx")) &&
@@ -748,7 +826,13 @@ void MediaBinWindow::render() {
 
             // --- Version ---
             ImGui::TableSetColumnIndex(1);
-            if (group.latestTag.empty()) {
+            if (missing) {
+                ImGui::TextColored(colorForTier(CodecTier::Bad), "Missing");
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("The file is gone from the project's content folder.\n"
+                                      "Right-click > Find missing media...");
+                }
+            } else if (group.latestTag.empty()) {
                 ImGui::TextDisabled(group.members.size() > 1 ? "(multi)" : "—");
             } else {
                 ImGui::Text("v%s", group.latestTag.c_str());
@@ -797,7 +881,7 @@ void MediaBinWindow::render() {
                 } else {
                     const char* name = (probe && !probe->displayCodecName.empty())
                         ? probe->displayCodecName.c_str()
-                        : "(probing)";
+                        : missing ? "--" : "(probing)";
                     const CodecTier tier = probe ? probe->tier : CodecTier::Unknown;
                     ImGui::TextColored(colorForTier(tier), "%s", name);
                     if (tier == CodecTier::Bad && ImGui::IsItemHovered()) {
@@ -813,26 +897,8 @@ void MediaBinWindow::render() {
                 }
             }
 
-            // Metadata: prefer clip-derived (most accurate, includes any
-            // timeline-side adjustments); fall back to the probe cache so
-            // scanner-discovered files (no clip yet) still display
-            // resolution / duration / fps / alpha.
-            bool hasMetadata = false;
-            uint32_t width = 0, height = 0;
-            FrameNumber duration = 0;
-            double framerate = 0.0;
-            bool hasAlpha = false;
-            if (auto it = metadataCache.find(logicalPath); it != metadataCache.end()) {
-                hasMetadata = true;
-                std::tie(width, height, framerate, duration, hasAlpha) = it->second;
-            } else if (probe && probe->valid) {
-                hasMetadata = true;
-                width     = probe->width;
-                height    = probe->height;
-                framerate = probe->framerate;
-                duration  = probe->totalFrames;
-                hasAlpha  = probe->hasAlpha;
-            }
+            const auto [hasMetadata, width, height, duration, framerate, hasAlpha] =
+                metadataOf(group, probe);
 
             ImGui::TableSetColumnIndex(3);
             if (hasMetadata) ImGui::Text("%ux%u", width, height);
@@ -949,7 +1015,31 @@ void MediaBinWindow::render() {
                 }
             };
 
-        const FolderNode root = buildFolderTree(groups);
+        FolderNode root = buildFolderTree(groups);
+        if (const ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs();
+            specs && specs->SpecsCount > 0) {
+            sortFolderTree(root, specs->Specs[0], [&](const VersionGroup& g) {
+                std::optional<ProbeInfo> probe;
+                if (m_engine->probeWorker()) {
+                    probe = m_engine->probeWorker()->tryGet(g.primary->originalPath);
+                }
+                const Metadata m = metadataOf(g, probe ? &*probe : nullptr);
+                SortKey k;
+                switch (specs->Specs[0].ColumnIndex) {
+                    case 1: k.text = g.latestTag; k.isVersion = true; break;
+                    case 2: k.text = !g.primary->transcodedPath.empty() ? "HAP"
+                                   : probe ? probe->displayCodecName : ""; break;
+                    case 3: k.number = static_cast<double>(m.width) * m.height; break;
+                    case 4: k.number = m.framerate > 0.0
+                                ? static_cast<double>(m.duration) / m.framerate : 0.0; break;
+                    case 5: k.number = m.framerate; break;
+                    case 6: k.number = m.hasAlpha ? 1.0 : 0.0; break;
+                    case 7: k.text = g.primary->inputColorSpaceOverride; break;
+                    default: break;
+                }
+                return k;
+            });
+        }
         renderFolder(root);
 
         ImGui::EndTable();

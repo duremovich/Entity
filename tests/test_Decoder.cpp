@@ -70,7 +70,7 @@ TEST_F(DecoderUtilsTest, DetectMediaType_UnixPath) {
 
 // Test decoder factory function
 TEST_F(DecoderUtilsTest, CreateDecoder_CreatesDecoderInstances) {
-    // ProResDecoder
+    // FFmpegDecoder
     auto decoder = createDecoder(MediaType::VideoProRes4444);
     EXPECT_NE(decoder, nullptr);
 

@@ -114,7 +114,10 @@ ProjectLauncher::Result ProjectLauncher::render() {
     if (ImGui::Button("New Project...", ImVec2(160, 0))) {
         m_newProjectOpen = true;
         m_newProjectError.clear();
-        // Pre-populate parent dir with the user's home / Documents on first open.
+        // Start where the last project was made, else in Documents.
+        if (m_newProjectParentDir.empty() && m_recentProjects) {
+            m_newProjectParentDir = entity::pathToUtf8(m_recentProjects->lastParentDir());
+        }
         if (m_newProjectParentDir.empty()) {
 #ifdef _WIN32
             if (const char* userprofile = std::getenv("USERPROFILE")) {
@@ -268,7 +271,13 @@ void ProjectLauncher::renderNewProjectModal() {
         if (ImGui::InputText("##name", nameBuf, sizeof(nameBuf))) {
             m_newProjectName = nameBuf;
         }
-        ImGui::TextDisabled("Letters, numbers, dashes — no path separators.");
+        const auto nameError = m_newProjectName.empty()
+            ? std::nullopt : ProjectManager::projectNameError(m_newProjectName);
+        if (nameError) {
+            ImGui::TextColored(ImVec4(0.95f, 0.4f, 0.4f, 1.0f), "%s", nameError->c_str());
+        } else {
+            ImGui::TextDisabled("The project gets a folder of this name.");
+        }
         ImGui::Spacing();
 
         ImGui::Text("Parent Directory");
@@ -312,7 +321,7 @@ void ProjectLauncher::renderNewProjectModal() {
         ImGui::Separator();
         ImGui::Spacing();
 
-        const bool canCreate = !m_newProjectName.empty() &&
+        const bool canCreate = !m_newProjectName.empty() && !nameError &&
                                !m_newProjectParentDir.empty() &&
                                m_projectManager != nullptr;
         ImGui::BeginDisabled(!canCreate);
@@ -345,6 +354,8 @@ bool ProjectLauncher::tryCreateProject(std::string* errorOut) {
         if (errorOut) *errorOut = "Project subsystem not initialized.";
         return false;
     }
+    std::cerr << "[Launcher] New project \"" << m_newProjectName << "\" in "
+              << m_newProjectParentDir << std::endl;
 
     fs::path parent(m_newProjectParentDir);
     std::error_code ec;

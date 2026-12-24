@@ -4,7 +4,7 @@
 //
 // Fused alpha-premultiply + row copy for RGBA8 decode output.
 //
-// Extracted from ProResDecoder::convertToRGBA so the premultiply math can be
+// Extracted from FFmpegDecoder::convertToRGBA so the premultiply math can be
 // unit-tested on synthetic buffers (tests/unit/AlphaPremultiplyTests.cpp)
 // without a full FFmpeg / D3D12 stack.
 //

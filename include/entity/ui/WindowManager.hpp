@@ -188,6 +188,8 @@ public:
     void setRebuildStructureCallback(RebuildStructureCallback cb) {
         m_rebuildStructureCallback = std::move(cb);
     }
+    /** The menu item: asks for a folder, then runs the callback. */
+    void pickFolderAndFindMissingMedia();
     void setFindMissingMediaCallback(FindMissingMediaCallback cb) {
         m_findMissingMediaCallback = std::move(cb);
     }

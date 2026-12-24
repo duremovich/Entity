@@ -1103,6 +1103,11 @@ float TimelineWidget::renderClip(entt::entity clipEntity, int trackIndex, ImVec2
     std::string filename = (lastSlash != std::string::npos)
         ? clip->filepath.substr(lastSlash + 1)
         : clip->filepath;
+    const bool missing = m_mediaMissingLookup && m_mediaMissingLookup(clip->filepath);
+    if (missing) {
+        filename = "MISSING: " + filename;
+        drawList->AddRectFilled(clipMin, clipMax, IM_COL32(60, 20, 20, 170), 3.0f);
+    }
 
     constexpr float kLabelPaddingPx = 5.0f;
     constexpr float kLabelRightPadPx = 4.0f;
@@ -1122,7 +1127,7 @@ float TimelineWidget::renderClip(entt::entity clipEntity, int trackIndex, ImVec2
         if (!filename.empty()) {
             drawList->AddText(
                 ImVec2(clipMin.x + kLabelPaddingPx, clipMin.y + 4.0f),
-                IM_COL32(255, 255, 255, 255),
+                missing ? IM_COL32(255, 130, 120, 255) : IM_COL32(255, 255, 255, 255),
                 filename.c_str()
             );
         }

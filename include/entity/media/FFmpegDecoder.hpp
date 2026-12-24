@@ -15,16 +15,8 @@ struct SwsContext;
 namespace entity {
 
 /**
- * ProResDecoder - Decoder for Apple ProRes 4444 codec.
- *
- * Supports ProRes 4444 with alpha channel for transparency.
- * Uses FFmpeg for decoding and swscale for pixel format conversion.
- *
- * ProRes 4444 Features:
- * - High quality, visually lossless
- * - Alpha channel support (4444 variant)
- * - Widely used in professional video production
- * - Optimized for real-time playback
+ * FFmpegDecoder - Decodes whatever FFmpeg has a codec for (ProRes, H.264, ...).
+ * HAP has its own decoder, and so do image sequences.
  *
  * Thread Safety:
  * - NOT thread-safe by design
@@ -36,10 +28,10 @@ namespace entity {
  * - Premultiplies alpha channel during conversion
  * - Manages FFmpeg context lifetimes (RAII pattern)
  */
-class ProResDecoder : public Decoder {
+class FFmpegDecoder : public Decoder {
 public:
-    ProResDecoder();
-    ~ProResDecoder() override;
+    FFmpegDecoder();
+    ~FFmpegDecoder() override;
 
     // Decoder interface implementation
     Result open(const std::string& filepath) override;

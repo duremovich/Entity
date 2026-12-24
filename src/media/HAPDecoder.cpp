@@ -143,7 +143,7 @@ Result HAPDecoder::open(const std::string& filepath) {
 
     // Sanity: verify this is actually a HAP stream. We refuse non-HAP to keep
     // the decoder-factory routing honest (the factory should dispatch HAP
-    // files here; other codecs go to ProResDecoder/etc.).
+    // files here; other codecs go to FFmpegDecoder/etc.).
     if (codecpar->codec_id != AV_CODEC_ID_HAP) {
         std::cerr << "HAPDecoder: stream codec_id is not HAP (got "
                   << codecpar->codec_id << ")" << std::endl;

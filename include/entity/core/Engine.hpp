@@ -394,6 +394,9 @@ public:
     int rebuildProjectStructure();
     int findMissingMedia(const std::filesystem::path& searchDir);
 
+    /** Media files that are back: probe them and open the clips that wait for them. */
+    void openRestoredClips(const std::vector<std::string>& storedPaths);
+
     /**
      * ADR-0009 — Restore the pre-transcode original for a Managed
      * mediaLibrary entry that has an archive on disk. Wraps

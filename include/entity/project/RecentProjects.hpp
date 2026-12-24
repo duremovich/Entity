@@ -96,6 +96,12 @@ public:
      */
     void clear() { m_entries.clear(); }
 
+    /**
+     * Where the most recent project that still exists was created: the folder its
+     * project folder is in. Empty if there is none. New Project starts there.
+     */
+    std::filesystem::path lastParentDir() const;
+
     const std::vector<Entry>& entries() const { return m_entries; }
     bool                      empty()   const { return m_entries.empty(); }
     std::size_t               size()    const { return m_entries.size(); }

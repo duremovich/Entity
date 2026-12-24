@@ -40,7 +40,7 @@ _(none)_
 | CRIT-04 | (Phase A, 2026-04-19) | Replaced single mapped constant buffer with per-frame ring of 64 slot × FRAME_COUNT. `beginFrame()` resets the cursor; each `drawOutputSurface()` call (formerly `drawMappingSurface()`, renamed in ADR-0021 M4) gets a unique 256-byte slot. Fence sync in `moveToNextFrame()` guarantees no CPU/GPU overlap. Also fixes the prior multi-surface-per-frame overwrite (all draws saw the last memcpy). D3D12Renderer.cpp:2023-2135. |
 | CRIT-05 | 92456b1 | `m_currentFrame` now reuses buffer when dimensions match |
 | CRIT-06 | 9c4df69 | `Clip` destructor + move semantics + deleted copy operators (Clip.hpp:70-152) |
-| CRIT-07 | c1311d9 | `ProResDecoder::convertToRGBA()` buffer overflow protection added |
+| CRIT-07 | c1311d9 | `FFmpegDecoder::convertToRGBA()` buffer overflow protection added |
 
 ---
 
@@ -79,7 +79,7 @@ None.
 | HIGH-10 | 555db42 — MediaBinWindow O(n²) → O(n) |
 | HIGH-11 | dba164a — Keyframe insertion O(n) binary-search-based |
 | HIGH-12 | f5357e2 — PNG file size validation |
-| HIGH-14 | (verified in code) — ProResDecoder now validates and clamps frame number (ProResDecoder.cpp:223-226, 261-268) |
+| HIGH-14 | (verified in code) — FFmpegDecoder now validates and clamps frame number (FFmpegDecoder.cpp:223-226, 261-268) |
 | HIGH-15 | (superseded by CRIT-01 fix) — `isFull()` still racy to `push()` at FrameRingBuffer.cpp:16 but impact is a dropped frame, not corruption; acceptable per push contract |
 | HIGH-17 | 519218f — PropertyWindow static widget state leak fixed |
 | HIGH-18 | 5b8789f — `m_engine{nullptr}` initialized in MediaBinWindow |

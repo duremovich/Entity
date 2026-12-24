@@ -2653,3 +2653,48 @@ TEST(ProjectSerializer, ClipLeadFramesRoundTrip) {
     ASSERT_EQ(clips.size(), 1u);
     EXPECT_EQ(clips.get<entity::Clip>(clips.front()).leadFrames, 13);
 }
+
+// #41: loading used to compute the duration from the source again, which undid
+// every trim and made stills one frame long.
+TEST(ProjectSerializer, TrimmedDurationSurvivesReload) {
+    TempFile tf("trimmed_duration");
+    const auto add = [](entt::registry& registry, entity::TimelineTrack* track, const char* file,
+                        entity::FrameNumber start, entity::FrameNumber frames,
+                        entity::FrameNumber total) {
+        const auto e = registry.create();
+        auto& clip = registry.emplace<entity::Clip>(e);
+        clip.filepath = file;
+        clip.mediaType = entity::MediaType::VideoProRes4444;
+        clip.framerate = 30.0;
+        clip.startFrame = start;
+        clip.duration = frames;
+        clip.totalMediaFrames = total;
+        clip.mediaOutFrame = total - 1;
+        auto& lay = registry.emplace<entity::Layer>(e);
+        lay.kind = entity::Layer::Kind::Clip;
+        lay.startFrame = start;
+        lay.duration = frames;
+        track->layers.push_back(e);
+    };
+    {
+        entt::registry registry;
+        entity::Timeline timeline(registry);
+        timeline.setFrameRate(30.0);
+        auto* track = registry.try_get<entity::TimelineTrack>(timeline.createTrack("Track 0"));
+        ASSERT_NE(track, nullptr);
+        add(registry, track, "content/trimmed.mov", 0, 30, 60);
+        add(registry, track, "content/still.png", 100, 90, 1);
+        ASSERT_TRUE(entity::ProjectSerializer::save(timeline, tf.path));
+    }
+    entt::registry registry;
+    entity::Timeline timeline(registry);
+    ASSERT_TRUE(entity::ProjectSerializer::load(timeline, tf.path));
+    int seen = 0;
+    for (auto [e, clip, lay] : registry.view<entity::Clip, entity::Layer>().each()) {
+        const entity::FrameNumber want = clip.filepath == "content/trimmed.mov" ? 30 : 90;
+        EXPECT_EQ(clip.duration, want) << clip.filepath;
+        EXPECT_EQ(lay.duration, want) << clip.filepath;
+        ++seen;
+    }
+    EXPECT_EQ(seen, 2);
+}

@@ -1067,16 +1067,7 @@ void WindowManager::renderMenuBar() {
                                 nullptr, false,
                                 m_findMissingMediaCallback != nullptr
                                     && !isFileDialogPending())) {
-                startDialog(
-                    ui::pickFolderDialogAsync(
-                        L"Choose a folder to search for missing media", {}),
-                    [this](std::filesystem::path picked) {
-                        if (picked.empty() || !m_findMissingMediaCallback) return;
-                        int n = m_findMissingMediaCallback(pathToUtf8(picked));
-                        std::cout << "[WindowManager] Restored " << n
-                                  << " missing media files from "
-                                  << entity::pathToUtf8(picked) << std::endl;
-                    });
+                pickFolderAndFindMissingMedia();
             }
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
@@ -1465,6 +1456,18 @@ void WindowManager::openOcioConfigFileDialog(PathCallback onPicked) {
                 {L"All Files",         L"*.*"},
             }),
         utf8Adapter("Selected OCIO config", std::move(onPicked)));
+}
+
+void WindowManager::pickFolderAndFindMissingMedia() {
+    if (!m_findMissingMediaCallback || isFileDialogPending()) return;
+    startDialog(
+        ui::pickFolderDialogAsync(L"Choose a folder to search for missing media", {}),
+        [this](std::filesystem::path picked) {
+            if (picked.empty() || !m_findMissingMediaCallback) return;
+            const int n = m_findMissingMediaCallback(pathToUtf8(picked));
+            std::cout << "[WindowManager] Restored " << n << " missing media files from "
+                      << pathToUtf8(picked) << std::endl;
+        });
 }
 
 } // namespace entity

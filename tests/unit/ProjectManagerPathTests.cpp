@@ -169,3 +169,15 @@ TEST(ProjectManagerPath, AddMediaFileIsIdempotentAndPreservesKind) {
     EXPECT_EQ(again.pathKind, entity::ProjectManager::PathKind::Managed);
     EXPECT_EQ(pm.loadedMediaFiles().size(), 1u);
 }
+
+// #23
+TEST(ProjectName, WindowsRulesAreCheckedUpFront) {
+    using entity::ProjectManager;
+    for (const char* ok : {"my-show", "Act 1 \xE2\x80\x94 Final", "console", "COM10", "v1.2", ".hidden"}) {
+        EXPECT_FALSE(ProjectManager::projectNameError(ok)) << ok;
+    }
+    for (const char* bad : {"", "a/b", "a\\b", "My Project*", "what?", "a:b", "a\tb", "foo.", "foo ",
+                            "..", "CON", "nul", "Aux.show", "com1", "LPT9.x", "con .txt"}) {
+        EXPECT_TRUE(ProjectManager::projectNameError(bad)) << bad;
+    }
+}

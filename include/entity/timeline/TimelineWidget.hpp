@@ -189,6 +189,8 @@ public:
      * 10-second placeholder default.
      */
     void setMediaDurationLookup(MediaDurationLookup lookup) { m_mediaDurationLookup = std::move(lookup); }
+    /** Whether a clip's media file is gone: its label then says so. */
+    void setMediaMissingLookup(std::function<bool(const std::string&)> lookup) { m_mediaMissingLookup = std::move(lookup); }
 
     /**
      * Optional — wire the CommandDispatcher so ruler-context-menu actions
@@ -889,6 +891,7 @@ private:
     SolidLayerDropCallback m_solidLayerDropCallback;
     SignalLayerDropCallback m_signalLayerDropCallback;
     MediaDurationLookup m_mediaDurationLookup;
+    std::function<bool(const std::string&)> m_mediaMissingLookup;
 
     /**
      * Live state for the drop ghost overlay. Set during clip drag (when

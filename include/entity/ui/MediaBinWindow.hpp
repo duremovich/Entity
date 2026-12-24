@@ -5,6 +5,7 @@
 #include "entity/media/MediaProbe.hpp"  // ProbeInfo + CodecTier (shared with MediaProbeWorker)
 #include <imgui.h>
 
+#include <functional>
 #include <string>
 
 namespace entity {
@@ -30,11 +31,14 @@ public:
     void render() override;
     const char* getName() const override { return "Media Bin"; }
 
+    void setFindMissingMediaCallback(std::function<void()> cb) { m_findMissingMedia = std::move(cb); }
+
 private:
     void renderPendingImportModal();
     void renderPendingDuplicateModal();
 
     Engine* m_engine{nullptr};
+    std::function<void()> m_findMissingMedia;
 
     // #32 — unified import modal state. Reset on every new pending
     // import so each file gets a fresh ask. Storage mode stored as int

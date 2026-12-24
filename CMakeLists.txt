@@ -224,7 +224,7 @@ target_sources(EntityMediaCore
         src/media/FrameCache.cpp
         src/media/Decoder.cpp
         src/media/PNGSequenceDecoder.cpp
-        src/media/ProResDecoder.cpp
+        src/media/FFmpegDecoder.cpp
         src/media/HAPDecoder.cpp
         src/media/HapFormat.cpp
         src/media/HapTranscoder.cpp

@@ -426,7 +426,7 @@ bool DecodeSystem::steerWorker(entt::entity entity, DecodeWorker& worker,
             }
             // CPU-bound lag: NO force-seek. The worker self-paces by
             // jumping `nextFrame` to the current playhead each
-            // iteration (see decodeThreadFunc); ProResDecoder's
+            // iteration (see decodeThreadFunc); FFmpegDecoder's
             // decodeFrame uses cheap packet-skipping for those
             // small forward jumps. User preference: smooth realtime
             // > getting all source frames. Force-seek with
@@ -872,7 +872,7 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
         // Adaptive realtime pacing. `target` = playhead + DECODE_AHEAD_FRAMES;
         // recover the playhead. If we've fallen behind it, jump nextFrame
         // forward so the next decoded frame matches "now," not a stale
-        // sequential position. ProResDecoder::decodeFrame uses cheap
+        // sequential position. FFmpegDecoder::decodeFrame uses cheap
         // packet-skipping for these small forward jumps, so this stride
         // cost is bounded.
         //
