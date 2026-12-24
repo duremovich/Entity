@@ -172,6 +172,11 @@ void ContentScanner::runLoop() {
             }
         }
         if (m_stop.load(std::memory_order_acquire)) break;
+        if (m_watching && !m_watcher.isOpen()) {
+            std::cout << "[ContentScanner] The project folder's change reports ended; polling"
+                      << std::endl;
+            m_watching = false;
+        }
         const auto scanStart = steady_clock::now();
         // Exception barrier: an uncaught throw on this thread would call
         // std::terminate. Log and try again on the next poll.

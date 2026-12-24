@@ -41,8 +41,9 @@ inline glm::mat4 projectorViewProjection(const glm::vec3& position, const glm::v
  */
 inline float rollFromBeforeV32(float pitchDeg, float rollDeg) {
     const float roll = glm::radians(rollDeg);
-    return glm::degrees(-std::atan2(std::sin(roll),
-                                    std::cos(roll) * std::cos(glm::radians(pitchDeg))));
+    const float c    = std::cos(glm::radians(pitchDeg));
+    // Tilted past the vertical, the old one's right-hand side changed over.
+    return glm::degrees(-std::atan2(std::copysign(1.0f, c) * std::sin(roll), std::cos(roll) * c));
 }
 
 /** Radial lens distortion (Brown-Conrady, two terms). T: the solver fits in double. */

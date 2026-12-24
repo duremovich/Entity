@@ -101,6 +101,13 @@ bool Timeline::isParkedAtBreak() const {
     return sectionAtBreak();
 }
 
+bool Timeline::clearBreakIfPlaying() {
+    std::lock_guard<std::mutex> lock(m_parkMutex);
+    if (!sectionAtBreak() || getPlaybackState() != PlaybackState::Playing) return false;
+    setSectionAtBreak(false);
+    return true;
+}
+
 void Timeline::seek(Timecode time) {
     m_seekSyncGate.store(false, std::memory_order_release);
     // Pause playback when seeking to prevent freezes

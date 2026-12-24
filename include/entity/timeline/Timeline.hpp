@@ -444,6 +444,12 @@ public:
      */
     bool isParkedAtBreak() const;
 
+    /**
+     * Lowers sectionAtBreak() if the timeline plays. Breaks aren't looked for while
+     * it is up. True if it did. A park that happens right now stays.
+     */
+    bool clearBreakIfPlaying();
+
     // Section-break selection — mutually exclusive with clip/screen/projector/cue
     // (mirrors the cue-selection slot from Phase A). Setting a break clears the
     // others; setting any of the others clears this. Selection is stored by

@@ -63,6 +63,13 @@ bool DirectoryWatcher::open(const std::filesystem::path& root,
                             std::vector<std::wstring> subfolders) {
     close();
     if (isOnNetworkDrive(root)) return false;
+    for (const std::wstring& s : subfolders) {
+        // Changes behind a link aren't reported.
+        const DWORD attributes = GetFileAttributesW((root / s).c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            return false;
+        }
+    }
     m_impl->subfolders = std::move(subfolders);
     m_impl->folder     = CreateFileW(root.c_str(), FILE_LIST_DIRECTORY,
                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -87,6 +94,10 @@ void DirectoryWatcher::close() {
     m_impl->folder = INVALID_HANDLE_VALUE;
 }
 
+bool DirectoryWatcher::isOpen() const {
+    return m_impl->folder != INVALID_HANDLE_VALUE;
+}
+
 bool DirectoryWatcher::wait(std::chrono::milliseconds timeout) {
     using Clock      = std::chrono::steady_clock;
     const auto until = Clock::now() + timeout;
@@ -102,8 +113,7 @@ bool DirectoryWatcher::wait(std::chrono::milliseconds timeout) {
         const bool ok = GetOverlappedResult(m_impl->folder, &m_impl->overlapped, &bytes, FALSE) != 0;
         m_impl->reading     = false;
         const bool relevant = !ok || m_impl->isRelevant(bytes);
-        // If the folder is gone, read() fails and only the timeout is left.
-        m_impl->read();
+        if (!ok || !m_impl->read()) close();  // the folder is gone
         if (relevant) return true;
     }
 }
@@ -138,6 +148,9 @@ bool DirectoryWatcher::open(const std::filesystem::path&, std::vector<std::wstri
     return false;
 }
 void DirectoryWatcher::close() {}
+bool DirectoryWatcher::isOpen() const {
+    return false;
+}
 
 bool DirectoryWatcher::wait(std::chrono::milliseconds timeout) {
     std::unique_lock lock(m_impl->mutex);

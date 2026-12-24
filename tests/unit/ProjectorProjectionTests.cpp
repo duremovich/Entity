@@ -88,7 +88,8 @@ TEST(ProjectorProjection, TheSolverFindsTheSameRollAndLens) {
 TEST(ProjectorProjection, OldFilesKeepThePictureOnTheWall) {
     for (const glm::vec3 euler : {glm::vec3(-25, 10, 12), glm::vec3(0, 40, -30),
                                   glm::vec3(35, -120, 5), glm::vec3(-60, 0, 100),
-                                  glm::vec3(-20, 30, 0)}) {
+                                  glm::vec3(-20, 30, 0), glm::vec3(180, 0, 10),
+                                  glm::vec3(-130, 25, -40)}) {
         const glm::vec3 converted(euler.x, euler.y, rollFromBeforeV32(euler.x, euler.z));
         for (const glm::vec3& w : kWorld) {
             const glm::vec4 a = oldViewProjection(euler) * glm::vec4(w, 1);

@@ -621,6 +621,26 @@ TEST_F(PlaybackTimeAuthorityTest, GoRightAfterThePark_Counts) {
     EXPECT_EQ(timeline.getPlaybackState(), PlaybackState::Playing);
 }
 
+// Play in the same gap. The flag used to stay up, and the show thread looks for
+// breaks only while it is down: every later one was played through.
+TEST_F(PlaybackTimeAuthorityTest, PlayRightAfterThePark_KeepsLaterBreaks) {
+    timeline.setFrameRate(30.0);
+    SectionScheduler sched(registry, &timeline);
+    sched.setTimeAuthority(&auth);
+    timeline.play();
+    sched.tick(0.016);
+    timeline.parkAtBreak(60);
+    timeline.play();
+    sched.handleBreakAt(60);  // ignored: it plays again
+    sched.tick(0.016);
+    EXPECT_FALSE(timeline.sectionAtBreak());
+    EXPECT_EQ(timeline.getPlaybackState(), PlaybackState::Playing);
+
+    timeline.parkAtBreak(120);
+    sched.tick(0.016);
+    EXPECT_TRUE(timeline.sectionAtBreak());
+}
+
 // MediaLayer::visible (#116): a hidden layer is left out of the draw list, but
 // a hidden clip stays active so its decode and audio carry on.
 TEST_F(PlaybackTimeAuthorityTest, HiddenLayers_AreNotDrawn) {

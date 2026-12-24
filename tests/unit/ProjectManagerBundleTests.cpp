@@ -112,6 +112,23 @@ TEST(ProjectManagerBundle, CopiesContentTreeAndPresetsExcludesCache) {
     EXPECT_TRUE(fs::exists(srcRoot / "content" / "act1" / "intro.mov"));
 }
 
+// Also in a project opened by a relative path, as from a command line.
+TEST(ProjectManagerMissing, FindsWhatIsGone) {
+    TempScratch scratch("missing");
+    writeFile(scratch.root / "content" / "here.mov", "x");
+    std::error_code ec;
+    const fs::path relative = fs::proximate(scratch.root, ec);
+    for (const fs::path& root : {scratch.root, relative}) {
+        entity::ProjectManager pm;
+        pm.setProjectPath(root / "P.entity");
+        pm.addMediaFile("content/here.mov", entity::ProjectManager::PathKind::Managed);
+        pm.addMediaFile("content/gone.mov", entity::ProjectManager::PathKind::Managed);
+        pm.markMissingMedia();
+        EXPECT_FALSE(pm.findEntry("content/here.mov")->missingOnDisk) << root;
+        EXPECT_TRUE(pm.findEntry("content/gone.mov")->missingOnDisk) << root;
+    }
+}
+
 TEST(ProjectManagerBundle, RefusesEmptyName) {
     TempScratch scratch("empty-name");
     fs::path src = scratch.root / "Source";

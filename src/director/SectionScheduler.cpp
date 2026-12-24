@@ -81,6 +81,10 @@ void SectionScheduler::tick(double deltaTimeSeconds) {
         return;
     }
 
+    // A Play that ran after the show thread parked, but before its message got here:
+    // m_atBreak never went up.
+    if (m_timeline->clearBreakIfPlaying()) clearAllContinuation();
+
     // Manual-resume unstick: any state-Playing tick where m_atBreak is
     // still raised is stale. Drop the latch unconditionally — Timeline::seek
     // already clears `sectionAtBreak()`, and the discontinuity branch
@@ -90,7 +94,6 @@ void SectionScheduler::tick(double deltaTimeSeconds) {
     // scrubbed BACKWARD before pressing Play.
     if (m_atBreak) {
         m_atBreak = false;
-        m_timeline->setSectionAtBreak(false);
         clearAllContinuation();
     }
 

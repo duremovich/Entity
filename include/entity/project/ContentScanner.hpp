@@ -157,7 +157,7 @@ private:
 
     std::thread             m_thread;
     std::atomic<bool>       m_stop{false};
-    bool                    m_watching{false};
+    std::atomic<bool>       m_watching{false};
     DirectoryWatcher        m_watcher;
     std::chrono::milliseconds m_pollInterval{std::chrono::seconds(2)};
 

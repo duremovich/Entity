@@ -27,6 +27,8 @@ public:
      */
     bool open(const std::filesystem::path& root, std::vector<std::wstring> subfolders);
     void close();
+    /** False after the folder went away (a drive unplugged): open() it again. */
+    bool isOpen() const;
 
     /** Returns early after a change (true) or interrupt(). */
     bool wait(std::chrono::milliseconds timeout);

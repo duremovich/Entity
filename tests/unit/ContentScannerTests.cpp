@@ -326,6 +326,16 @@ TEST_F(ContentScannerWatchTest, ANewFileIsThereWithinASecond) {
               << " ms" << std::endl;
 }
 
+// Without reports nothing would be found for half a minute.
+TEST_F(ContentScannerWatchTest, PollsWhenTheFolderGoesAway) {
+    std::error_code ec;
+    fs::remove_all(m_root, ec);
+    for (int i = 0; i < 100 && scanner.isWatching(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    EXPECT_FALSE(scanner.isWatching());
+}
+
 TEST_F(ContentScannerWatchTest, AFileIsNotReportedWhileItIsBeingWritten) {
     const fs::path p = m_root / "content" / "copying.mov";
     {

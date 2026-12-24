@@ -602,7 +602,7 @@ void ProjectManager::markMissingMedia() {
         if (e.pathKind != PathKind::Managed) continue;
         const auto path = entity::utf8ToPath(resolveMediaPath(e.originalPath));
         std::error_code ec;
-        e.missingOnDisk = path.is_absolute() && !std::filesystem::exists(path, ec);
+        e.missingOnDisk = !m_projectPath.empty() && !std::filesystem::exists(path, ec);
         if (e.missingOnDisk) std::cout << "[ProjectManager] missing " << e.originalPath << std::endl;
     }
 }
