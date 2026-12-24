@@ -85,6 +85,14 @@ struct QuadSource {
     Target            target{Target::Screen};
 };
 
+/** For IRenderer::drawMeshTriangles; the vertex shader reads this layout. */
+struct ProjectedVertex {
+    glm::vec2 ndc;
+    float     w;  // clip-space w: the texture is mapped with perspective
+    glm::vec2 uv;
+};
+static_assert(sizeof(ProjectedVertex) == 20);
+
 class IRenderer {
 public:
     // Limits callers need to know about. Must match backend implementation.
@@ -340,13 +348,11 @@ public:
                                      float gamma,
                                      float opacity) = 0;
 
-    // Draws one textured triangle (3 NDC verts + 3 UVs) with proper hardware
-    // barycentric UV interpolation. Use for mesh rendering where bilinear
-    // approximation in drawOutputSurface causes texture seams. Must be called
-    // between beginOutputFrame / endOutputFrame.
-    virtual void drawMeshTriangle(TextureRef texture,
-                                   const glm::vec2 verts[3],
-                                   const glm::vec2 uvs[3],
+    // Draws textured triangles (three vertices each) with one draw call. Must be
+    // called between beginOutputFrame / endOutputFrame.
+    virtual void drawMeshTriangles(TextureRef texture,
+                                   const ProjectedVertex* vertices,
+                                   std::size_t count,
                                    float brightness,
                                    float gamma) = 0;
 

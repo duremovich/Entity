@@ -645,6 +645,9 @@ bool D3D12Renderer::beginShowFrame() {
     m_effectDrawIndex   = 0;
     m_effectOverflowed  = false;
 
+    m_meshVertices[m_showRing.slot()].used = 0;
+    m_meshVertices[m_showRing.slot()].outgrown.clear();
+
     // Reset show-side allocator + command list
     m_showAllocators[m_showRing.slot()]->Reset();
     m_showCmdList->Reset(m_showAllocators[m_showRing.slot()].Get(), nullptr);
@@ -6094,7 +6097,7 @@ bool D3D12Renderer::createCalibrationOverlayPSO() {
 
 bool D3D12Renderer::createMeshTrianglePSO() {
     // Root signature:
-    //  [0] 32-bit constants (b0): 6 × float4 = 24 DWORDs (3 verts + 3 UVs)
+    //  [0] buffer (t1): the ProjectedVertex list
     //  [1] descriptor table for texture SRV (t0)
     //  [2] 32-bit constants (b1): brightness, gamma
     //  static sampler s0
@@ -6104,10 +6107,9 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     rootParams[2].Constants.RegisterSpace  = 0;
     rootParams[2].Constants.Num32BitValues = 2;
     rootParams[2].ShaderVisibility         = D3D12_SHADER_VISIBILITY_PIXEL;
-    rootParams[0].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    rootParams[0].Constants.ShaderRegister = 0;
-    rootParams[0].Constants.RegisterSpace  = 0;
-    rootParams[0].Constants.Num32BitValues = 24;  // 3*4 verts + 3*4 uvs
+    rootParams[0].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    rootParams[0].Descriptor.ShaderRegister = 1;
+    rootParams[0].Descriptor.RegisterSpace  = 0;
     rootParams[0].ShaderVisibility         = D3D12_SHADER_VISIBILITY_VERTEX;
 
     D3D12_DESCRIPTOR_RANGE srvRange = {};
@@ -6189,56 +6191,64 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     return true;
 }
 
-void D3D12Renderer::drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
-                                      const glm::vec2 verts[3],
-                                      const glm::vec2 uvs[3],
-                                      float brightness,
-                                      float gamma) {
-    if (!m_initialized || textureSrv.ptr == 0) return;
+void D3D12Renderer::drawMeshTriangles(TextureRef texture, const ProjectedVertex* vertices,
+                                       std::size_t count, float brightness, float gamma) {
     // No active command list on this thread: begin*Frame reported the frame
     // could not be recorded (device lost). Skip instead of dereferencing.
-    if (!tl_activeCmdList) return;
+    if (!m_initialized || count == 0 || !tl_activeCmdList) return;
+    const D3D12_GPU_DESCRIPTOR_HANDLE srv = resolveTextureHandle(texture);
+    if (srv.ptr == 0) return;
     if (!m_meshTriRootSignature || !m_meshTriPipelineState) {
         if (!createMeshTrianglePSO()) return;
     }
 
-    // Pack constants: 6 × float4 = 24 DWORDs
-    float constants[24];
-    for (int i = 0; i < 3; ++i) {
-        constants[i * 4 + 0] = verts[i].x;
-        constants[i * 4 + 1] = verts[i].y;
-        constants[i * 4 + 2] = 0.0f;
-        constants[i * 4 + 3] = 0.0f;
+    MeshVertexBuffer& vb    = m_meshVertices[m_showRing.slot()];
+    const std::size_t bytes = count * sizeof(ProjectedVertex);
+    if (vb.used + bytes > vb.size) {
+        const std::size_t size = std::max<std::size_t>({64 * 1024, vb.size * 2, bytes * 2});
+        D3D12_HEAP_PROPERTIES heap = {};
+        heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC desc = {};
+        desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width            = size;
+        desc.Height           = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels        = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+        void*             mapped = nullptr;
+        const D3D12_RANGE noRead{0, 0};
+        if (FAILED(m_gpu->device()->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                IID_PPV_ARGS(&buffer))) ||
+            FAILED(buffer->Map(0, &noRead, &mapped))) {
+            std::cerr << "[MeshTri] no memory for " << count << " vertices" << std::endl;
+            return;
+        }
+        buffer->SetName(L"MeshVertices");
+        if (vb.buffer) vb.outgrown.push_back(std::move(vb.buffer));
+        vb.buffer = std::move(buffer);
+        vb.mapped = static_cast<std::uint8_t*>(mapped);
+        vb.size   = size;
+        vb.used   = 0;
     }
-    for (int i = 0; i < 3; ++i) {
-        constants[12 + i * 4 + 0] = uvs[i].x;
-        constants[12 + i * 4 + 1] = uvs[i].y;
-        constants[12 + i * 4 + 2] = 0.0f;
-        constants[12 + i * 4 + 3] = 0.0f;
-    }
+    std::memcpy(vb.mapped + vb.used, vertices, bytes);
 
     tl_activeCmdList->SetPipelineState(m_meshTriPipelineState.Get());
     tl_activeCmdList->SetGraphicsRootSignature(m_meshTriRootSignature.Get());
-    tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 24, constants, 0);
-    const float pixelConstants[2] = { brightness, gamma };
+    tl_activeCmdList->SetGraphicsRootShaderResourceView(
+        0, vb.buffer->GetGPUVirtualAddress() + vb.used);
+    vb.used += bytes;
+    const float pixelConstants[2] = {brightness, gamma};
     tl_activeCmdList->SetGraphicsRoot32BitConstants(2, 2, pixelConstants, 0);
 
-    ID3D12DescriptorHeap* heaps[] = { m_imguiSrvHeap.Get() };
+    ID3D12DescriptorHeap* heaps[] = {m_imguiSrvHeap.Get()};
     tl_activeCmdList->SetDescriptorHeaps(1, heaps);
-    tl_activeCmdList->SetGraphicsRootDescriptorTable(1, textureSrv);
+    tl_activeCmdList->SetGraphicsRootDescriptorTable(1, srv);
 
     tl_activeCmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    tl_activeCmdList->DrawInstanced(3, 1, 0, 0);
-}
-
-void D3D12Renderer::drawMeshTriangle(TextureRef texture,
-                                      const glm::vec2 verts[3],
-                                      const glm::vec2 uvs[3],
-                                      float brightness,
-                                      float gamma) {
-    const D3D12_GPU_DESCRIPTOR_HANDLE srv = resolveTextureHandle(texture);
-    if (srv.ptr == 0) return;
-    drawMeshTriangle(srv, verts, uvs, brightness, gamma);
+    tl_activeCmdList->DrawInstanced(static_cast<UINT>(count), 1, 0, 0);
 }
 
 // Show-thread overlay draw. Records on tl_activeCmdList, which is the show

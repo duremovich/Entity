@@ -25,6 +25,8 @@ struct CalibrationResult {
     float     distortionK1{0.f};
     float     distortionK2{0.f};
     float     rmsErrorPixels{0.f};
+    // Points that fit so badly that they were not used (indices into the input).
+    std::vector<std::size_t> leftOut;
     SolveMethod method{SolveMethod::DLT};
     bool      success{false};
     std::string errorMessage;

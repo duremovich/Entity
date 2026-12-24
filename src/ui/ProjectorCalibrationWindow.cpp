@@ -11,6 +11,7 @@
 #include <imgui.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -968,6 +969,9 @@ void ProjectorCalibrationWindow::renderSolveBar() {
                                                         initialPos, initialRot, initialFov,
                                                         m_lockFov, m_lockDistortion);
         m_hasSolution = m_lastResult.success;
+        m_residuals   = m_hasSolution
+            ? CalibrationSolver::perPointResiduals(pairs, m_outputSize, m_lastResult)
+            : std::vector<float>{};
     }
     if (!canSolve) ImGui::EndDisabled();
 
@@ -999,7 +1003,7 @@ void ProjectorCalibrationWindow::renderSolveBar() {
         if (!warpAvailable) ImGui::EndDisabled();
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Treat every calibration point as ground truth and bend the\n"
-                              "rendered output (inverse-distance-weighted residual warp) so\n"
+                              "rendered output (a smooth warp from six points on) so\n"
                               "each crosshair lands EXACTLY where you placed it. Closes the\n"
                               "last-mile gap between the LM-fitted pose and pixel-perfect\n"
                               "alignment. Apply a solve first.");
@@ -1016,6 +1020,33 @@ void ProjectorCalibrationWindow::renderSolveBar() {
         ImGui::TextColored(errCol, "RMS %.1f px  (via %s)",
                            rms,
                            m_lastResult.method == SolveMethod::Homography ? "Homography" : "DLT");
+        // #39: how far "Warp to Points" has to bend the picture.
+        if (!m_residuals.empty()) {
+            const float worst = *std::max_element(m_residuals.begin(), m_residuals.end());
+            const float mean  = std::accumulate(m_residuals.begin(), m_residuals.end(), 0.0f) /
+                               static_cast<float>(m_residuals.size());
+            const ImVec4 color = worst < 3.0f    ? ImVec4(0.3f, 1, 0.3f, 1)
+                                 : worst < 10.0f ? ImVec4(1, 0.8f, 0, 1)
+                                                 : ImVec4(1, 0.3f, 0.3f, 1);
+            ImGui::SameLine();
+            ImGui::TextColored(color, "Warp avg %.1f / max %.1f px", mean, worst);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("How far \"Warp to Points\" has to bend the picture to hit every\n"
+                                  "point. Much of it means that pose and lens don't fit: the points\n"
+                                  "are right, but between them the picture is distorted. The Error\n"
+                                  "column shows which point is off.");
+            }
+        }
+        if (!m_lastResult.leftOut.empty()) {
+            std::string text = "Left out:";
+            for (const std::size_t i : m_lastResult.leftOut) text += " #" + std::to_string(i + 1);
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1, 0.8f, 0, 1), "%s", text.c_str());
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Far off compared with the others, so not used for the solve.\n"
+                                  "Probably placed on the wrong spot.");
+            }
+        }
         ImGui::SameLine();
         if (ImGui::Button("Apply to Projector")) applyResult();
     } else if (!m_lastResult.errorMessage.empty()) {

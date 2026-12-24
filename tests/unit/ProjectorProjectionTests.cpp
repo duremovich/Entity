@@ -1,9 +1,13 @@
 #include "entity/calibration/CalibrationSolver.hpp"
 #include "entity/calibration/ProjectorProjection.hpp"
 #include "entity/components/Projector.hpp"
+#include "entity/render/ProjectorMesh.hpp"
 #include "entity/render/Stage3DRenderer.hpp"
 
 #include <gtest/gtest.h>
+#include <array>
+#include <map>
+#include <tuple>
 
 // #40: one projection for the solver, the output and the calibration window.
 
@@ -152,4 +156,127 @@ TEST(StageHitTest, TellsHowFarAway) {
     };
     ASSERT_TRUE(turned(780) && turned(820));
     EXPECT_GT(std::abs(*turned(780) - *turned(820)), 0.05f);
+}
+
+namespace {
+std::vector<CalibrationPoint> measured(const Lens<float>& lens, float offBy) {
+    std::vector<CalibrationPoint> points;
+    for (std::size_t i = 0; i < kWorld.size(); ++i) {
+        const glm::vec2  uv = *projectToUv(viewProjection(), kWorld[i], lens);
+        CalibrationPoint p;
+        p.worldPos    = {kWorld[i].x, kWorld[i].y, kWorld[i].z};
+        p.projectorUV = {uv.x + (i % 2 ? offBy : -offBy), uv.y + (i % 3 ? offBy : 0.0f)};
+        points.push_back(p);
+    }
+    return points;
+}
+}  // namespace
+
+// #38: smooth through the points, where the old blend had a crease in each.
+TEST(ProjectorProjection, TheSplineIsSmoothAndHitsThePoints) {
+    const Lens<float>  lens(kFov, kAspect, 0.0f, 0.0f);
+    const auto         points = measured(lens, 0.02f);
+    const ResidualWarp warp(viewProjection(), lens, points);
+    ASSERT_TRUE(warp.isSpline());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const glm::vec2 at = *projectToUv(viewProjection(), kWorld[i], lens);
+        expectNear(warp.apply(at), {points[i].projectorUV[0], points[i].projectorUV[1]}, 1e-4f);
+        // The slope on both sides of the point is the same.
+        const glm::vec2 h(0.002f, 0.0f);
+        const glm::vec2 left = warp.apply(at) - warp.apply(at - h), right = warp.apply(at + h) - warp.apply(at);
+        expectNear(left / h.x, right / h.x, 0.1f);
+    }
+}
+
+TEST(ProjectorProjection, TwoPointsInOnePlaceDontBreakTheWarp) {
+    const Lens<float> lens(kFov, kAspect, 0.0f, 0.0f);
+    auto              points = measured(lens, 0.02f);
+    points[1].worldPos       = points[0].worldPos;
+    const ResidualWarp warp(viewProjection(), lens, points);
+    EXPECT_FALSE(warp.isSpline());
+    const glm::vec2 uv = warp.apply({0.5f, 0.5f});
+    EXPECT_LT(glm::length(uv - glm::vec2(0.5f)), 0.05f);
+}
+
+namespace {
+/** A flat 4 x 2.25 m screen in the middle of kWorld. */
+std::vector<ProjectedVertex> flatScreen(const Lens<float>& lens, const ResidualWarp& warp) {
+    const ProjectorMesh mesh(lens, warp, glm::vec2(kOutput));
+    const auto at = [&](float u, float v) {
+        return mesh.corner(viewProjection() * glm::vec4((u - 0.5f) * 4.0f, (0.5f - v) * 2.25f, 0, 1),
+                           {u, v});
+    };
+    std::vector<ProjectedVertex> out;
+    mesh.add(out, at(0, 0), at(0, 1), at(1, 1));
+    mesh.add(out, at(0, 0), at(1, 1), at(1, 0));
+    return out;
+}
+}  // namespace
+
+// #37: every vertex where the lens puts it, and none far from the next.
+TEST(ProjectorMesh, FollowsTheLens) {
+    const Lens<float> lens(kFov, kAspect, 0.2f, 0.0f);
+    const auto        vertices = flatScreen(lens, {});
+    ASSERT_GT(vertices.size(), 100u);
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        const ProjectedVertex& v = vertices[i];
+        const auto uv = projectToUv(viewProjection(),
+                                    {(v.uv.x - 0.5f) * 4.0f, (0.5f - v.uv.y) * 2.25f, 0}, lens);
+        ASSERT_TRUE(uv);
+        expectNear(ndcToUv(v.ndc), *uv, 1e-4f);
+        const ProjectedVertex& next = vertices[i - i % 3 + (i + 1) % 3];
+        EXPECT_LE(glm::length((v.ndc - next.ndc) * 0.5f * glm::vec2(kOutput)), 51.0f);
+    }
+}
+
+// Every edge inside the screen belongs to exactly two triangles: no gaps.
+TEST(ProjectorMesh, HasNoGaps) {
+    std::map<std::array<float, 4>, int> edges;
+    const auto vertices = flatScreen(Lens<float>(kFov, kAspect, 0.2f, 0.05f), {});
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        glm::vec2 a = vertices[i].uv, b = vertices[i - i % 3 + (i + 1) % 3].uv;
+        if ((a.x == b.x && (a.x == 0 || a.x == 1)) || (a.y == b.y && (a.y == 0 || a.y == 1))) continue;
+        if (std::tie(b.x, b.y) < std::tie(a.x, a.y)) std::swap(a, b);
+        ++edges[{a.x, a.y, b.x, b.y}];
+    }
+    ASSERT_FALSE(edges.empty());
+    for (const auto& [edge, count] : edges) {
+        EXPECT_EQ(count, 2) << edge[0] << "," << edge[1] << " - " << edge[2] << "," << edge[3];
+    }
+}
+
+TEST(ProjectorMesh, StaysSmallWithoutALens) {
+    const auto vertices = flatScreen(Lens<float>(kFov, kAspect, 0.0f, 0.0f), {});
+    EXPECT_EQ(vertices.size(), 6u);
+    EXPECT_NE(vertices[0].w, vertices[2].w) << "seen at an angle";
+}
+
+TEST(CalibrationSolver, FourPointsAreEnough) {
+    std::vector<CorrespondencePair> pairs;
+    const Lens<float>               lens(kFov, kAspect, 0.0f, 0.0f);
+    for (const glm::vec3 w : {glm::vec3(-1, 0, 0), glm::vec3(1, 0, 0), glm::vec3(1, 1, 0),
+                              glm::vec3(-1, 1.2f, 0)}) {
+        pairs.push_back({w, *projectToUv(viewProjection(), w, lens)});
+    }
+    const auto r = CalibrationSolver::solveRefine(pairs, kOutput, kPos + glm::vec3(0.2f),
+                                                  kEuler + glm::vec3(2, -2, 2), kFov, true);
+    ASSERT_TRUE(r.success) << r.errorMessage;
+    EXPECT_LT(r.rmsErrorPixels, 1.0f);
+}
+
+// One point placed wrong: the rest is solved, and the user is told which.
+TEST(CalibrationSolver, SaysWhichPointItLeftOut) {
+    std::vector<CorrespondencePair> pairs;
+    const Lens<float>               lens(kFov, kAspect, 0.0f, 0.0f);
+    for (const glm::vec3& w : kWorld) pairs.push_back({w, *projectToUv(viewProjection(), w, lens)});
+    auto solve = [&] {
+        return CalibrationSolver::solveRefine(pairs, kOutput, kPos + glm::vec3(0.1f), kEuler, kFov,
+                                              false, true);
+    };
+    EXPECT_TRUE(solve().leftOut.empty());
+    pairs[6].projectorUV += glm::vec2(0.08f, -0.05f);
+    const auto r = solve();
+    ASSERT_TRUE(r.success);
+    EXPECT_EQ(r.leftOut, std::vector<std::size_t>{6});
+    EXPECT_LT(r.rmsErrorPixels, 1.0f);
 }

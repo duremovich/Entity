@@ -1,12 +1,12 @@
 {
     "version": 1,
-    "description": "What the outputs show, read back just before Present (#136): the four colors of test_media/quadrants must arrive the right way round, through the display transform, on an output that shows the screen directly and on one that goes through a projector's camera (default pose; black around the screen). Creates the windows through OutputWindowHost (#132): 320x180 at the origin of display 0. Passes without checking when there is no display.",
+    "description": "What the outputs show, read back just before Present (#136): the four colors of test_media/quadrants must arrive the right way round, through the display transform, on an output that shows the screen directly and on one that goes through a projector's camera (default pose; black around the screen). The points are calculated from the pose: the screen's middle, 1.125 m up, is at y 0.51, as in the calibration window. Creates the windows through OutputWindowHost (#132): 320x180 at the origin of display 0. Passes without checking when there is no display.",
     "commands": [
         {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0},
         {"type": "AddProjectorOutput", "screenName": "Main Screen", "displayIndex": 0, "width": 320, "height": 180, "direct": true},
         {"type": "AddProjectorOutput", "screenName": "Main Screen", "displayIndex": 0, "width": 320, "height": 180},
         {"type": "WaitUntilOutputPixels", "output": "DirectOutput_Main Screen", "timeoutSeconds": 20, "tolerance": 12, "points": [{"x": 0.25, "y": 0.25, "rgb": [205, 0, 6]}, {"x": 0.75, "y": 0.25, "rgb": [84, 209, 43]}, {"x": 0.25, "y": 0.75, "rgb": [0, 0, 210]}, {"x": 0.75, "y": 0.75, "rgb": [207, 207, 207]}]},
-        {"type": "WaitUntilOutputPixels", "output": "ProjectorOutput_Main Screen", "timeoutSeconds": 20, "tolerance": 12, "points": [{"x": 0.38, "y": 0.27, "rgb": [205, 0, 6]}, {"x": 0.62, "y": 0.27, "rgb": [84, 209, 43]}, {"x": 0.38, "y": 0.5, "rgb": [0, 0, 210]}, {"x": 0.62, "y": 0.5, "rgb": [207, 207, 207]}, {"x": 0.1, "y": 0.4, "rgb": [0, 0, 0]}, {"x": 0.9, "y": 0.4, "rgb": [0, 0, 0]}, {"x": 0.5, "y": 0.05, "rgb": [0, 0, 0]}, {"x": 0.5, "y": 0.8, "rgb": [0, 0, 0]}]},
+        {"type": "WaitUntilOutputPixels", "output": "ProjectorOutput_Main Screen", "timeoutSeconds": 20, "tolerance": 12, "points": [{"x": 0.383, "y": 0.401, "rgb": [205, 0, 6]}, {"x": 0.617, "y": 0.401, "rgb": [84, 209, 43]}, {"x": 0.391, "y": 0.612, "rgb": [0, 0, 210]}, {"x": 0.609, "y": 0.612, "rgb": [207, 207, 207]}, {"x": 0.45, "y": 0.49, "rgb": [205, 0, 6]}, {"x": 0.45, "y": 0.535, "rgb": [0, 0, 210]}, {"x": 0.1, "y": 0.4, "rgb": [0, 0, 0]}, {"x": 0.9, "y": 0.4, "rgb": [0, 0, 0]}, {"x": 0.5, "y": 0.22, "rgb": [0, 0, 0]}, {"x": 0.5, "y": 0.76, "rgb": [0, 0, 0]}]},
         {"type": "Exit"}
     ]
 }

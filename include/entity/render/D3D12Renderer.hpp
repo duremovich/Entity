@@ -301,22 +301,8 @@ public:
     // Returns UINT32_MAX if the slot is invalid or no frame is stable yet.
     uint32_t getComposeTargetStableSrvSlot(uint32_t slot) const override;
 
-    // -----------------------------------------------------------------------
-    // Mesh-triangle rendering for projector output. Renders one triangle
-    // (3 NDC verts + 3 UVs) of a textured mesh with proper hardware
-    // barycentric UV interpolation — no bilinear approximation artifacts.
-    // Must be called between beginOutputFrame / endOutputFrame.
-    // -----------------------------------------------------------------------
-    // TextureRef variant — IRenderer override.
-    void     drawMeshTriangle(TextureRef texture,
-                              const glm::vec2 verts[3],
-                              const glm::vec2 uvs[3],
-                              float brightness, float gamma) override;
-    // D3D12-native variant.
-    void     drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
-                              const glm::vec2 verts[3],
-                              const glm::vec2 uvs[3],
-                              float brightness, float gamma);
+    void     drawMeshTriangles(TextureRef texture, const ProjectedVertex* vertices, std::size_t count,
+                               float brightness, float gamma) override;
 
     // Per-layer effect pass (issue #54). See IRenderer comment for contract.
     using IRenderer::drawEffectPass;  // keep the single-input convenience visible
@@ -1081,6 +1067,16 @@ private:
     // Mesh-triangle PSO (proper barycentric UV for projector output mesh rendering).
     ComPtr<ID3D12RootSignature>  m_meshTriRootSignature;
     ComPtr<ID3D12PipelineState>  m_meshTriPipelineState;
+    // The vertices of this frame, one buffer per slot of the show ring.
+    struct MeshVertexBuffer {
+        Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+        std::uint8_t* mapped{nullptr};
+        std::size_t   size{0};
+        std::size_t   used{0};
+        // Grown out of during this frame, still in its command list.
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> outgrown;
+    };
+    std::array<MeshVertexBuffer, FRAME_COUNT> m_meshVertices;
     std::string m_meshTrianglePsSource;
 
     // `source` with the display transform spliced in, or `cso` if there is none

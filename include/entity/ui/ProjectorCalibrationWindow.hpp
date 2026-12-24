@@ -125,6 +125,7 @@ private:
 
     // Solve results
     CalibrationResult m_lastResult{};
+    std::vector<float> m_residuals;  // of m_lastResult, per point, in pixels
     bool              m_hasSolution{false};
 
     // Cached projector output resolution (from linked OutputDisplay or fallback)

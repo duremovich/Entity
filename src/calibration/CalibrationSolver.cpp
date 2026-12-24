@@ -17,6 +17,35 @@
 
 namespace entity {
 
+void calibration::ResidualWarp::solveSpline() {
+    const auto      n = static_cast<Eigen::Index>(m_samples.size());
+    Eigen::MatrixXd a = Eigen::MatrixXd::Zero(n + 3, n + 3);
+    Eigen::MatrixXd b = Eigen::MatrixXd::Zero(n + 3, 2);
+    for (Eigen::Index i = 0; i < n; ++i) {
+        const Sample& s = m_samples[static_cast<std::size_t>(i)];
+        for (Eigen::Index j = 0; j < n; ++j) {
+            a(i, j) = kernel(dist2(s.predicted, m_samples[static_cast<std::size_t>(j)].predicted));
+        }
+        a(i, n) = a(n, i) = 1.0;
+        a(i, n + 1) = a(n + 1, i) = s.predicted.x;
+        a(i, n + 2) = a(n + 2, i) = s.predicted.y;
+        b(i, 0) = s.shift.x;
+        b(i, 1) = s.shift.y;
+    }
+    const Eigen::MatrixXd x = a.fullPivLu().solve(b);
+    for (Eigen::Index i = 0; i < n + 3; ++i) {
+        m_spline.emplace_back(static_cast<float>(x(i, 0)), static_cast<float>(x(i, 1)));
+    }
+    // Points in one place or in a line: no such surface.
+    for (const Sample& s : m_samples) {
+        const glm::vec2 off = spline(s.predicted) - s.shift;
+        if (!(std::abs(off.x) < 1e-4f && std::abs(off.y) < 1e-4f)) {
+            m_spline.clear();
+            return;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -486,7 +515,8 @@ struct ProjectorRefineFunctor {
     float lockedFovValue{50.0f};
 
     int inputs() const { return 9; }  // pos(3) + euler(3) + fov(1) + k1, k2(2)
-    int values() const { return 2 * static_cast<int>(pairs.size()); }
+    // At least as many as inputs, or Eigen refuses; the extra ones are zero.
+    int values() const { return std::max(2 * static_cast<int>(pairs.size()), inputs()); }
 
     int operator()(const Eigen::VectorXd& x, Eigen::VectorXd& fvec) const {
         const glm::vec3 pos(static_cast<float>(x(0)), static_cast<float>(x(1)), static_cast<float>(x(2)));
@@ -503,6 +533,7 @@ struct ProjectorRefineFunctor {
             fvec(2 * i)     = uv ? (uv->x - pairs[i].projectorUV.x) * outputSize.x : 1.0e4;
             fvec(2 * i + 1) = uv ? (uv->y - pairs[i].projectorUV.y) * outputSize.y : 1.0e4;
         }
+        for (auto i = static_cast<Eigen::Index>(2 * pairs.size()); i < fvec.size(); ++i) fvec(i) = 0.0;
         return 0;
     }
 };
@@ -653,6 +684,9 @@ CalibrationResult CalibrationSolver::solveRefine(
     // 7 points (5 redundant residuals is enough), and the user can detect
     // overfitting via the per-point error column + the k1/k2 values in the
     // Apply console line. Auto-lock removed; user-controlled via checkbox.
+    // Except where there is nothing left to fit it to: 4 or 5 points are 8 or 10
+    // numbers for 9 unknowns.
+    lockDistortion = lockDistortion || pairs.size() < 6;
 
     // ===========================================================================
     // Aggressive multi-start: try ~12 seeds covering the parameter space, then
@@ -806,8 +840,12 @@ CalibrationResult CalibrationSolver::solveRefine(
     };
 
     std::vector<CorrespondencePair> kept = pairs;
+    std::vector<std::size_t>        keptIndex(pairs.size());
+    std::iota(keptIndex.begin(), keptIndex.end(), std::size_t{0});
     for (int trim = 0; trim < 3; ++trim) {
-        if (kept.size() < 5) break; // need at least 4 to solve, keep 1 buffer
+        // Any fit gets better with a point less. With this few it says nothing
+        // about the point, only that there are nine unknowns.
+        if (kept.size() < 8) break;
         auto perPoint = computePerPointResiduals(kept, best);
         std::vector<float> sorted = perPoint;
         std::sort(sorted.begin(), sorted.end());
@@ -845,7 +883,10 @@ CalibrationResult CalibrationSolver::solveRefine(
             else break;
         }
 
-        if (trimmedResult.success && trimmedResult.rmsErrorPixels < best.rmsErrorPixels) {
+        if (trimmedResult.success && trimmedResult.rmsErrorPixels < 0.5f * best.rmsErrorPixels) {
+            trimmedResult.leftOut = best.leftOut;
+            trimmedResult.leftOut.push_back(keptIndex[worstIdx]);
+            keptIndex.erase(keptIndex.begin() + static_cast<std::ptrdiff_t>(worstIdx));
             best = trimmedResult;
             kept = trimmed;
         } else {

@@ -118,8 +118,7 @@ public:
                           const QuadSource&, const glm::vec4&) override { return true; }
     void drawOutputSurface(TextureRef, const glm::vec2[4], const glm::vec2[4],
                             const glm::vec4&, float, float, float) override {}
-    void drawMeshTriangle(TextureRef, const glm::vec2[3], const glm::vec2[3],
-                          float, float) override {}
+    void drawMeshTriangles(TextureRef, const ProjectedVertex*, std::size_t, float, float) override {}
     bool drawEffectPass(const TextureRef*, std::size_t, std::uint32_t,
                         const std::uint8_t*, std::size_t,
                         std::uint32_t, std::uint32_t) override { return true; }

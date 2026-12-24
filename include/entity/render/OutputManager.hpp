@@ -8,6 +8,7 @@
 #include "../render/ShowMeshStore.hpp"
 #include <entt/entt.hpp>
 #include <atomic>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -298,6 +299,16 @@ private:
     ShowMeshStore m_showMeshes;
     std::atomic<std::size_t>   m_showMeshCount{0};
     std::atomic<std::uint64_t> m_projectorMeshDraws{0};
+
+    // What a projector output draws for one screen, and what it was made from.
+    // Show thread only.
+    struct ProjectorPicture {
+        std::vector<float>      madeFrom;
+        std::uint64_t           modelEntity{0};
+        std::uint64_t           meshRevision{0};
+        std::vector<ProjectedVertex> vertices;
+    };
+    std::map<std::pair<std::uint64_t, std::uint64_t>, ProjectorPicture> m_projectorPictures;
 
     // Full raster (composition canvas) size
     int32_t m_rasterWidth{1920};
