@@ -251,7 +251,7 @@ CommandPtr SeekToFrameCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SeekToStartCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.editTimeline()) {
+    if (auto* timeline = engine.getTimeline()) {
         timeline->seek(0);
         engine.requestSignalReset();
         return true;
@@ -265,7 +265,7 @@ CommandPtr SeekToStartCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SeekToEndCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.editTimeline()) {
+    if (auto* timeline = engine.getTimeline()) {
         timeline->seek(timeline->getDuration());
         engine.requestSignalReset();
         return true;
@@ -279,7 +279,7 @@ CommandPtr SeekToEndCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool StepForwardCommand::execute(Engine& engine) {
-    auto* timeline = engine.editTimeline();
+    auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
     // Pause if playing
@@ -303,7 +303,7 @@ CommandPtr StepForwardCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool StepBackwardCommand::execute(Engine& engine) {
-    auto* timeline = engine.editTimeline();
+    auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
     // Pause if playing
@@ -5730,7 +5730,7 @@ CommandPtr AssertRemoteRenderOpacityCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool FireCueCommand::execute(Engine& engine) {
-    auto* timeline = engine.editTimeline();
+    auto* timeline = engine.getTimeline();
     if (!timeline) return false;
     const CueTag* cue = timeline->findCueTag(m_number);
     if (!cue) {

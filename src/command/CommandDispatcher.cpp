@@ -272,7 +272,11 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
 
         bool success = false;
         try {
-            success = runOnItsTimeline(engine, *command, [&] { return command->execute(engine); });
+            // The show thread's commands have no timeline of their own, and what
+            // runOnItsTimeline keeps track of belongs to the editor thread.
+            success = affinity == Affinity::Show
+                ? command->execute(engine)
+                : runOnItsTimeline(engine, *command, [&] { return command->execute(engine); });
         } catch (const std::exception& e) {
             std::cerr << "[Command] Exception in " << typeName << ": " << e.what() << std::endl;
             addErrorToResults(std::string("Exception in ") + typeName + ": " + e.what());
