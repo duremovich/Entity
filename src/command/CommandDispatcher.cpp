@@ -458,6 +458,9 @@ void CommandDispatcher::registerBuiltinFactories() {
     // Generative layer commands
     registerFactory("CreateMuncherLayer", CreateMuncherLayerCommand::fromJson);
     registerFactory("CreateTextLayer", CreateTextLayerCommand::fromJson);
+    registerFactory("AssertLayerProperties", AssertLayerPropertiesCommand::fromJson);
+    registerFactory("CreateClipLayer", CreateClipLayerCommand::fromJson);
+    registerFactory("SetTimelineDuration", SetTimelineDurationCommand::fromJson);
     registerFactory("CreateSolidLayer", CreateSolidLayerCommand::fromJson);
     registerFactory("SetSolidColor", SetSolidColorCommand::fromJson);
 

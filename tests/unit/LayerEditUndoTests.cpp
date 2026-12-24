@@ -3,6 +3,7 @@
 
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/command/Commands.hpp"
+#include "entity/command/EntityEdit.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/timeline/Timeline.hpp"
 
@@ -211,4 +212,47 @@ TEST(TransportBlock, IgnoresTransportSentWhileBlocked) {
     d.blockTransport(false);
     d.enqueue(std::make_unique<PlayCommand>());
     EXPECT_EQ(d.getPendingCount(), 3u);
+}
+
+// #139: a drag in the Properties window that has no command of its own.
+TEST(EntityEdit, UndoTouchesOnlyWhatTheEditChanged) {
+    entt::registry registry;
+    const auto e = registry.create();
+    auto& screen = registry.emplace<Screen>(e);
+    screen.renderTargetSlot = 3;
+
+    EntityEdit edit;
+    for (const float x : {1.0f, 2.0f, 5.0f}) {  // three frames of one drag
+        const auto before = EntityEdit::capture(registry, e);
+        screen.position[0] = x;
+        edit.add(before, EntityEdit::capture(registry, e));
+    }
+    ASSERT_FALSE(edit.empty());
+
+    // Not on the undo stack: a gizmo turns the screen, the renderer moves its target.
+    screen.rotation[1] = 90.0f;
+    screen.renderTargetSlot = 7;
+
+    ASSERT_TRUE(edit.apply(registry, e, EntityEdit::Side::Before));
+    EXPECT_EQ(screen.position[0], 0.0f);
+    EXPECT_EQ(screen.rotation[1], 90.0f);
+    EXPECT_EQ(screen.renderTargetSlot, 7u);
+    ASSERT_TRUE(edit.apply(registry, e, EntityEdit::Side::After));
+    EXPECT_EQ(screen.position[0], 5.0f);
+
+    registry.destroy(e);
+    EXPECT_FALSE(edit.apply(registry, e, EntityEdit::Side::Before));
+}
+
+TEST(EntityEdit, DraggedBackToTheStartIsNoEdit) {
+    entt::registry registry;
+    const auto e = registry.create();
+    auto& transform = registry.emplace<Transform>(e);
+    EntityEdit edit;
+    for (const float y : {0.5f, 0.0f}) {
+        const auto before = EntityEdit::capture(registry, e);
+        transform.position.y = y;
+        edit.add(before, EntityEdit::capture(registry, e));
+    }
+    EXPECT_TRUE(edit.empty());
 }

@@ -918,9 +918,9 @@ public:
      * @param filepath Path to the video file
      * @param trackIndex Target track index (0-based)
      * @param position Position on timeline (in microseconds)
-     * @return true if import was successful
+     * @return the new clip, or null
      */
-    bool importVideo(const std::string& filepath, int trackIndex = 0, Timecode position = 0);
+    entt::entity importVideo(const std::string& filepath, int trackIndex = 0, Timecode position = 0);
 
     /**
      * Load and execute a script file.
@@ -1009,9 +1009,9 @@ private:
 
     /**
      * Handle media dropped onto timeline track.
-     * Creates a clip at the specified track and position.
+     * Creates a clip at the specified track and position. Null if it can't.
      */
-    void onMediaDroppedOnTimeline(const std::string& filePath, int trackIndex, Timecode position);
+    entt::entity onMediaDroppedOnTimeline(const std::string& filePath, int trackIndex, Timecode position);
 
     /**
      * Handle new clip creation (from split/duplicate).

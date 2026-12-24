@@ -200,6 +200,7 @@ entity_add_integration_test(effect_blur        effect_blur.json)
 entity_add_integration_test(undo_layer_identity undo_layer_identity.json)
 entity_add_integration_test(undo_clip_render    undo_clip_render.json)
 entity_add_integration_test(undo_managed_media  undo_managed_media.json)
+entity_add_integration_test(undo_create_layers  undo_create_layers.json)
 # Solid layer golden — PASS 1 Kind::Solid fill through the PASS 2 blit.
 entity_add_integration_test(solid_layer_create solid_layer_create.json)
 # Alpha / layer order / effect input decoding. Several captures share one golden
@@ -290,6 +291,9 @@ foreach(hang 0 1)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/integration/CrashDump.cmake
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(${name} PROPERTIES LABELS "integration" TIMEOUT 60)
+    if(ENTITY_ENABLE_ASAN)  # ASan reports the crash itself
+        set_tests_properties(${name} PROPERTIES DISABLED TRUE)
+    endif()
 endforeach()
 
 # Sections persistence round-trip (Phase B — break-points schema).
@@ -502,6 +506,7 @@ if(ENTITY_ENABLE_UI_TESTS)
     # the next script command (runtime/script queue split).
     entity_add_integration_test(ui_stopwatch_clear ui_stopwatch_clear.json)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
+    entity_add_integration_test(ui_properties_undo ui_properties_undo.json)
     entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
     entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
     entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)

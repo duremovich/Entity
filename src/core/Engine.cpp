@@ -528,76 +528,38 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     TimelineWidget* timelineWidget = m_timelineWidget;
     if (timelineWidget) {
         // Set up callback for media dropped onto timeline tracks
+        // Drops are commands, so that undo takes the new layer off again.
+        const auto create = [this]<class C>(std::unique_ptr<C> command) {
+            command->selectCreated();
+            m_commandDispatcher->enqueue(std::move(command));
+        };
         timelineWidget->setMediaDropCallback([this](const std::string& filepath, int trackIndex, Timecode position) {
-            this->onMediaDroppedOnTimeline(filepath, trackIndex, position);
+            m_commandDispatcher->enqueue(
+                std::make_unique<ImportVideoCommand>(filepath, trackIndex, position));
         });
-        timelineWidget->setOALayerDropCallback([this](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
-            // Pre-target the OA layer to the currently-selected Screen or
-            // Prop in Stage. Matches the operator's mental model: "select
-            // the thing I want to animate, then drop an OA layer for it."
-            // Falls back to the first Screen if nothing is selected — and
-            // null if no Screens exist at all (the no-target warning in the
-            // OA panel telegraphs that case).
-            entt::entity target = entt::null;
-            if (m_timeline) {
-                if (entt::entity sel = m_timeline->getSelectedScreen();
-                    sel != entt::null && m_registry.valid(sel)) {
-                    target = sel;
-                } else if (entt::entity selProp = m_timeline->getSelectedProp();
-                           selProp != entt::null && m_registry.valid(selProp)) {
-                    target = selProp;
-                }
-            }
-            if (target == entt::null) {
-                auto screenView = m_registry.view<Screen>();
-                if (!screenView.empty()) target = *screenView.begin();
-            }
-            entt::entity created = this->createObjectAnimationLayer(target, trackIndex, startFrame, duration);
-            if (created != entt::null && m_timeline) {
-                m_timeline->setSelectedClip(created);
-            }
+        timelineWidget->setOALayerDropCallback([this, create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
+            // Drive what is selected on the Stage: "select the thing I want to
+            // animate, then drop an OA layer for it."
+            entt::entity target = m_timeline->getSelectedScreen();
+            if (!m_registry.valid(target)) target = m_timeline->getSelectedProp();
+            auto command = std::make_unique<CreateObjectAnimationLayerCommand>(trackIndex, startFrame, duration);
+            command->setTarget(target);
+            create(std::move(command));
         });
-        timelineWidget->setClipLayerDropCallback([this](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
-            entt::entity created = this->createEmptyClipLayer(trackIndex, startFrame, duration);
-            if (created != entt::null && m_timeline) {
-                m_timeline->setSelectedClip(created);
-            }
+        timelineWidget->setClipLayerDropCallback([create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
+            create(std::make_unique<CreateClipLayerCommand>(trackIndex, startFrame, duration));
         });
-        timelineWidget->setGenerativeLayerDropCallback([this](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
-            // Resolve target screen: first Screen entity in the registry, same
-            // policy as the OA drop callback. The user retargets via Properties
-            // once the panel for generative layers exists.
-            entt::entity target = entt::null;
-            auto screenView = m_registry.view<Screen>();
-            if (!screenView.empty()) target = *screenView.begin();
-            entt::entity created = this->createMuncherLayer(target, trackIndex, startFrame, duration);
-            if (created != entt::null && m_timeline) {
-                m_timeline->setSelectedClip(created);
-            }
+        timelineWidget->setGenerativeLayerDropCallback([create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
+            create(std::make_unique<CreateMuncherLayerCommand>(trackIndex, startFrame, duration));
         });
-        timelineWidget->setTextLayerDropCallback([this](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
-            entt::entity target = entt::null;
-            auto screenView = m_registry.view<Screen>();
-            if (!screenView.empty()) target = *screenView.begin();
-            entt::entity created = this->createTextLayer(target, trackIndex, startFrame, duration);
-            if (created != entt::null && m_timeline) {
-                m_timeline->setSelectedClip(created);
-            }
+        timelineWidget->setTextLayerDropCallback([create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
+            create(std::make_unique<CreateTextLayerCommand>(trackIndex, startFrame, duration));
         });
-        timelineWidget->setSolidLayerDropCallback([this](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
-            entt::entity target = entt::null;
-            auto screenView = m_registry.view<Screen>();
-            if (!screenView.empty()) target = *screenView.begin();
-            entt::entity created = this->createSolidLayer(target, trackIndex, startFrame, duration);
-            if (created != entt::null && m_timeline) {
-                m_timeline->setSelectedClip(created);
-            }
+        timelineWidget->setSolidLayerDropCallback([create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
+            create(std::make_unique<CreateSolidLayerCommand>(trackIndex, startFrame, duration));
         });
-        timelineWidget->setSignalLayerDropCallback([this](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
-            entt::entity created = this->createSignalLayer(trackIndex, startFrame, duration);
-            if (created != entt::null && m_timeline) {
-                m_timeline->setSelectedClip(created);
-            }
+        timelineWidget->setSignalLayerDropCallback([create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
+            create(std::make_unique<CreateSignalLayerCommand>(trackIndex, startFrame, duration));
         });
         // Phase A — ruler-menu cue ops route through the dispatcher.
         timelineWidget->setCommandDispatcher(m_commandDispatcher);
@@ -4628,7 +4590,7 @@ entt::entity Engine::createSolidLayer(entt::entity targetScreen,
     return layerEntity;
 }
 
-void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackIndex, Timecode position) {
+entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackIndex, Timecode position) {
     std::cout << "\n========================================" << std::endl;
     std::cout << "Media Dropped on Timeline" << std::endl;
     std::cout << "========================================" << std::endl;
@@ -4651,7 +4613,7 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
     if (mediaType == MediaType::Unknown) {
         std::cerr << "ERROR: Unsupported media type: " << openPath << std::endl;
         std::cerr << "========================================\n" << std::endl;
-        return;
+        return entt::null;
     }
 
     // Create a new decoder for this clip
@@ -4660,7 +4622,7 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
         std::cerr << "ERROR: Failed to create decoder for media type: "
                   << MediaTypeToString(mediaType) << std::endl;
         std::cerr << "========================================\n" << std::endl;
-        return;
+        return entt::null;
     }
 
     // Open the media file (transcoded if available, else original).
@@ -4668,7 +4630,7 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
     if (result != Result::Success) {
         std::cerr << "ERROR: Failed to open media file: " << filePath << std::endl;
         std::cerr << "========================================\n" << std::endl;
-        return;
+        return entt::null;
     }
 
     std::cout << "Media info:" << std::endl;
@@ -4745,12 +4707,12 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
             return true;  // Invalid track
         }
         auto& checkTrack = m_registry.get<TimelineTrack>(tracks[checkTrackIndex]);
-        for (entt::entity existingClipEntity : checkTrack.layers) {
-            auto* existingClip = m_registry.try_get<Clip>(existingClipEntity);
-            if (!existingClip) continue;
+        for (entt::entity existing : checkTrack.layers) {
+            const auto* layer = m_registry.try_get<Layer>(existing);  // of any kind
+            if (!layer) continue;
 
-            FrameNumber existingStart = existingClip->startFrame;
-            FrameNumber existingEnd = existingClip->startFrame + existingClip->duration;
+            FrameNumber existingStart = layer->startFrame;
+            FrameNumber existingEnd = layer->startFrame + layer->duration;
 
             // Check for overlap: NOT (newEnd <= existingStart OR newStart >= existingEnd)
             if (!(newClipEnd <= existingStart || newClipStart >= existingEnd)) {
@@ -4854,6 +4816,7 @@ void Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackInde
 
     std::cout << "Clip created and added to timeline" << std::endl;
     std::cout << "========================================\n" << std::endl;
+    return clipEntity;
 }
 
 void Engine::syncAudioMasterForSave() {
@@ -5797,24 +5760,25 @@ void Engine::createDefaultScreen() {
               << screen.width << "x" << screen.height << ")" << std::endl;
 }
 
-bool Engine::importVideo(const std::string& filepath, int trackIndex, Timecode position) {
+entt::entity Engine::importVideo(const std::string& filepath, int trackIndex, Timecode position) {
     // This is a public wrapper around the internal onMediaDroppedOnTimeline
     // Check if file exists first
-    if (!std::filesystem::exists(filepath)) {
+    std::error_code ec;
+    if (!std::filesystem::exists(entity::utf8ToPath(filepath), ec) &&
+        !std::filesystem::exists(entity::utf8ToPath(resolveMediaPath(filepath)), ec)) {
         std::cerr << "[Engine] Import failed: file not found: " << filepath << std::endl;
-        return false;
+        return entt::null;
     }
 
     // Validate track index
     const auto& tracks = m_timeline->getTracks();
     if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) {
         std::cerr << "[Engine] Import failed: invalid track index: " << trackIndex << std::endl;
-        return false;
+        return entt::null;
     }
 
     // Call the internal import method
-    onMediaDroppedOnTimeline(filepath, trackIndex, position);
-    return true;
+    return onMediaDroppedOnTimeline(filepath, trackIndex, position);
 }
 
 bool Engine::runScript(const std::string& filepath) {

@@ -53,6 +53,8 @@ struct SignalLayer {
         float        f{0.0f};
         std::string  s;
         bool         isValueBound{false};   // true = replace with mapped output value
+
+        bool operator==(const Arg&) const = default;
     };
 
     // -- Fields ---------------------------------------------------------------

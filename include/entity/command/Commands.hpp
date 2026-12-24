@@ -2,6 +2,7 @@
 
 #include "Command.hpp"
 #include "UndoableCommand.hpp"
+#include "entity/command/EntityEdit.hpp"
 #include "entity/core/ClipClipboard.hpp"
 #include "entity/core/Types.hpp"
 #include "entity/components/Clip.hpp"   // PlaybackMode
@@ -214,7 +215,25 @@ private:
     std::vector<LayerSnapshot> m_right;   // while undone
 };
 
-class DuplicateClipCommand : public UndoableCommand {
+/** Base of the commands that put new layers on the timeline: undo takes them off again. */
+class CreateLayersCommand : public UndoableCommand {
+public:
+    bool undo(Engine& engine) override;
+    bool redo(Engine& engine) override;
+
+    /** Select what was created, as a drop on the timeline does. */
+    void selectCreated() { m_select = true; }
+
+protected:
+    /** Remembers the layer `execute` made. False if there is none. */
+    bool created(Engine& engine, entt::entity layer);
+
+    std::vector<entt::entity>  m_created;
+    std::vector<LayerSnapshot> m_removed;  // while undone
+    bool                       m_select{false};
+};
+
+class DuplicateClipCommand : public CreateLayersCommand {
 public:
     // Duplicate selected clip (default)
     DuplicateClipCommand() = default;
@@ -223,8 +242,6 @@ public:
     explicit DuplicateClipCommand(uint32_t entityId) : m_entityId(entityId) {}
 
     bool execute(Engine& engine) override;
-    bool undo(Engine& engine) override;
-    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "DuplicateClip"; }
     nlohmann::json toJson() const override;
 
@@ -232,8 +249,6 @@ public:
 
 private:
     std::optional<uint32_t> m_entityId;
-    std::vector<entt::entity>  m_created;
-    std::vector<LayerSnapshot> m_removed;  // while undone
 };
 
 // ============================================================================
@@ -281,7 +296,7 @@ private:
     std::optional<uint32_t> m_entityId;
 };
 
-class PasteClipCommand : public UndoableCommand {
+class PasteClipCommand : public CreateLayersCommand {
 public:
     // Default: paste at the playhead on the currently-selected clip's
     // track (falls back to clipboard source-track, then track 0).
@@ -294,8 +309,6 @@ public:
         : m_targetFrame(targetFrame), m_targetTrack(trackIndex) {}
 
     bool execute(Engine& engine) override;
-    bool undo(Engine& engine) override;
-    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "PasteClip"; }
     nlohmann::json toJson() const override;
     static CommandPtr fromJson(const nlohmann::json& j);
@@ -303,9 +316,6 @@ public:
 private:
     std::optional<FrameNumber> m_targetFrame;
     std::optional<int>         m_targetTrack;
-    // A group paste creates several layers; undo removes them as one step.
-    std::vector<entt::entity>  m_created;
-    std::vector<LayerSnapshot> m_removed;  // while undone
 };
 
 // ============================================================================
@@ -410,12 +420,14 @@ private:
 // Media Commands
 // ============================================================================
 
-class ImportVideoCommand : public Command {
+class ImportVideoCommand : public CreateLayersCommand {
 public:
     explicit ImportVideoCommand(std::string filepath, int trackIndex = 0, Timecode position = 0)
         : m_filepath(std::move(filepath)), m_trackIndex(trackIndex), m_position(position) {}
 
     bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    bool redo(Engine& engine) override;
     const char* getTypeName() const override { return "ImportVideo"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
@@ -426,6 +438,13 @@ private:
     std::string m_filepath;
     int m_trackIndex;
     Timecode m_position;
+
+    // The import adds a track when every track is taken, and makes the timeline
+    // longer when the clip doesn't fit.
+    entt::entity  m_newTrack{entt::null};
+    TrackSnapshot m_removedTrack;
+    Timecode      m_durationBefore{0};
+    Timecode      m_durationAfter{0};
 };
 
 // ============================================================================
@@ -1080,6 +1099,43 @@ private:
     int m_clipIndex;
     float m_rotX, m_rotY, m_rotZ;
     std::optional<std::array<float, 3>> m_previousRotation;
+};
+
+/**
+ * Values changed directly in the Properties window: one drag, one typed text, one
+ * click. For widgets that have no command of their own. UI only, not scriptable.
+ */
+class EditPropertiesCommand : public UndoableCommand {
+public:
+    EditPropertiesCommand(entt::entity entity, EntityEdit edit)
+        : m_entity(entity), m_edit(std::move(edit)) {}
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "EditProperties"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Edit properties"; }
+
+private:
+    entt::entity m_entity;
+    EntityEdit   m_edit;
+};
+
+/** JSON: { "type": "SetTimelineDuration", "duration": 60000000 }  (microseconds) */
+class SetTimelineDurationCommand : public UndoableCommand {
+public:
+    explicit SetTimelineDurationCommand(Timecode duration) : m_duration(duration) {}
+    void setPreviousDuration(Timecode previous) { m_previous = previous; }
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "SetTimelineDuration"; }
+    nlohmann::json toJson() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    Timecode                m_duration;
+    std::optional<Timecode> m_previous;
 };
 
 /**
@@ -3424,7 +3480,7 @@ private:
  *   duration         — length in timeline frames
  *   sectionBehavior  — optional "Normal" (default) | "Locked" (Phase 3.8)
  */
-class CreateObjectAnimationLayerCommand : public Command {
+class CreateObjectAnimationLayerCommand : public CreateLayersCommand {
 public:
     CreateObjectAnimationLayerCommand(int trackIndex, FrameNumber startFrame,
                                       FrameNumber duration,
@@ -3432,11 +3488,13 @@ public:
         : m_trackIndex(trackIndex), m_startFrame(startFrame), m_duration(duration)
         , m_sectionBehavior(behavior) {}
 
+    /** A Screen or Prop. Without one: the first screen. */
+    void setTarget(entt::entity target) { m_target = target; }
+
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "CreateObjectAnimationLayer"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
@@ -3444,7 +3502,7 @@ private:
     FrameNumber     m_startFrame;
     FrameNumber     m_duration;
     SectionBehavior m_sectionBehavior{SectionBehavior::Normal};
-    entt::entity    m_createdEntity{entt::null};
+    entt::entity    m_target{entt::null};
 };
 
 // ============================================================================
@@ -3464,7 +3522,7 @@ private:
  *   startFrame — first frame of the layer on the timeline
  *   duration   — length in timeline frames
  */
-class CreateSignalLayerCommand : public Command {
+class CreateSignalLayerCommand : public CreateLayersCommand {
 public:
     CreateSignalLayerCommand(int trackIndex, FrameNumber startFrame,
                              FrameNumber duration)
@@ -3474,14 +3532,12 @@ public:
     const char* getTypeName() const override { return "CreateSignalLayer"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
     int          m_trackIndex;
     FrameNumber  m_startFrame;
     FrameNumber  m_duration;
-    entt::entity m_createdEntity{entt::null};
 };
 
 // ============================================================================
@@ -3599,7 +3655,7 @@ private:
  *   startFrame — first frame of the layer on the timeline
  *   duration   — length in timeline frames
  */
-class CreateMuncherLayerCommand : public Command {
+class CreateMuncherLayerCommand : public CreateLayersCommand {
 public:
     CreateMuncherLayerCommand(int trackIndex, FrameNumber startFrame,
                               FrameNumber duration)
@@ -3609,14 +3665,12 @@ public:
     const char* getTypeName() const override { return "CreateMuncherLayer"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
     int          m_trackIndex;
     FrameNumber  m_startFrame;
     FrameNumber  m_duration;
-    entt::entity m_createdEntity{entt::null};
 };
 
 /**
@@ -3631,7 +3685,7 @@ private:
  *   startFrame — first frame of the layer on the timeline
  *   duration   — length in timeline frames
  */
-class CreateTextLayerCommand : public Command {
+class CreateTextLayerCommand : public CreateLayersCommand {
 public:
     CreateTextLayerCommand(int trackIndex, FrameNumber startFrame,
                            FrameNumber duration)
@@ -3641,14 +3695,33 @@ public:
     const char* getTypeName() const override { return "CreateTextLayer"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
     int          m_trackIndex;
     FrameNumber  m_startFrame;
     FrameNumber  m_duration;
-    entt::entity m_createdEntity{entt::null};
+};
+
+/**
+ * A clip layer without media; it is picked in the Properties window.
+ * JSON: { "type": "CreateClipLayer", "trackIndex": 0, "startFrame": 0, "duration": 300 }
+ */
+class CreateClipLayerCommand : public CreateLayersCommand {
+public:
+    CreateClipLayerCommand(int trackIndex, FrameNumber startFrame, FrameNumber duration)
+        : m_trackIndex(trackIndex), m_startFrame(startFrame), m_duration(duration) {}
+
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "CreateClipLayer"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Create clip layer"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    int         m_trackIndex;
+    FrameNumber m_startFrame;
+    FrameNumber m_duration;
 };
 
 /**
@@ -3663,7 +3736,7 @@ private:
  *   startFrame — first frame of the layer on the timeline
  *   duration   — length in timeline frames
  */
-class CreateSolidLayerCommand : public Command {
+class CreateSolidLayerCommand : public CreateLayersCommand {
 public:
     CreateSolidLayerCommand(int trackIndex, FrameNumber startFrame,
                             FrameNumber duration)
@@ -3673,14 +3746,12 @@ public:
     const char* getTypeName() const override { return "CreateSolidLayer"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
     int          m_trackIndex;
     FrameNumber  m_startFrame;
     FrameNumber  m_duration;
-    entt::entity m_createdEntity{entt::null};
 };
 
 /**
@@ -4712,6 +4783,24 @@ public:
 private:
     int    m_trackIndex;
     size_t m_count;
+};
+
+/**
+ * Assert what the Properties window edits on a layer. Give the fields to check.
+ * JSON: { "type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0,
+ *         "positionX": 0.5, "positionY": 0, "rotation": 0, "scaleX": 1, "scaleY": 1,
+ *         "opacity": 1, "name": "Solid" }
+ */
+class AssertLayerPropertiesCommand : public Command {
+public:
+    explicit AssertLayerPropertiesCommand(nlohmann::json expected);
+    ~AssertLayerPropertiesCommand() override;
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertLayerProperties"; }
+    nlohmann::json toJson() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    std::unique_ptr<nlohmann::json> m_expected;
 };
 
 /**

@@ -48,6 +48,7 @@
 #include "entity/core/ClipPlaybackDiagnostics.hpp"
 #include "entity/project/ProjectManager.hpp"
 #include <imgui.h>
+#include <imgui_internal.h>  // GetActiveID
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <cctype>
@@ -113,6 +114,69 @@ void PropertyWindow::render() {
         ImGui::Text("No timeline available");
         return;
     }
+
+    // Many widgets below write straight into the component. Whatever they change
+    // becomes one undo step per drag, typed text or click, unless the widget
+    // enqueues a command of its own for it.
+    auto& registry = m_timeline->getRegistry();
+    const entt::entity shown   = shownEntity();
+    const EntityEdit::State before = EntityEdit::capture(registry, shown);
+    const Timecode durationBefore  = m_timeline->getDuration();
+    // An edit of something else, left by a click elsewhere.
+    if (m_edited != shown) commitEdit();
+    m_enqueued = false;
+
+    renderContents();
+
+    if (!m_dispatcher) return;
+    m_edited = shown;
+    m_edit.add(before, EntityEdit::capture(registry, shown));
+    if (m_timeline->getDuration() != durationBefore && !m_durationBefore) {
+        m_durationBefore = durationBefore;
+    }
+    if (m_enqueued) {
+        m_edit = {};
+        m_durationBefore.reset();
+    }
+    const ImGuiID active = ImGui::GetActiveID();
+    // A slider jumps to the mouse on the frame it becomes active: that is the
+    // start of its drag, not an edit of its own.
+    if (active == 0 || (m_editActiveId != 0 && active != m_editActiveId)) commitEdit();
+    m_editActiveId = active;
+}
+
+entt::entity PropertyWindow::shownEntity() const {
+    if (m_timeline->getSelectedCueNumber() || m_timeline->getSelectedSectionBreak()) {
+        return entt::null;
+    }
+    // The order of renderContents().
+    for (const entt::entity e : {m_timeline->getSelectedProjector(), m_timeline->getSelectedScreen(),
+                                 m_timeline->getSelectedProp(), m_timeline->getSelectedClip()}) {
+        if (m_timeline->getRegistry().valid(e)) return e;
+    }
+    return entt::null;
+}
+
+void PropertyWindow::enqueue(CommandPtr command) {
+    m_dispatcher->enqueue(std::move(command));
+    m_enqueued = true;
+}
+
+void PropertyWindow::commitEdit() {
+    if (!m_dispatcher) return;
+    if (!m_edit.empty()) {
+        enqueue(std::make_unique<EditPropertiesCommand>(m_edited, std::move(m_edit)));
+    }
+    if (m_durationBefore && *m_durationBefore != m_timeline->getDuration()) {
+        auto command = std::make_unique<SetTimelineDurationCommand>(m_timeline->getDuration());
+        command->setPreviousDuration(*m_durationBefore);
+        enqueue(std::move(command));
+    }
+    m_edit = {};
+    m_durationBefore.reset();
+}
+
+void PropertyWindow::renderContents() {
 
     auto& registry = m_timeline->getRegistry();
 
@@ -250,7 +314,7 @@ void PropertyWindow::render() {
                         auto cmd = std::make_unique<SetClipTargetScreenCommand>(
                             idx->first, idx->second, newScreenName);
                         cmd->setPreviousScreenName(prevName);
-                        m_dispatcher->enqueue(std::move(cmd));
+                        enqueue(std::move(cmd));
                     }
                 }
             }
@@ -367,13 +431,13 @@ void PropertyWindow::renderTransformSection() {
                     m_preEditRotZ.keyframeFrame,
                     transform->rotation.z);
                 cmd->setPreviousValue(m_preEditRotZ.keyframeValue);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             } else {
                 auto cmd = std::make_unique<SetClipRotationCommand>(
                     idx->first, idx->second,
                     transform->rotation.x, transform->rotation.y, transform->rotation.z);
                 cmd->setPreviousRotation(transform->rotation.x, transform->rotation.y, m_preEditRotZ.scalarValue);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
     }
@@ -392,7 +456,7 @@ void PropertyWindow::renderTransformSection() {
     // twirl-down scale rows honor the same flag and it survives a project reload.
     bool uniformScale = registry.get_or_emplace<ScaleLock>(selectedClip).uniform;
     if (ImGui::Checkbox("Uniform Scale", &uniformScale) && m_dispatcher) {
-        m_dispatcher->enqueue(
+        enqueue(
             std::make_unique<SetScaleLockCommand>(selectedClip, uniformScale));
     }
 
@@ -497,12 +561,12 @@ void PropertyWindow::renderLayerSection() {
                     m_preEditOpacity.keyframeFrame,
                     layer->opacity);
                 cmd->setPreviousValue(m_preEditOpacity.keyframeValue);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             } else {
                 auto cmd = std::make_unique<SetClipOpacityCommand>(
                     idx->first, idx->second, layer->opacity);
                 cmd->setPreviousOpacity(m_preEditOpacity.scalarValue);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
     }
@@ -534,7 +598,7 @@ void PropertyWindow::renderLayerSection() {
             if (auto idx = findClipIndices(m_timeline, selectedClip)) {
                 auto cmd = std::make_unique<SetClipBlendModeCommand>(idx->first, idx->second, next);
                 cmd->setPreviousMode(prev);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
     }
@@ -674,7 +738,7 @@ void PropertyWindow::renderPlaybackSection() {
             if (auto idx = findClipIndices(m_timeline, selectedClip)) {
                 auto cmd = std::make_unique<SetClipPlaybackModeCommand>(idx->first, idx->second, next);
                 cmd->setPreviousMode(prev);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
     }
@@ -762,7 +826,7 @@ void PropertyWindow::renderPlaybackSection() {
                             if (!isCurrent) {
                                 if (auto idx = findClipIndices(m_timeline, selectedClip)) {
                                     if (m_dispatcher) {
-                                        m_dispatcher->enqueue(std::make_unique<SetClipMediaCommand>(
+                                        enqueue(std::make_unique<SetClipMediaCommand>(
                                             idx->first, idx->second, p.path));
                                     }
                                 }
@@ -819,7 +883,7 @@ void PropertyWindow::renderPlaybackSection() {
                 auto cmd = std::make_unique<SetClipSectionBehaviorCommand>(
                     idx->first, idx->second, next);
                 cmd->setPreviousBehavior(prev);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
     }
@@ -867,7 +931,7 @@ void PropertyWindow::renderClipInfo() {
             auto cmd = std::make_unique<SetClipMediaStartFrameCommand>(
                 idx->first, idx->second, clip->mediaStartFrame);
             cmd->setPreviousMediaStartFrame(m_preEditMediaStartFrame);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
     }
 
@@ -900,7 +964,7 @@ void PropertyWindow::renderClipInfo() {
             auto cmd = std::make_unique<SetClipMediaOutFrameCommand>(
                 idx->first, idx->second, clip->mediaOutFrame);
             cmd->setPreviousMediaOutFrame(m_preEditMediaOutFrame);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
     }
 
@@ -921,7 +985,7 @@ void PropertyWindow::renderClipInfo() {
             auto cmd = std::make_unique<SetClipLeadFramesCommand>(
                 idx->first, idx->second, clip->leadFrames);
             cmd->setPreviousLeadFrames(m_preEditLeadFrames);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
     }
 
@@ -942,7 +1006,7 @@ void PropertyWindow::renderClipInfo() {
             auto cmd = std::make_unique<SetClipDurationCommand>(
                 idx->first, idx->second, clip->duration);
             cmd->setPreviousDuration(m_preEditDuration);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
     }
 
@@ -1057,7 +1121,7 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
         ui::renderEffectKindMenu(m_effectKindRegistry,
             [&](const effects::EffectKind& k) {
                 if (m_dispatcher) {
-                    m_dispatcher->enqueue(std::make_unique<AddEffectCommand>(
+                    enqueue(std::make_unique<AddEffectCommand>(
                         layerEntity, k.stableId));
                 }
             });
@@ -1096,7 +1160,7 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
                             static_cast<int>(chain->connections.size()));
         ImGui::SameLine();
         if (ImGui::SmallButton("Reset to linear stack") && m_dispatcher) {
-            m_dispatcher->enqueue(std::make_unique<SetEffectGraphTopologyCommand>(
+            enqueue(std::make_unique<SetEffectGraphTopologyCommand>(
                 layerEntity, std::vector<EffectConnection>{}, entt::null));
         }
     } else {
@@ -1127,7 +1191,7 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
         if (ImGui::Checkbox("##fx_enabled", &enabled) && m_dispatcher) {
             auto cmd = std::make_unique<SetEffectEnabledCommand>(fxEnt, enabled);
             cmd->setPreviousEnabled(fx->enabled);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
         ImGui::SameLine();
         // SetNextItemAllowOverlap lets the X SmallButton below claim its
@@ -1150,7 +1214,7 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
             ImGui::SetTooltip("Ordering is edited in the Effect Graph for this layer");
         }
         if ((moveUp || moveDown) && m_dispatcher && !graphDriven) {
-            m_dispatcher->enqueue(std::make_unique<ReorderEffectCommand>(
+            enqueue(std::make_unique<ReorderEffectCommand>(
                 layerEntity, static_cast<int>(i),
                 static_cast<int>(moveUp ? i - 1 : i + 1)));
         }
@@ -1306,12 +1370,12 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
                                 fxEnt, m_preEditEffect.paramName,
                                 m_preEditEffect.keyframeFrame, v);
                             cmd->setPreviousValue(m_preEditEffect.keyframeValue);
-                            m_dispatcher->enqueue(std::move(cmd));
+                            enqueue(std::move(cmd));
                         } else {
                             auto cmd = std::make_unique<SetEffectFloatParamCommand>(
                                 fxEnt, schema.name, v);
                             cmd->setPreviousValue(m_preEditEffect.scalarValue);
-                            m_dispatcher->enqueue(std::move(cmd));
+                            enqueue(std::move(cmd));
                         }
                     }
                     ImGui::PopID();
@@ -1320,7 +1384,7 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
         }
 
         if (deleteClicked && m_dispatcher) {
-            m_dispatcher->enqueue(
+            enqueue(
                 std::make_unique<RemoveEffectCommand>(layerEntity, fxEnt));
         }
 
@@ -1417,7 +1481,7 @@ void PropertyWindow::renderNonFloatEffectParam(entt::entity effectEntity,
             auto cmd = std::make_unique<SetEffectParamCommand>(
                 effectEntity, schema.name, edited);
             cmd->setPreviousValue(stored);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
         stored = edited;
     } else {
@@ -1439,7 +1503,7 @@ void PropertyWindow::renderNonFloatEffectParam(entt::entity effectEntity,
                 m_preEditEffect.paramName == schema.name) {
                 cmd->setPreviousValue(m_preEditEffect.paramValue);
             }
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
     }
 
@@ -1754,7 +1818,7 @@ void PropertyWindow::renderOAValueRow(entt::entity oaEntity,
                 idx->first, idx->second,
                 property, m_preEditOA.frame, currentVal);
             cmd->setPreviousValue(m_preEditOA.keyframeValue);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
         m_preEditOA.valid = false;
     }
@@ -1938,7 +2002,7 @@ void PropertyWindow::renderKeyframeControls(AnimatableProperty property, const c
     if (ImGui::SmallButton(hasKeyframes ? "(*)" : "( )")) {
         if (hasKeyframes && m_dispatcher) {
             if (auto idx = findClipIndices(m_timeline, selectedClip)) {
-                m_dispatcher->enqueue(std::make_unique<ClearPropertyKeyframesCommand>(
+                enqueue(std::make_unique<ClearPropertyKeyframesCommand>(
                     idx->first, idx->second, property, currentValue));
             }
         } else if (clipFrame >= 0) {
@@ -2050,10 +2114,10 @@ void PropertyWindow::renderEffectKeyframeControls(
     ImGui::PushStyleColor(ImGuiCol_Text, stopwatchColor);
     if (ImGui::SmallButton(hasKeyframes ? "(*)" : "( )")) {
         if (hasKeyframes && m_dispatcher) {
-            m_dispatcher->enqueue(std::make_unique<ClearEffectParamKeyframesCommand>(
+            enqueue(std::make_unique<ClearEffectParamKeyframesCommand>(
                 effectEntity, schema.name, currentValue));
         } else if (localFrame >= 0 && m_dispatcher) {
-            m_dispatcher->enqueue(std::make_unique<UpsertEffectKeyframeCommand>(
+            enqueue(std::make_unique<UpsertEffectKeyframeCommand>(
                 effectEntity, schema.name, localFrame, currentValue));
         }
     }
@@ -2092,10 +2156,10 @@ void PropertyWindow::renderEffectKeyframeControls(
     if (ImGui::SmallButton("<>")) {
         if (localFrame >= 0 && m_dispatcher) {
             if (hasKeyframeAtCurrentFrame) {
-                m_dispatcher->enqueue(std::make_unique<RemoveEffectKeyframeCommand>(
+                enqueue(std::make_unique<RemoveEffectKeyframeCommand>(
                     effectEntity, schema.name, localFrame));
             } else {
-                m_dispatcher->enqueue(std::make_unique<UpsertEffectKeyframeCommand>(
+                enqueue(std::make_unique<UpsertEffectKeyframeCommand>(
                     effectEntity, schema.name, localFrame, currentValue));
             }
         }
@@ -2565,7 +2629,7 @@ void PropertyWindow::renderCueProperties() {
         auto cmd = std::make_unique<EditCueCommand>(
             selectedNumber, editNumber, newFrame, std::string(editLabel));
         if (snapshotValid) cmd->setPreviousState(preEditSnapshot);
-        m_dispatcher->enqueue(std::move(cmd));
+        enqueue(std::move(cmd));
         snapshotValid = false;
 
         // The cue's number may have changed; track the new key so the panel
@@ -2603,11 +2667,11 @@ void PropertyWindow::renderCueProperties() {
     ImGui::Separator();
 
     if (ImGui::Button("Fire Cue") && m_dispatcher) {
-        m_dispatcher->enqueue(std::make_unique<FireCueCommand>(selectedNumber));
+        enqueue(std::make_unique<FireCueCommand>(selectedNumber));
     }
     ImGui::SameLine();
     if (ImGui::Button("Delete Cue") && m_dispatcher) {
-        m_dispatcher->enqueue(std::make_unique<RemoveCueCommand>(selectedNumber));
+        enqueue(std::make_unique<RemoveCueCommand>(selectedNumber));
         m_timeline->setSelectedCueNumber(std::nullopt);
     }
 
@@ -2677,7 +2741,7 @@ void PropertyWindow::renderSectionBreakProperties() {
         auto cmd = std::make_unique<EditSectionBreakCommand>(
             selFrame, newFrame, packColor(), editFadeSeconds);
         if (snapshotValid) cmd->setPreviousState(preEditSnapshot);
-        m_dispatcher->enqueue(std::move(cmd));
+        enqueue(std::move(cmd));
         snapshotValid = false;
         if (newFrame != selFrame) {
             m_timeline->setSelectedSectionBreak(newFrame);
@@ -2709,11 +2773,11 @@ void PropertyWindow::renderSectionBreakProperties() {
 
     ImGui::Separator();
     if (ImGui::Button("Jump to Break") && m_dispatcher) {
-        m_dispatcher->enqueue(std::make_unique<SeekCommand>(selFrame));
+        enqueue(std::make_unique<SeekCommand>(selFrame));
     }
     ImGui::SameLine();
     if (ImGui::Button("Delete Break") && m_dispatcher) {
-        m_dispatcher->enqueue(std::make_unique<RemoveSectionBreakCommand>(selFrame));
+        enqueue(std::make_unique<RemoveSectionBreakCommand>(selFrame));
         m_timeline->setSelectedSectionBreak(std::nullopt);
     }
 
@@ -2807,7 +2871,7 @@ void PropertyWindow::renderOALayerProperties(entt::entity entity) {
                 auto cmd = std::make_unique<SetLayerStartFrameCommand>(
                     idx->first, idx->second, lay->startFrame);
                 cmd->setPreviousStartFrame(m_preEditLayerStartFrame);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
 
@@ -2826,7 +2890,7 @@ void PropertyWindow::renderOALayerProperties(entt::entity entity) {
                 auto cmd = std::make_unique<SetLayerDurationCommand>(
                     idx->first, idx->second, lay->duration);
                 cmd->setPreviousDuration(m_preEditLayerDuration);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
 
@@ -2979,7 +3043,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                 auto cmd = std::make_unique<SetLayerStartFrameCommand>(
                     idx->first, idx->second, lay->startFrame);
                 cmd->setPreviousStartFrame(m_preEditLayerStartFrame);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
 
@@ -2998,7 +3062,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                 auto cmd = std::make_unique<SetLayerDurationCommand>(
                     idx->first, idx->second, lay->duration);
                 cmd->setPreviousDuration(m_preEditLayerDuration);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
     }
@@ -3044,7 +3108,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
             ImGui::Spacing();
             bool uniformScale = registry.get_or_emplace<ScaleLock>(entity).uniform;
             if (ImGui::Checkbox("Uniform Scale", &uniformScale) && m_dispatcher) {
-                m_dispatcher->enqueue(
+                enqueue(
                     std::make_unique<SetScaleLockCommand>(entity, uniformScale));
             }
 
@@ -3163,7 +3227,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
             auto cmd = std::make_unique<SetGenerativeRenderSizeCommand>(
                 entity, gen->renderWidth, gen->renderHeight);
             cmd->setPreviousSize(prevW, gen->renderHeight);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
         ImGui::SetNextItemWidth(-1);
         if (entity::ui::DragInt("Height", &h, 1.0f, 16, 4320)) {
@@ -3175,7 +3239,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
             auto cmd = std::make_unique<SetGenerativeRenderSizeCommand>(
                 entity, gen->renderWidth, gen->renderHeight);
             cmd->setPreviousSize(gen->renderWidth, prevH);
-            m_dispatcher->enqueue(std::move(cmd));
+            enqueue(std::move(cmd));
         }
         // Size presets. "Match Screen" reads the target screen's pixel size.
         {
@@ -3183,7 +3247,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                 if ((gen->renderWidth == w && gen->renderHeight == h) || !m_dispatcher) return;
                 auto cmd = std::make_unique<SetGenerativeRenderSizeCommand>(entity, w, h);
                 cmd->setPreviousSize(gen->renderWidth, gen->renderHeight);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
                 gen->renderWidth  = w;   // optimistic; command re-applies
                 gen->renderHeight = h;
                 if (auto* tls = registry.try_get<TextLayerState>(entity)) tls->dirty = true;
@@ -3220,7 +3284,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                     entity, sls->color[0], sls->color[1], sls->color[2], sls->color[3]);
                 cmd->setPreviousColor(m_preEditSolidColor[0], m_preEditSolidColor[1],
                                       m_preEditSolidColor[2], m_preEditSolidColor[3]);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
             ImGui::SameLine();
             ImGui::TextDisabled("Color");
@@ -3248,7 +3312,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                 if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {
                     auto cmd = std::make_unique<SetTextContentCommand>(entity, tls->text);
                     cmd->setPreviousText(m_preEditTextContent);
-                    m_dispatcher->enqueue(std::move(cmd));
+                    enqueue(std::move(cmd));
                 }
             }
 
@@ -3283,7 +3347,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                         auto cmd = std::make_unique<SetTextFontCommand>(
                             entity, tls->fontFamily);
                         cmd->setPreviousFont(prevFont);
-                        m_dispatcher->enqueue(std::move(cmd));
+                        enqueue(std::move(cmd));
                     }
                 }
             }
@@ -3300,7 +3364,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                 if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {
                     auto cmd = std::make_unique<SetTextFontSizeCommand>(entity, tls->fontSize);
                     cmd->setPreviousFontSize(m_preEditTextFontSize);
-                    m_dispatcher->enqueue(std::move(cmd));
+                    enqueue(std::move(cmd));
                 }
             }
 
@@ -3324,7 +3388,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                     cmd->setPreviousColor(
                         m_preEditTextColorR, m_preEditTextColorG,
                         m_preEditTextColorB, m_preEditTextColorA);
-                    m_dispatcher->enqueue(std::move(cmd));
+                    enqueue(std::move(cmd));
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("Color");
@@ -3346,7 +3410,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                         auto cmd = std::make_unique<SetTextAlignmentCommand>(
                             entity, static_cast<uint8_t>(alignIdx));
                         cmd->setPreviousAlignment(prev);
-                        m_dispatcher->enqueue(std::move(cmd));
+                        enqueue(std::move(cmd));
                     }
                 }
             }
@@ -3362,7 +3426,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                     if (m_dispatcher) {
                         auto cmd = std::make_unique<SetTextBoldCommand>(entity, bold);
                         cmd->setPreviousBold(!bold);
-                        m_dispatcher->enqueue(std::move(cmd));
+                        enqueue(std::move(cmd));
                     }
                 }
                 ImGui::SameLine();
@@ -3373,7 +3437,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                     if (m_dispatcher) {
                         auto cmd = std::make_unique<SetTextItalicCommand>(entity, italic);
                         cmd->setPreviousItalic(!italic);
-                        m_dispatcher->enqueue(std::move(cmd));
+                        enqueue(std::move(cmd));
                     }
                 }
             }
@@ -3446,7 +3510,7 @@ void PropertyWindow::renderSignalLayerProperties(entt::entity entity) {
                 auto cmd = std::make_unique<SetLayerStartFrameCommand>(
                     idx->first, idx->second, lay->startFrame);
                 cmd->setPreviousStartFrame(m_preEditLayerStartFrame);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
 
@@ -3465,7 +3529,7 @@ void PropertyWindow::renderSignalLayerProperties(entt::entity entity) {
                 auto cmd = std::make_unique<SetLayerDurationCommand>(
                     idx->first, idx->second, lay->duration);
                 cmd->setPreviousDuration(m_preEditLayerDuration);
-                m_dispatcher->enqueue(std::move(cmd));
+                enqueue(std::move(cmd));
             }
         }
     }
@@ -3647,7 +3711,7 @@ void PropertyWindow::renderAudioSection(entt::entity clipEntity) {
     if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {
         auto cmd = std::make_unique<SetAudioSourceGainCommand>(clipEntity, src->gain);
         cmd->setPreviousGain(m_preEditAudioGain);
-        m_dispatcher->enqueue(std::move(cmd));
+        enqueue(std::move(cmd));
     }
     ImGui::SameLine();
     ImGui::TextUnformatted("Gain");
@@ -3658,7 +3722,7 @@ void PropertyWindow::renderAudioSection(entt::entity clipEntity) {
         auto cmd = std::make_unique<SetAudioSourceMuteCommand>(clipEntity, mute);
         cmd->setPreviousMute(src->mute);
         src->mute = mute;
-        m_dispatcher->enqueue(std::move(cmd));
+        enqueue(std::move(cmd));
     }
     ImGui::SameLine();
     bool solo = src->solo;
@@ -3666,7 +3730,7 @@ void PropertyWindow::renderAudioSection(entt::entity clipEntity) {
         auto cmd = std::make_unique<SetAudioSourceSoloCommand>(clipEntity, solo);
         cmd->setPreviousSolo(src->solo);
         src->solo = solo;
-        m_dispatcher->enqueue(std::move(cmd));
+        enqueue(std::move(cmd));
     }
 }
 
@@ -3685,7 +3749,7 @@ void PropertyWindow::renderRemoteControlSection(entt::entity layerEntity) {
     if (!rp) {
         const bool canPatch = idx.has_value() && m_dispatcher;
         if (ImGui::Button("Patch to Remote Control", ImVec2(-1, 0)) && canPatch) {
-            m_dispatcher->enqueue(std::make_unique<PatchLayerRemoteCommand>(
+            enqueue(std::make_unique<PatchLayerRemoteCommand>(
                 idx->first, idx->second));
         }
         return;
@@ -3702,7 +3766,7 @@ void PropertyWindow::renderRemoteControlSection(entt::entity layerEntity) {
     if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher && idx) {
         std::string newId(idBuf);
         if (newId != rp->patchId) {
-            m_dispatcher->enqueue(std::make_unique<RenameRemotePatchCommand>(
+            enqueue(std::make_unique<RenameRemotePatchCommand>(
                 idx->first, idx->second, std::move(newId)));
         }
     }
@@ -3710,7 +3774,7 @@ void PropertyWindow::renderRemoteControlSection(entt::entity layerEntity) {
     // Armed-by-default (undoable config, persisted in project).
     bool armed = rp->armedByDefault;
     if (ImGui::Checkbox("Armed by default", &armed) && m_dispatcher && idx) {
-        m_dispatcher->enqueue(std::make_unique<SetRemotePatchArmedCommand>(
+        enqueue(std::make_unique<SetRemotePatchArmedCommand>(
             idx->first, idx->second, armed));
     }
 
@@ -3751,7 +3815,7 @@ void PropertyWindow::renderRemoteControlSection(entt::entity layerEntity) {
     }
 
     if (ImGui::Button("Unpatch", ImVec2(-1, 0)) && m_dispatcher && idx) {
-        m_dispatcher->enqueue(std::make_unique<UnpatchLayerRemoteCommand>(
+        enqueue(std::make_unique<UnpatchLayerRemoteCommand>(
             idx->first, idx->second));
     }
 }

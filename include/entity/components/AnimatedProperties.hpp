@@ -84,6 +84,7 @@ struct Keyframe {
     bool operator<(const Keyframe& other) const {
         return frame < other.frame;
     }
+    bool operator==(const Keyframe&) const = default;
 };
 
 /**
@@ -93,6 +94,8 @@ struct KeyframeTrack {
     AnimatableProperty property{AnimatableProperty::PositionX};
     std::vector<Keyframe> keyframes;
     bool enabled{true};             // Track can be muted
+
+    bool operator==(const KeyframeTrack&) const = default;
 
     /**
      * Add a keyframe, maintaining sorted order

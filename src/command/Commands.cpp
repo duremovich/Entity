@@ -513,6 +513,26 @@ CommandPtr SplitClipCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<SplitClipCommand>();
 }
 
+bool CreateLayersCommand::created(Engine& engine, entt::entity layer) {
+    if (layer == entt::null) return false;
+    m_created = {layer};
+    if (m_select && engine.getTimeline()) engine.getTimeline()->setSelectedClip(layer);
+    return true;
+}
+
+bool CreateLayersCommand::undo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline) return false;
+    m_removed = removeLayers(*timeline, m_created);
+    timeline->setSelectedClip(entt::null);
+    return !m_removed.empty();
+}
+
+bool CreateLayersCommand::redo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    return timeline && restoreLayers(*timeline, m_removed);
+}
+
 bool DuplicateClipCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
@@ -534,19 +554,6 @@ bool DuplicateClipCommand::execute(Engine& engine) {
     timeline->setSelectedClip(copy);
     m_created = {copy};
     return true;
-}
-
-bool DuplicateClipCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) return false;
-    m_removed = removeLayers(*timeline, m_created);
-    timeline->setSelectedClip(entt::null);
-    return !m_removed.empty();
-}
-
-bool DuplicateClipCommand::redo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
-    return timeline && restoreLayers(*timeline, m_removed);
 }
 
 nlohmann::json DuplicateClipCommand::toJson() const {
@@ -665,7 +672,32 @@ CommandPtr DeleteClipsCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool ImportVideoCommand::execute(Engine& engine) {
-    return engine.importVideo(m_filepath, m_trackIndex, m_position);
+    auto* timeline = engine.getTimeline();
+    if (!timeline) return false;
+    const size_t tracksBefore = timeline->getTracks().size();
+    m_durationBefore = timeline->getDuration();
+    if (!created(engine, engine.importVideo(m_filepath, m_trackIndex, m_position))) return false;
+    if (timeline->getTracks().size() > tracksBefore) m_newTrack = timeline->getTracks().back();
+    m_durationAfter = timeline->getDuration();
+    return true;
+}
+
+// The file stays in the media bin.
+bool ImportVideoCommand::undo(Engine& engine) {
+    if (!CreateLayersCommand::undo(engine)) return false;
+    auto* timeline = engine.getTimeline();
+    const auto* track = engine.getRegistry().try_get<TimelineTrack>(m_newTrack);
+    if (track && track->layers.empty()) m_removedTrack = timeline->removeTrack(m_newTrack);
+    if (timeline->getDuration() == m_durationAfter) timeline->setDuration(m_durationBefore);
+    return true;
+}
+
+bool ImportVideoCommand::redo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline) return false;
+    if (m_removedTrack.valid() && !timeline->restoreTrack(m_removedTrack)) return false;
+    if (timeline->getDuration() == m_durationBefore) timeline->setDuration(m_durationAfter);
+    return CreateLayersCommand::redo(engine);
 }
 
 nlohmann::json ImportVideoCommand::toJson() const {
@@ -1368,8 +1400,8 @@ bool AddTrackCommand::execute(Engine& engine) {
 bool AddTrackCommand::undo(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline || pinTrack(engine, m_trackPin, -1, "AddTrack") == entt::null) return false;
-    // Importing media isn't undoable, so the track can have content that this
-    // undo would silently take along.
+    // Everything that puts a layer on a track is undone before this. Should one
+    // be left all the same, don't silently take it along.
     if (!engine.getRegistry().get<TimelineTrack>(m_trackPin).layers.empty()) {
         std::cerr << "[AddTrack] not undone: the track has layers on it" << std::endl;
         return false;
@@ -2098,6 +2130,41 @@ namespace {
 // Defined further down this file, in the same (anonymous) namespace.
 entt::entity resolveLayer(Engine& engine, int trackIndex, int clipIndex);
 }  // namespace
+
+bool EditPropertiesCommand::execute(Engine& engine) {
+    return m_edit.apply(engine.getRegistry(), m_entity, EntityEdit::Side::After);
+}
+
+bool EditPropertiesCommand::undo(Engine& engine) {
+    return m_edit.apply(engine.getRegistry(), m_entity, EntityEdit::Side::Before);
+}
+
+nlohmann::json EditPropertiesCommand::toJson() const {
+    return {{"type", "EditProperties"}};
+}
+
+bool SetTimelineDurationCommand::execute(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline || m_duration <= 0) return false;
+    if (!m_previous) m_previous = timeline->getDuration();
+    timeline->setDuration(m_duration);
+    return true;
+}
+
+bool SetTimelineDurationCommand::undo(Engine& engine) {
+    auto* timeline = engine.getTimeline();
+    if (!timeline || !m_previous) return false;
+    timeline->setDuration(*m_previous);
+    return true;
+}
+
+nlohmann::json SetTimelineDurationCommand::toJson() const {
+    return {{"type", "SetTimelineDuration"}, {"duration", m_duration}};
+}
+
+CommandPtr SetTimelineDurationCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetTimelineDurationCommand>(j.value("duration", Timecode{0}));
+}
 
 bool SetClipScaleCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
@@ -6478,31 +6545,31 @@ bool CreateObjectAnimationLayerCommand::execute(Engine& engine) {
     // Resolve target: first Screen entity in the registry. The user can
     // reassign to any Screen/Prop via the Properties panel after creation.
     auto& registry = engine.getRegistry();
-    entt::entity targetEntity = entt::null;
+    entt::entity targetEntity = registry.valid(m_target) ? m_target : entt::entity{entt::null};
     auto screenView = registry.view<Screen>();
-    if (!screenView.empty()) {
+    if (targetEntity == entt::null && !screenView.empty()) {
         targetEntity = *screenView.begin();
     }
 
-    m_createdEntity = engine.createObjectAnimationLayer(targetEntity,
+    const entt::entity layer = engine.createObjectAnimationLayer(targetEntity,
                                                         m_trackIndex,
                                                         m_startFrame,
                                                         m_duration);
-    if (m_createdEntity == entt::null) {
+    if (!created(engine, layer)) {
         std::cerr << "[CreateObjectAnimationLayer] FAIL: createObjectAnimationLayer returned null"
                   << std::endl;
         return false;
     }
     // Apply optional sectionBehavior (default Normal — no registry touch needed).
     if (m_sectionBehavior != SectionBehavior::Normal) {
-        auto& oal = engine.getRegistry().get<ObjectAnimationLayer>(m_createdEntity);
+        auto& oal = engine.getRegistry().get<ObjectAnimationLayer>(layer);
         oal.sectionBehavior = m_sectionBehavior;
     }
     std::cout << "[CreateObjectAnimationLayer] OK track=" << m_trackIndex
               << " start=" << m_startFrame
               << " duration=" << m_duration
               << " behavior=" << (m_sectionBehavior == SectionBehavior::Locked ? "Locked" : "Normal")
-              << " entity=" << static_cast<uint32_t>(m_createdEntity)
+              << " entity=" << static_cast<uint32_t>(layer)
               << " target=" << (targetEntity != entt::null
                                   ? std::to_string(static_cast<uint32_t>(targetEntity))
                                   : "none")
@@ -6547,18 +6614,18 @@ bool CreateMuncherLayerCommand::execute(Engine& engine) {
         targetEntity = *screenView.begin();
     }
 
-    m_createdEntity = engine.createMuncherLayer(targetEntity,
+    const entt::entity layer = engine.createMuncherLayer(targetEntity,
                                                 m_trackIndex,
                                                 m_startFrame,
                                                 m_duration);
-    if (m_createdEntity == entt::null) {
+    if (!created(engine, layer)) {
         std::cerr << "[CreateMuncherLayer] FAIL: createMuncherLayer returned null" << std::endl;
         return false;
     }
     std::cout << "[CreateMuncherLayer] OK track=" << m_trackIndex
               << " start=" << m_startFrame
               << " duration=" << m_duration
-              << " entity=" << static_cast<uint32_t>(m_createdEntity)
+              << " entity=" << static_cast<uint32_t>(layer)
               << " target=" << (targetEntity != entt::null
                                   ? std::to_string(static_cast<uint32_t>(targetEntity))
                                   : "none")
@@ -6600,18 +6667,18 @@ bool CreateTextLayerCommand::execute(Engine& engine) {
         targetEntity = *screenView.begin();
     }
 
-    m_createdEntity = engine.createTextLayer(targetEntity,
+    const entt::entity layer = engine.createTextLayer(targetEntity,
                                              m_trackIndex,
                                              m_startFrame,
                                              m_duration);
-    if (m_createdEntity == entt::null) {
+    if (!created(engine, layer)) {
         std::cerr << "[CreateTextLayer] FAIL: createTextLayer returned null" << std::endl;
         return false;
     }
     std::cout << "[CreateTextLayer] OK track=" << m_trackIndex
               << " start=" << m_startFrame
               << " duration=" << m_duration
-              << " entity=" << static_cast<uint32_t>(m_createdEntity)
+              << " entity=" << static_cast<uint32_t>(layer)
               << " target=" << (targetEntity != entt::null
                                   ? std::to_string(static_cast<uint32_t>(targetEntity))
                                   : "none")
@@ -6639,6 +6706,23 @@ CommandPtr CreateTextLayerCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<CreateTextLayerCommand>(trackIndex, start, duration);
 }
 
+bool CreateClipLayerCommand::execute(Engine& engine) {
+    return created(engine, engine.createEmptyClipLayer(m_trackIndex, m_startFrame, m_duration));
+}
+
+nlohmann::json CreateClipLayerCommand::toJson() const {
+    return {{"type", "CreateClipLayer"},
+            {"trackIndex", m_trackIndex},
+            {"startFrame", m_startFrame},
+            {"duration", m_duration}};
+}
+
+CommandPtr CreateClipLayerCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<CreateClipLayerCommand>(j.value("trackIndex", 0),
+                                                    j.value("startFrame", FrameNumber{0}),
+                                                    j.value("duration", FrameNumber{300}));
+}
+
 // ============================================================================
 // CreateSolidLayerCommand
 // ============================================================================
@@ -6653,18 +6737,18 @@ bool CreateSolidLayerCommand::execute(Engine& engine) {
         targetEntity = *screenView.begin();
     }
 
-    m_createdEntity = engine.createSolidLayer(targetEntity,
+    const entt::entity layer = engine.createSolidLayer(targetEntity,
                                               m_trackIndex,
                                               m_startFrame,
                                               m_duration);
-    if (m_createdEntity == entt::null) {
+    if (!created(engine, layer)) {
         std::cerr << "[CreateSolidLayer] FAIL: createSolidLayer returned null" << std::endl;
         return false;
     }
     std::cout << "[CreateSolidLayer] OK track=" << m_trackIndex
               << " start=" << m_startFrame
               << " duration=" << m_duration
-              << " entity=" << static_cast<uint32_t>(m_createdEntity)
+              << " entity=" << static_cast<uint32_t>(layer)
               << std::endl;
     return true;
 }
@@ -7894,33 +7978,38 @@ CommandPtr CopyClipCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool CutClipCommand::execute(Engine& engine) {
-    entt::entity target = targetOrSelection(engine, m_entityId);
-    if (target == entt::null) {
+    auto* timeline = engine.getTimeline();
+    auto* dispatcher = engine.getCommandDispatcher();
+    if (!timeline || !dispatcher) return false;
+
+    // The whole selection, unless one entity was asked for. Like CopyClip.
+    std::vector<entt::entity> sources;
+    if (!m_entityId.has_value() && timeline->getSelectedClips().size() > 1) {
+        sources = timeline->getSelectedClips();
+    } else if (const entt::entity target = targetOrSelection(engine, m_entityId);
+               target != entt::null) {
+        sources.push_back(target);
+    }
+    auto group = buildClipboardGroup(engine, sources);
+    if (group.empty()) {
         std::cerr << "[CutClip] No clip to cut" << std::endl;
         return false;
     }
-    auto group = buildClipboardGroup(engine, {target});
-    if (group.empty()) {
-        std::cerr << "[CutClip] entity=" << static_cast<uint32_t>(target)
-                  << " is not on a track" << std::endl;
-        return false;
-    }
-    engine.setClipClipboard(std::move(group));
-
-    // Enqueue an undoable DeleteClipCommand so the Cut composes cleanly
-    // with Ctrl+Z. The clipboard write itself is OOB for undo.
-    auto* dispatcher = engine.getCommandDispatcher();
-    if (dispatcher) {
-        dispatcher->enqueue(std::make_unique<DeleteClipCommand>(
-            static_cast<uint32_t>(target)));
-    } else {
-        // No dispatcher (test harness?) — perform the delete inline.
-        if (auto* timeline = engine.getTimeline()) {
-            timeline->deleteClip(target);
-            timeline->setSelectedClip(entt::null);
+    std::vector<DeleteClipsCommand::TrackClip> targets;
+    const auto& tracks = timeline->getTracks();
+    for (size_t t = 0; t < tracks.size(); ++t) {
+        const auto& layers = engine.getRegistry().get<TimelineTrack>(tracks[t]).layers;
+        for (size_t l = 0; l < layers.size(); ++l) {
+            if (std::find(sources.begin(), sources.end(), layers[l]) != sources.end()) {
+                targets.emplace_back(static_cast<int>(t), static_cast<int>(l));
+            }
         }
     }
-    std::cout << "[CutClip] Cut entity=" << static_cast<uint32_t>(target) << std::endl;
+    const size_t n = group.size();
+    engine.setClipClipboard(std::move(group));
+    // The delete is one undo step; the clipboard is not part of undo.
+    dispatcher->enqueue(std::make_unique<DeleteClipsCommand>(std::move(targets)));
+    std::cout << "[CutClip] Cut " << n << " clip(s)" << std::endl;
     return true;
 }
 
@@ -8026,19 +8115,6 @@ CommandPtr PasteClipCommand::fromJson(const nlohmann::json& j) {
             j["trackIndex"].get<int>());
     }
     return std::make_unique<PasteClipCommand>();
-}
-
-bool PasteClipCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
-    if (!timeline) return false;
-    m_removed = removeLayers(*timeline, m_created);
-    timeline->setSelectedClip(entt::null);
-    return !m_removed.empty();
-}
-
-bool PasteClipCommand::redo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
-    return timeline && restoreLayers(*timeline, m_removed);
 }
 
 // ============================================================================
@@ -8895,6 +8971,51 @@ CommandPtr AssertTrackLayerCountCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertTrackLayerCountCommand>(trackIndex, count);
 }
 
+AssertLayerPropertiesCommand::AssertLayerPropertiesCommand(nlohmann::json expected)
+    : m_expected(std::make_unique<nlohmann::json>(std::move(expected))) {}
+AssertLayerPropertiesCommand::~AssertLayerPropertiesCommand() = default;
+
+bool AssertLayerPropertiesCommand::execute(Engine& engine) {
+    const entt::entity e = layerAt(engine, m_expected->value("trackIndex", 0),
+                                   m_expected->value("layerIndex", 0));
+    if (e == entt::null) {
+        std::cerr << "[AssertLayerProperties] FAIL: no such layer" << std::endl;
+        return false;
+    }
+    auto& registry = engine.getRegistry();
+    nlohmann::json actual{{"name", registry.get<Layer>(e).name}};
+    if (const auto* t = registry.try_get<Transform>(e)) {
+        actual["positionX"] = t->position.x;
+        actual["positionY"] = t->position.y;
+        actual["rotation"]  = t->rotation.z;
+        actual["scaleX"]    = t->scale.x;
+        actual["scaleY"]    = t->scale.y;
+    }
+    if (const auto* m = registry.try_get<MediaLayer>(e)) actual["opacity"] = m->opacity;
+
+    bool ok = true;
+    for (const auto& [key, want] : m_expected->items()) {
+        if (key == "type" || key == "trackIndex" || key == "layerIndex") continue;
+        const auto it = actual.find(key);
+        const bool same = it != actual.end() &&
+            (want.is_number() && it->is_number()
+                 ? std::abs(want.get<double>() - it->get<double>()) < 1e-3
+                 : want == *it);
+        if (same) continue;
+        std::cerr << "[AssertLayerProperties] FAIL: " << key << " expected " << want << ", got "
+                  << (it != actual.end() ? it->dump() : "nothing") << std::endl;
+        ok = false;
+    }
+    if (ok) std::cout << "[AssertLayerProperties] OK" << std::endl;
+    return ok;
+}
+
+nlohmann::json AssertLayerPropertiesCommand::toJson() const { return *m_expected; }
+
+CommandPtr AssertLayerPropertiesCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<AssertLayerPropertiesCommand>(j);
+}
+
 // ============================================================================
 // AssertKeyframeCountCommand
 // ============================================================================
@@ -9696,8 +9817,8 @@ CommandPtr SetOutputEnabledCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool CreateSignalLayerCommand::execute(Engine& engine) {
-    m_createdEntity = engine.createSignalLayer(m_trackIndex, m_startFrame, m_duration);
-    if (m_createdEntity == entt::null) {
+    const entt::entity layer = engine.createSignalLayer(m_trackIndex, m_startFrame, m_duration);
+    if (!created(engine, layer)) {
         std::cerr << "[CreateSignalLayer] FAIL: createSignalLayer returned null"
                   << std::endl;
         return false;
@@ -9705,7 +9826,7 @@ bool CreateSignalLayerCommand::execute(Engine& engine) {
     std::cout << "[CreateSignalLayer] OK track=" << m_trackIndex
               << " start=" << m_startFrame
               << " duration=" << m_duration
-              << " entity=" << static_cast<uint32_t>(m_createdEntity)
+              << " entity=" << static_cast<uint32_t>(layer)
               << std::endl;
     return true;
 }

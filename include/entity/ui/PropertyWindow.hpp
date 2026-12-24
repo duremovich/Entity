@@ -1,5 +1,6 @@
 #pragma once
 
+#include "entity/command/EntityEdit.hpp"
 #include "EditorWindow.hpp"
 #include "../components/AnimatedProperties.hpp"
 #include "../components/EffectParam.hpp"
@@ -311,6 +312,17 @@ private:
         FrameNumber keyframeFrame{0};        // clip-local frame of the keyframe write
         std::optional<float> keyframeValue;  // nullopt = no keyframe existed there
     };
+    // The edit in progress in a widget without a command of its own.
+    entt::entity shownEntity() const;
+    void         renderContents();
+    void         commitEdit();
+    void         enqueue(std::unique_ptr<class Command> command);
+    bool                    m_enqueued{false};  // during this render()
+    entt::entity            m_edited{entt::null};
+    EntityEdit              m_edit;
+    std::optional<Timecode> m_durationBefore;
+    unsigned int            m_editActiveId{0};  // ImGuiID
+
     PreEditState m_preEditOpacity;
     PreEditState m_preEditRotZ;
 

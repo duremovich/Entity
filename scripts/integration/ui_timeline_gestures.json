@@ -1,6 +1,6 @@
 {
     "version": 1,
-    "description": "Mouse gestures on the timeline are one undo step each (#122): move, right and left trim, cross-track move, group move, Add Track. A click, or a press that stays under the drag threshold, moves nothing and leaves no undo step: the Undo after it takes back the move before it. Positions are pixels in the lanes at the default zoom (1 s ticks, 20 px per second, 30 fps, 32 px per track).",
+    "description": "Mouse gestures on the timeline are one undo step each (#122): move, right and left trim, cross-track move, group move, cutting the group (#139), Add Track. A click, or a press that stays under the drag threshold, moves nothing and leaves no undo step: the Undo after it takes back the move before it. Positions are pixels in the lanes at the default zoom (1 s ticks, 20 px per second, 30 fps, 32 px per track).",
     "commands": [
         {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 30, "duration": 60},
         {"type": "CreateSolidLayer", "trackIndex": 1, "startFrame": 150, "duration": 60},
@@ -39,6 +39,12 @@
         {"type": "Undo"},
         {"type": "AssertLayerPlacement", "trackIndex": 0, "layerIndex": 0, "startFrame": 30, "duration": 60},
         {"type": "AssertLayerPlacement", "trackIndex": 1, "layerIndex": 0, "startFrame": 150, "duration": 60},
+        {"type": "CutClip"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 0},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 0},
+        {"type": "Undo"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 1},
+        {"type": "AssertTrackLayerCount", "trackIndex": 1, "count": 1},
         {"type": "UiClick", "ref": "//Timeline/+ Add Track"},
         {"type": "AssertTrackLayerCount", "trackIndex": 5, "count": 0},
         {"type": "Undo"},
