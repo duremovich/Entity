@@ -502,7 +502,7 @@ const Workspace* WindowManager::findWorkspace(const std::string& name) const {
     return nullptr;
 }
 
-void WindowManager::loadWorkspaces() {
+void WindowManager::loadWorkspaces(bool takeOverOldLayout) {
     m_workspaces = WorkspaceStore::loadAll();
 
     // Take over ImGui's ini handling. With IniFilename = nullptr ImGui
@@ -517,7 +517,7 @@ void WindowManager::loadWorkspaces() {
     // slurp its content into Default so existing users don't lose their
     // arrangement on upgrade.
     Workspace* def = findWorkspace("Default");
-    if (def && def->imguiIni.empty()) {
+    if (takeOverOldLayout && def && def->imguiIni.empty()) {
         std::ifstream legacy("imgui.ini", std::ios::binary);
         if (legacy.is_open()) {
             std::stringstream buf;

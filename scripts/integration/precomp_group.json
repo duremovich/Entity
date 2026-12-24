@@ -3,6 +3,7 @@
     "description": "Opacity and effects of a precomp instance work on its finished picture: the layer hidden inside must not shine through at half opacity (ADR-0029). Then the effect moves to the layer inside. Goldens of precomp_group_reference.",
     "commands": [
         {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "WaitUntilShowFrameCountAtLeast", "minCount": 60, "timeoutSeconds": 20},
         {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 1, "position": 0},
         {"type": "SetLayerDuration", "trackIndex": 1, "layerIndex": 0, "duration": 100},
         {"type": "CreatePrecompDefinition", "name": "P", "width": 64, "height": 64, "frameRate": 30, "durationFrames": 100},
@@ -15,19 +16,19 @@
         {"type": "SetClipOpacity", "trackIndex": 0, "clipIndex": 0, "opacity": 0.5},
         {"type": "SeekToFrame", "frame": 5},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half.hash", "goldenFilepath": "tests/goldens/precomp/group_half.hash", "composeSlot": 1},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half.hash", "goldenFilepath": "tests/goldens/precomp/group_half.hash", "composeSlot": 0},
         {"type": "AddEffect", "kindStableId": "core.gaussian_blur", "trackIndex": 0, "clipIndex": 0},
         {"type": "SetEffectFloatParam", "effectIndex": 0, "paramName": "radius", "value": 8.0, "trackIndex": 0, "clipIndex": 0},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "composeSlot": 1},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "composeSlot": 0},
         {"type": "Undo"},
         {"type": "Undo"},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half.hash", "goldenFilepath": "tests/goldens/precomp/group_half.hash", "composeSlot": 1},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half.hash", "goldenFilepath": "tests/goldens/precomp/group_half.hash", "composeSlot": 0},
         {"type": "AddEffect", "kindStableId": "core.gaussian_blur", "precomp": "P", "trackIndex": 0, "clipIndex": 0},
         {"type": "SetEffectFloatParam", "effectIndex": 0, "paramName": "radius", "value": 8.0, "precomp": "P", "trackIndex": 0, "clipIndex": 0},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "composeSlot": 1},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "composeSlot": 0},
         {"type": "Exit"}
     ]
 }

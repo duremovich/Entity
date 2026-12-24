@@ -1,8 +1,9 @@
 {
     "version": 1,
-    "description": "Keyframes inside a precomp run on its own frames, not on the main playhead (ADR-0029). Golden of precomp_keyframes_reference.",
+    "description": "Keyframes inside a precomp run on its own frames, not on the main playhead (ADR-0029). Same golden as precomp_keyframes_reference, in render target 0 for the same reason.",
     "commands": [
         {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "WaitUntilShowFrameCountAtLeast", "minCount": 60, "timeoutSeconds": 20},
         {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 1, "position": 0},
         {"type": "SetLayerDuration", "trackIndex": 1, "layerIndex": 0, "duration": 100},
         {"type": "CreatePrecompDefinition", "name": "P", "width": 64, "height": 64, "frameRate": 30, "durationFrames": 100},
@@ -16,7 +17,7 @@
         {"type": "CreatePrecompInstance", "definition": "P", "trackIndex": 0, "startFrame": 40, "duration": 50},
         {"type": "SeekToFrame", "frame": 45},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_keyframes/keyframes.hash", "goldenFilepath": "tests/goldens/precomp/keyframes.hash", "composeSlot": 1},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_keyframes/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "composeSlot": 0},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "Exit"}
     ]

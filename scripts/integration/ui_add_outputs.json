@@ -4,6 +4,8 @@
     "commands": [
         {"type": "WaitSeconds", "count": 0.5},
         {"type": "AssertOutputIndices", "indices": [0]},
+        {"type": "UiClick", "ref": "//Show Control/#CLOSE"},
+        {"type": "UiClick", "ref": "//Effect Graph/#CLOSE"},
         {"type": "UiFocusWindow", "ref": "//Outputs"},
         {"type": "UiClick", "ref": "//Outputs/**/+ Physical"},
         {"type": "UiClick", "ref": "//Outputs/**/+ Physical"},

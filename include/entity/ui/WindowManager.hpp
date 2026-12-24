@@ -250,7 +250,9 @@ public:
     //      calls, before the first render(), so visibility flags can
     //      target real windows.
     // -----------------------------------------------------------------
-    void loadWorkspaces();
+    /** `takeOverOldLayout`: from imgui.ini in the working folder. Not in test runs, which
+     *  would depend on whose folder it is. */
+    void loadWorkspaces(bool takeOverOldLayout);
     void activateWorkspace(const std::string& name);
 
     // -----------------------------------------------------------------

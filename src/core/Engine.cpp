@@ -177,6 +177,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     if (headless) {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        // Windows limits a window with a border to the size of the desktop. UI tests
+        // must get the same layout on a CI runner with a 1024x768 display.
+        glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
         std::cout << "  Headless mode: window hidden" << std::endl;
     }
 
@@ -194,7 +197,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         return Result::Failure;
     }
 
-    std::cout << "  Window created: " << windowWidth << "x" << windowHeight << std::endl;
+    int createdWidth = 0, createdHeight = 0;
+    glfwGetWindowSize(m_window, &createdWidth, &createdHeight);
+    std::cout << "  Window created: " << createdWidth << "x" << createdHeight << std::endl;
 
     // Set window user pointer to this Engine instance for callbacks
     glfwSetWindowUserPointer(m_window, this);
@@ -424,7 +429,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // frame; loadWorkspaces() disables that and points us at workspaces.json
     // instead. Active-workspace activation runs further down once windows
     // are registered.
-    m_windowManager->loadWorkspaces();
+    m_windowManager->loadWorkspaces(/*takeOverOldLayout=*/!headless);
     m_windowManager->setActiveWorkspaceChangedCallback(
         [this](const std::string& name) {
             if (m_settings.activeWorkspace == name) return;
