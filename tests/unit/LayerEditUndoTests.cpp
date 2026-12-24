@@ -4,6 +4,8 @@
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/command/Commands.hpp"
 #include "entity/command/EntityEdit.hpp"
+#include "entity/components/ContentRoutingAsset.hpp"
+#include "entity/components/ContentRoutingRef.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/timeline/Timeline.hpp"
@@ -236,9 +238,19 @@ TEST(UndoStack, SkipsStepsOfWhatIsGone) {
     d.enqueue(std::make_unique<Step>(log, 'c', gone));
     d.processQueue(engine, Affinity::Editor);
     gone = true;
+    EXPECT_TRUE(d.canUndo(engine));
     EXPECT_TRUE(d.undo(engine));
     EXPECT_EQ(log, "a");
     EXPECT_FALSE(d.undo(engine));
+
+    // With only such steps left the menu has nothing to offer.
+    gone = false;
+    d.enqueue(std::make_unique<Step>(log, 'd', gone));
+    d.processQueue(engine, Affinity::Editor);
+    EXPECT_TRUE(d.canUndo(engine));
+    gone = true;
+    EXPECT_EQ(d.getUndoDepth(), 1u);
+    EXPECT_FALSE(d.canUndo(engine));
 }
 
 // #139: a drag in the Properties window that has no command of its own.
@@ -282,4 +294,28 @@ TEST(EntityEdit, DraggedBackToTheStartIsNoEdit) {
         edit.add(before, EntityEdit::capture(registry, e));
     }
     EXPECT_TRUE(edit.empty());
+}
+
+// The clip's old field for one screen has to follow the routing, also in undo.
+TEST(EntityEdit, RoutingTakesTheTargetScreenAlong) {
+    entt::registry registry;
+    const auto screen = registry.create();
+    const auto clip   = registry.create();
+    const auto toScreen = registry.create(), toAll = registry.create();
+    registry.emplace<Clip>(clip).targetScreen = screen;
+    auto& asset = registry.emplace<ContentRoutingAsset>(toScreen);
+    asset.kind  = RouteMode::Direct;
+    asset.targets.emplace_back().screen = screen;
+    registry.emplace<ContentRoutingAsset>(toAll).kind = RouteMode::Direct;
+    registry.emplace<ContentRoutingRef>(clip).asset = toScreen;
+
+    const auto before = EntityEdit::capture(registry, clip);
+    registry.get<ContentRoutingRef>(clip).asset = toAll;
+    registry.get<Clip>(clip).targetScreen       = entt::null;
+    EntityEdit edit;
+    edit.add(before, EntityEdit::capture(registry, clip));
+    ASSERT_TRUE(edit.apply(registry, clip, EntityEdit::Side::Before));
+    EXPECT_TRUE(registry.get<Clip>(clip).targetScreen == screen);
+    ASSERT_TRUE(edit.apply(registry, clip, EntityEdit::Side::After));
+    EXPECT_TRUE(registry.get<Clip>(clip).targetScreen == entt::null);
 }

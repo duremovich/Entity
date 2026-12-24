@@ -5,6 +5,7 @@
 #include "../media/ObjLoader.hpp"
 #include <imgui.h>
 #include <glm/glm.hpp>
+#include <optional>
 #include <vector>
 
 namespace entity {
@@ -66,9 +67,7 @@ public:
 
     /**
      * Draw a stage prop — non-screen mesh geometry rendered with matte
-     * shading instead of a video texture. Props don't get the screen
-     * elevation offset since their position is meant to be honest
-     * (set pieces sit on the floor at y=0). A null/invalid mesh draws
+     * shading instead of a video texture. A null/invalid mesh draws
      * nothing but the AABB wireframe.
      * @param displayColor RGBA matte tint, multiplied by simple Lambert lighting.
      */
@@ -177,24 +176,15 @@ public:
                      bool shiftDown, float scrollDelta);
 
     /**
-     * Test whether a 2D mouse position falls within a projected screen.
-     * Uses the same transform logic as drawScreen(); call after beginRender().
-     * @param mesh If non-null, tests against the projected mesh triangles.
+     * How far from the camera the mouse hits a mesh, or the flat 16:9 screen if
+     * there is none. Nothing if it misses. Same transform as the GPU pass.
      */
-    bool hitTestScreen(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
-                       const glm::vec3& position, const glm::vec3& rotation,
-                       const glm::vec3& scale,
-                       const MeshData* mesh = nullptr) const;
+    std::optional<float> hitTest(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
+                                 const glm::vec3& position, const glm::vec3& rotation,
+                                 const glm::vec3& scale, const MeshData* mesh) const;
 
-    /**
-     * Test whether a 2D mouse position falls within a projected prop mesh.
-     * Same semantics as hitTestScreen(). A null/invalid mesh always misses
-     * — props without geometry can't be clicked.
-     */
-    bool hitTestProp(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
-                     const glm::vec3& position, const glm::vec3& rotation,
-                     const glm::vec3& scale,
-                     const MeshData* mesh) const;
+    /** The button was released where handleInput didn't see it. */
+    void endDrag() { m_isDragging = false; }
 
     /**
      * Get the camera for external manipulation.

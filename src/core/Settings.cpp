@@ -78,6 +78,11 @@ Settings loadSettings(const std::filesystem::path& path) {
     try {
         in >> j;
     } catch (const std::exception& e) {
+        // The next save overwrites it: keep what was in there.
+        in.close();
+        std::filesystem::path kept = path;
+        kept += ".bad";
+        std::filesystem::copy_file(path, kept, std::filesystem::copy_options::overwrite_existing, ec);
         std::cerr << "[Settings] Corrupt JSON at " << path
                   << " (" << e.what() << ") — falling back to defaults" << std::endl;
         return settings;
@@ -115,6 +120,9 @@ Settings loadSettings(const std::filesystem::path& path) {
     readString("defaultDisplay",      settings.defaultDisplay);
     readString("defaultView",         settings.defaultView);
 
+    if (j.contains("swapMediaWhilePlaying") && j["swapMediaWhilePlaying"].is_boolean()) {
+        settings.swapMediaWhilePlaying = j["swapMediaWhilePlaying"].get<bool>();
+    }
     if (j.contains("importStoragePolicy") && j["importStoragePolicy"].is_number_integer()) {
         const int raw = j["importStoragePolicy"].get<int>();
         if (raw >= 0 && raw <= 2) {
@@ -194,6 +202,7 @@ bool saveSettings(const Settings& settings, const std::filesystem::path& path) {
     j["defaultDisplay"]       = settings.defaultDisplay;
     j["defaultView"]          = settings.defaultView;
     j["importStoragePolicy"]  = static_cast<int>(settings.importStoragePolicy);
+    j["swapMediaWhilePlaying"] = settings.swapMediaWhilePlaying;
     j["oscReceiverEnabled"]         = settings.oscReceiverEnabled;
     j["oscReceiverPort"]            = settings.oscReceiverPort;
     j["oscSenderEnabled"]           = settings.oscSenderEnabled;

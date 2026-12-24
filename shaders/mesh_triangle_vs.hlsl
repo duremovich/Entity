@@ -1,20 +1,18 @@
-// Mesh triangle vertex shader.
-// Reads 3 NDC vertex positions + 3 UVs from root constants and emits them
-// keyed by SV_VertexID. The standard GPU triangle rasterizer then does
-// proper barycentric interpolation of UVs across the triangle interior —
-// no bilinear-vs-barycentric distortion like drawOutputSurface has.
+// Mesh triangle vertex shader: IRenderer::drawMeshTriangles.
+// With the real w the rasterizer maps the texture with perspective.
 
-cbuffer MeshTriangleConstants : register(b0)
-{
-    float4 verts[3];  // .xy = NDC position, .zw = unused
-    float4 uvs[3];    // .xy = UV, .zw = unused
+struct ProjectedVertex {
+    float2 ndc;
+    float  w;
+    float2 uv;
 };
+StructuredBuffer<ProjectedVertex> g_vertices : register(t1);
 
 void VSMain(uint vid : SV_VertexID,
             out float4 pos : SV_Position,
             out float2 uv  : TEXCOORD0)
 {
-    uint i = min(vid, 2u);
-    pos = float4(verts[i].xy, 0.5, 1.0);
-    uv  = uvs[i].xy;
+    const ProjectedVertex v = g_vertices[vid];
+    pos = float4(v.ndc * v.w, 0.5 * v.w, v.w);
+    uv  = v.uv;
 }

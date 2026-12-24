@@ -269,6 +269,7 @@ private:
      * Render the playhead indicator.
      */
     void renderPlayhead();
+    void renderPlayheadOn(ImDrawList* drawList);
 
     /**
      * Convert timeline time (milliseconds) to screen x position (pixels).
@@ -560,6 +561,15 @@ private:
     ImVec2 m_rulerScreenPos{0, 0};
     ImVec2 m_tracksScreenPos{0, 0};
     float m_tracksHeight{0.0f};
+    // The two scrolled children, to draw on after they have ended (this frame only).
+    struct Pane {
+        ImDrawList* drawList{nullptr};
+        ImVec2      clipMin{0.0f, 0.0f};
+        ImVec2      clipMax{0.0f, 0.0f};
+    };
+    Pane        m_tracksPane;
+    Pane        m_rulerPane;
+    static Pane currentPane();
 
     // ------------------------------------------------------------------------
     // Per-frame track-row layout cache (Phase 9 foundation).

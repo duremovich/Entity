@@ -151,8 +151,8 @@ TEST(EffectChainTopo, CycleFallsBackToLinear) {
 TEST(EffectChainTopo, DiamondBranchesResolve) {
     // source fans out to a and b; both feed c... c has 1 input in v1
     // kinds, so model the diamond as: source→a, source→b, a→c,
-    // b unconsumed (dead branch). Verifies parallel branches sort and
-    // dead branches stay in the plan without cycling.
+    // b unconsumed (dead branch). Parallel branches sort, and
+    // what leads nowhere is not rendered.
     entt::registry reg;
     auto a = makeEffect(reg, "core.gaussian_blur");
     auto b = makeEffect(reg, "core.invert");
@@ -169,15 +169,13 @@ TEST(EffectChainTopo, DiamondBranchesResolve) {
 
     auto plan = effects::buildEffectExecutionPlan(reg, chain, &kindRegistry());
     EXPECT_FALSE(plan.linearFallback);
-    ASSERT_EQ(plan.steps.size(), 3u);
+    ASSERT_EQ(plan.steps.size(), 2u);
     const int aStep = stepOf(plan, a);
     const int cStep = stepOf(plan, c);
     EXPECT_LT(aStep, cStep);  // producer before consumer
     EXPECT_EQ(plan.steps[static_cast<std::size_t>(cStep)].inputs[0], aStep);
     EXPECT_EQ(plan.outputIndex, cStep);
-    // b reads the layer source on its own branch.
-    const int bStep = stepOf(plan, b);
-    EXPECT_EQ(plan.steps[static_cast<std::size_t>(bStep)].inputs[0], -1);
+    EXPECT_EQ(stepOf(plan, b), -1);
 }
 
 TEST(EffectChainTopo, DisabledOutputNodeResolvesToProducer) {
@@ -237,4 +235,21 @@ TEST(EffectChainTopo, MaterializeLinearTopology) {
     EXPECT_EQ(conns[1].dstNode, b);
     EXPECT_EQ(conns[2].srcNode, b);
     EXPECT_EQ(conns[2].dstNode, entt::entity{entt::null});
+}
+
+// Effects that aren't wired up yet used to count: too many of them and the graph was
+// replaced by "everything in a row", all of them switched on.
+TEST(EffectChainTopo, WhatIsNotWiredUpDoesNotCount) {
+    entt::registry reg;
+    EffectChain    chain;
+    const auto     wired = makeEffect(reg, "core.gaussian_blur");
+    chain.nodes          = {wired};
+    for (int i = 0; i < 12; ++i) chain.nodes.push_back(makeEffect(reg, "core.invert"));
+    chain.connections.push_back({entt::null, wired, 0, 0});
+    chain.outputNode  = wired;
+    const auto plan   = effects::buildEffectExecutionPlan(reg, chain, &kindRegistry());
+    EXPECT_FALSE(plan.linearFallback);
+    ASSERT_EQ(plan.steps.size(), 1u);
+    EXPECT_EQ(plan.steps[0].node, wired);
+    EXPECT_EQ(plan.outputIndex, 0);
 }

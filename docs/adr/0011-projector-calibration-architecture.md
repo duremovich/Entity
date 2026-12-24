@@ -189,6 +189,28 @@ copied to five sites, and they had drifted apart:
 - The preview's warp took the lens aspect from the pane instead of the output.
 - The lines that show what the solver missed by left the lens out.
 
+## Changes in December 2026
+
+The text above and below describes the first version. Since then:
+
+- **The warp is a thin-plate spline from 6 points on**, and IDW below that or when
+  the points are degenerate (all on a line). The spline goes through every point
+  exactly too, without going flat around each, and it carries on evenly outside
+  the points, but never moves anything by more than 1.5 times the largest shift
+  at a point: points close together say little about the far side of the picture.
+- **Edges longer than 50 px are halved** (up to 8 times) when there is a lens or a
+  warp, so a flat screen or a 12-triangle cube bends as it should
+  (`ProjectorMesh.hpp`). Texture coordinates are perspective-correct.
+- **The solver leaves out fewer points.** It drops one only while at least 8 remain
+  and only if that halves the error (it tries each: the point furthest off need not
+  be the wrong one), and the window names the ones it left out.
+  With fewer than 6 points the lens stays what it was: there is not enough
+  information for it. "Lock Distortion" solves without a lens, as before.
+- **The output has the same world as the stage and the calibration window.** It used
+  to draw every screen 0.5 m higher than they did. Projectors posed by hand to
+  compensate for that need to move 0.5 m.
+- The solve bar shows how far the warp moves things (average and maximum).
+
 ## The warp absorbs ground truth
 
 The IDW warp's design intent: **cal points are absolute truth, no
@@ -227,7 +249,7 @@ user actually notices the C⁰ artifact.
 - Per-vertex distortion application is a linear approximation of a
   smooth radial field. Sparse meshes (a 12-tri cube) show visible
   mid-edge distortion error. Dense meshes (anything subdivided to
-  ~screen-pixel triangle size) are fine. Tracked as a follow-up.
+  ~screen-pixel triangle size) are fine. Done, see "Changes in December 2026".
 
 ## Alternatives considered
 

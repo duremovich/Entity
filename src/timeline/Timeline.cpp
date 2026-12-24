@@ -42,8 +42,14 @@ void Timeline::setSeekSyncGate(bool v) {
 }
 
 void Timeline::jumpTo(Timecode time) {
-    const Timecode from = m_currentTime.exchange(time, std::memory_order_relaxed);
-    m_jumped.fetch_add(time - from, std::memory_order_relaxed);
+    const std::lock_guard lock(m_jumpMutex);
+    m_jumped += time - m_currentTime.exchange(time, std::memory_order_relaxed);
+}
+
+Timeline::Playhead Timeline::getPlayhead() const {
+    const std::lock_guard lock(m_jumpMutex);
+    const Timecode        time = getCurrentTime();
+    return {time, time - m_jumped};
 }
 
 void Timeline::update(double deltaTime) {
@@ -55,7 +61,11 @@ void Timeline::update(double deltaTime) {
         deltaTime = std::min(deltaTime, static_cast<double>(
             steadyNowNs() - m_startedNs.load(std::memory_order_acquire)) * 1e-9);
         // Advance current time based on deltaTime
-        const Timecode deltaTimecode = static_cast<Timecode>(deltaTime * 1000000.0);
+        // What the whole microseconds leave over counts next time: dropping it
+        // is 0.1 s per hour.
+        const double   exact         = deltaTime * 1000000.0 + m_timeRemainder;
+        const Timecode deltaTimecode = static_cast<Timecode>(exact);
+        m_timeRemainder              = exact - static_cast<double>(deltaTimecode);
         const Timecode newTime = m_currentTime.fetch_add(deltaTimecode,
                                                          std::memory_order_relaxed)
                                  + deltaTimecode;
@@ -63,8 +73,9 @@ void Timeline::update(double deltaTime) {
         // Clamp to duration. Tiny race window between fetch_add and the
         // clamp store: a concurrent seek() can land here and get overwritten,
         // but seek pauses playback so we won't be advancing the next tick.
-        if (newTime > m_duration) {
-            jumpTo(m_duration);
+        const Timecode duration = getDuration();
+        if (newTime > duration) {
+            jumpTo(duration);
             m_playbackState.store(PlaybackState::Stopped); // Stop at end
             std::cout << "[Timeline] Reached end, stopping playback" << std::endl;
         }
@@ -140,7 +151,7 @@ void Timeline::seek(Timecode time) {
     // Per-tick playback advance in update() keeps sub-frame precision
     // for smooth motion; only user-driven rests are quantized.
     const Timecode snapped = frameToTime(timeToFrame(time));
-    const Timecode clamped = std::max<Timecode>(0, std::min(snapped, m_duration));
+    const Timecode clamped = std::max<Timecode>(0, std::min(snapped, getDuration()));
     jumpTo(clamped);
 
     // At-break state is owned by SectionScheduler's park flow, not by manual
@@ -504,6 +515,12 @@ LayerTiming Timeline::captureTiming(entt::entity layer) const {
 
 bool Timeline::applyTiming(const LayerTiming& t) {
     if (!applyPlacements({{t.layer, t.placement}})) return false;
+    applyKeyframes(t);
+    return true;
+}
+
+void Timeline::applyKeyframes(const LayerTiming& t) {
+    if (!m_registry.valid(t.layer)) return;
     if (t.keyframes) {
         m_registry.emplace_or_replace<AnimatedProperties>(t.layer, *t.keyframes);
     } else {
@@ -514,7 +531,6 @@ bool Timeline::applyTiming(const LayerTiming& t) {
             m_registry.emplace_or_replace<EffectAnimatedParameters>(node, anim);
         }
     }
-    return true;
 }
 
 entt::entity Timeline::splitClip(entt::entity layer, FrameNumber splitFrame) {
@@ -696,20 +712,20 @@ void writeRipplePlacement(entt::registry& reg, entt::entity e,
     }
 }
 
-// Shift every keyframe at clip-relative frame >= pivot by `delta` on every
-// track of the entity's AnimatedProperties. Returns false if the entity had
-// no AnimatedProperties (nothing to record/restore).
-bool shiftKeyframesFrom(AnimatedProperties& ap, FrameNumber pivot, FrameNumber delta) {
-    bool moved = false;
-    for (auto& track : ap.tracks) {
-        for (auto& kf : track.keyframes) {
-            if (kf.frame >= pivot) {
-                kf.frame += delta;
-                moved = true;
+// `edit(std::vector<Keyframe>&)` for every keyframe track of a layer, its effects'
+// included.
+template <typename Edit>
+void editKeyframes(entt::registry& reg, entt::entity layer, Edit edit) {
+    if (auto* ap = reg.try_get<AnimatedProperties>(layer)) {
+        for (auto& track : ap->tracks) edit(track.keyframes);
+    }
+    if (const auto* chain = reg.try_get<EffectChain>(layer)) {
+        for (entt::entity node : chain->nodes) {
+            if (auto* anim = reg.try_get<EffectAnimatedParameters>(node)) {
+                for (auto& track : anim->tracks) edit(track.keyframes);
             }
         }
     }
-    return moved;
 }
 
 } // namespace
@@ -747,16 +763,17 @@ Timeline::RippleInsertResult Timeline::rippleInsertTime(FrameNumber insertFrame,
 
                 // Shift keyframes at/after the (clip-relative) insert point so
                 // the animation tail stays glued to the content after it.
-                if (auto* ap = m_registry.try_get<AnimatedProperties>(e)) {
-                    AnimPropsRecord kr;
-                    kr.entity       = e;
-                    kr.hadAnimProps = true;
-                    kr.oldAnimProps = *ap;
-                    const FrameNumber pivot = insertFrame - p.startFrame;
-                    if (shiftKeyframesFrom(*ap, pivot, durationFrames)) {
-                        result.keyframes.push_back(std::move(kr));
+                const FrameNumber pivot = insertFrame - p.startFrame;
+                LayerTiming       before = captureTiming(e);
+                bool              moved  = false;
+                editKeyframes(m_registry, e, [&](std::vector<Keyframe>& keys) {
+                    for (Keyframe& k : keys) {
+                        if (k.frame < pivot) continue;
+                        k.frame += durationFrames;
+                        moved = true;
                     }
-                }
+                });
+                if (moved) result.keyframes.push_back(std::move(before));
             }
             // else: entirely before insertFrame — untouched.
         }
@@ -826,14 +843,7 @@ void Timeline::undoRippleInsertTime(RippleInsertResult& record) {
     record.cues.clear();
 
     // Restore keyframes (whole-component snapshots taken pre-mutation).
-    for (auto& kr : record.keyframes) {
-        if (!m_registry.valid(kr.entity)) continue;
-        if (auto* ap = m_registry.try_get<AnimatedProperties>(kr.entity)) {
-            *ap = kr.oldAnimProps;
-        } else {
-            m_registry.emplace<AnimatedProperties>(kr.entity, kr.oldAnimProps);
-        }
-    }
+    for (const LayerTiming& t : record.keyframes) applyKeyframes(t);
     record.keyframes.clear();
 
     // Restore lengthened (spanning) clips' duration.
@@ -911,31 +921,28 @@ Timeline::RippleDeleteResult Timeline::rippleDeleteTime(FrameNumber rangeStart, 
                 oldLead       = pre->leadFrames;
                 pre->leadFrames += rangeEnd - startF;
             }
+            // The animation stays with the picture.
+            result.keyframes.push_back(captureTiming(e));
+            editKeyframes(m_registry, e, [&](std::vector<Keyframe>& keys) {
+                keys = splitKeyframesAt(keys, rangeEnd - startF).right;
+            });
             result.resized.push_back({e, startF, p.duration, oldMediaStart, oldLead});
             writeRipplePlacement(m_registry, e, rangeStart, endF - rangeEnd);
         } else if (spansRange) {
             // Range carved out of the middle — shorten by removeDur, and on the
             // keyframe track drop the deleted clip-relative window and pull the
             // tail keyframes back.
-            if (auto* ap = m_registry.try_get<AnimatedProperties>(e)) {
-                AnimPropsRecord kr;
-                kr.entity = e; kr.hadAnimProps = true; kr.oldAnimProps = *ap;
-                const FrameNumber relStart = rangeStart - startF;
-                const FrameNumber relEnd   = rangeEnd   - startF;
-                bool touched = false;
-                for (auto& track : ap->tracks) {
-                    auto& kfs = track.keyframes;
-                    const std::size_t before = kfs.size();
-                    kfs.erase(std::remove_if(kfs.begin(), kfs.end(),
-                        [&](const Keyframe& k){ return k.frame >= relStart && k.frame < relEnd; }),
-                        kfs.end());
-                    if (kfs.size() != before) touched = true;
-                    for (auto& k : kfs) {
-                        if (k.frame >= relEnd) { k.frame -= removeDur; touched = true; }
-                    }
+            const FrameNumber relStart = rangeStart - startF;
+            const FrameNumber relEnd   = rangeEnd - startF;
+            result.keyframes.push_back(captureTiming(e));
+            editKeyframes(m_registry, e, [&](std::vector<Keyframe>& keys) {
+                std::erase_if(keys, [&](const Keyframe& k) {
+                    return k.frame >= relStart && k.frame < relEnd;
+                });
+                for (Keyframe& k : keys) {
+                    if (k.frame >= relEnd) k.frame -= removeDur;
                 }
-                if (touched) result.keyframes.push_back(std::move(kr));
-            }
+            });
             result.resized.push_back({e, startF, p.duration, -1});
             writeRipplePlacement(m_registry, e, startF, p.duration - removeDur);
         } else if (entirelyAfter) {
@@ -1003,11 +1010,13 @@ void Timeline::undoRippleDeleteTime(RippleDeleteResult& record) {
     // Restore sections: un-shift survivors, re-insert deleted.
     {
         std::unique_lock lock(m_sectionsMutex);
-        for (auto& sr : record.sectionsShifted) {
-            auto it = std::lower_bound(m_sections.begin(), m_sections.end(), sr.newBreakFrame,
+        // The last one first: a break moves back to where the next one still is
+        // otherwise, and the two get mixed up.
+        for (auto sr = record.sectionsShifted.rbegin(); sr != record.sectionsShifted.rend(); ++sr) {
+            auto it = std::lower_bound(m_sections.begin(), m_sections.end(), sr->newBreakFrame,
                 [](const Section& s, FrameNumber v) { return s.breakFrame < v; });
-            if (it != m_sections.end() && it->breakFrame == sr.newBreakFrame) {
-                it->breakFrame = sr.oldBreakFrame;
+            if (it != m_sections.end() && it->breakFrame == sr->newBreakFrame) {
+                it->breakFrame = sr->oldBreakFrame;
             }
         }
         for (auto& sec : record.sectionsDeleted) {
@@ -1061,14 +1070,7 @@ void Timeline::undoRippleDeleteTime(RippleDeleteResult& record) {
     record.resized.clear();
 
     // Restore keyframes (whole-component snapshots).
-    for (auto& kr : record.keyframes) {
-        if (!m_registry.valid(kr.entity)) continue;
-        if (auto* ap = m_registry.try_get<AnimatedProperties>(kr.entity)) {
-            *ap = kr.oldAnimProps;
-        } else {
-            m_registry.emplace<AnimatedProperties>(kr.entity, kr.oldAnimProps);
-        }
-    }
+    for (const LayerTiming& t : record.keyframes) applyKeyframes(t);
     record.keyframes.clear();
 
     // Deleted layers last, in reverse: each snapshot's layerIndex was taken
@@ -1086,6 +1088,7 @@ void Timeline::undoRippleDeleteTime(RippleDeleteResult& record) {
 // ============================================================================
 
 void Timeline::setFrameRate(double frameRate) {
+    if (!(frameRate > 0.0)) return;  // everything divides by it
     std::unique_lock lock(m_sectionsMutex);
     m_frameRate = frameRate;
 }

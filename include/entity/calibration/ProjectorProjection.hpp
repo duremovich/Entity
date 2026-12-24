@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -91,7 +92,9 @@ std::optional<glm::vec<2, T>> projectToUv(const glm::mat4& viewProjection, const
 
 /**
  * "Warp to Points": moves the picture so that every calibration point lands where
- * the operator put it, whatever the solver left over. Between points the shifts are
+ * the operator put it, whatever the solver left over. Between points a thin-plate
+ * spline carries the shifts on smoothly (#38). It takes six points to say something
+ * sensible; with fewer, or if they give no spline (two in one place), the shifts are
  * blended by inverse square distance.
  */
 class ResidualWarp {
@@ -109,11 +112,22 @@ public:
                 m_samples.push_back({*uv, glm::vec2(p.projectorUV[0], p.projectorUV[1]) - *uv});
             }
         }
+        if (lens.halfSize.y > 0.0f) m_aspect = lens.halfSize.x / lens.halfSize.y;
+        for (const Sample& s : m_samples) m_most = std::max(m_most, 1.5f * glm::length(s.shift));
+        if (m_samples.size() >= 6) solveSpline();
     }
 
     bool empty() const { return m_samples.empty(); }
+    bool isSpline() const { return !m_spline.empty(); }
 
     glm::vec2 apply(const glm::vec2& uv) const {
+        if (isSpline()) {
+            // Away from the points it goes on in a straight line, and points close
+            // together say little about the direction.
+            const glm::vec2 shift = spline(uv);
+            const float     size  = glm::length(shift);
+            return uv + (size > m_most ? shift * (m_most / size) : shift);
+        }
         glm::vec2 shift(0.0f);
         float     weights = 0.0f;
         for (const Sample& s : m_samples) {
@@ -133,6 +147,25 @@ private:
         glm::vec2 shift;
     };
     std::vector<Sample> m_samples;
+
+    static float kernel(float dist2) { return dist2 > 0.0f ? dist2 * std::log(dist2) : 0.0f; }
+    float dist2(const glm::vec2& a, const glm::vec2& b) const {
+        const glm::vec2 d((a.x - b.x) * m_aspect, a.y - b.y);
+        return glm::dot(d, d);
+    }
+    glm::vec2 spline(const glm::vec2& uv) const {
+        const std::size_t n = m_samples.size();
+        glm::vec2 shift = m_spline[n] + m_spline[n + 1] * uv.x + m_spline[n + 2] * uv.y;
+        for (std::size_t i = 0; i < n; ++i) {
+            shift += m_spline[i] * kernel(dist2(uv, m_samples[i].predicted));
+        }
+        return shift;
+    }
+    void solveSpline();  // CalibrationSolver.cpp
+
+    std::vector<glm::vec2> m_spline;  // a weight per sample, then 1, x and y
+    float                  m_most{0.0f};  // the furthest it moves anything
+    float                  m_aspect{1.0f};
 };
 
 }  // namespace entity::calibration

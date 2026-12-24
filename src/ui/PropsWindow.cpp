@@ -1,4 +1,5 @@
 #include "entity/ui/PropsWindow.hpp"
+#include "entity/command/StageEdit.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/components/Prop.hpp"
@@ -76,7 +77,7 @@ void PropsWindow::render() {
 
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem("Delete")) {
-                registry.destroy(entity);
+                deleteStageObject(registry, entity);
                 if (timeline && selectedProp == entity) {
                     timeline->setSelectedProp(entt::null);
                 }

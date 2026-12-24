@@ -98,3 +98,27 @@ TEST_F(RateSourceSelectorTest, NoAudioSourceUsesSystemClock) {
     pta.updateTiming();
     EXPECT_GE(pta.getDeltaTime(), 0.0);
 }
+
+// Section clocks are anchored to rateNow(): the audio device's clock starts near
+// zero, the system's counts from boot.
+TEST_F(RateSourceSelectorTest, NowDoesNotJumpWhenTheSourceChanges) {
+    FakeRateSource audio;
+    audio.fakeNow = 1.0;
+    pta.setAudioRateSource(&audio);
+    pta.startTiming();
+    audio.fakeNow = 1.5;
+    pta.updateTiming();
+    const double before = pta.rateNow();
+    audio.fakeHealthy = false;
+    pta.updateTiming();
+    EXPECT_NEAR(pta.rateNow(), before, 0.5);
+    pta.updateTiming();
+    const double system = pta.rateNow();
+    audio.fakeHealthy = true;
+    audio.fakeNow     = 9000.0;
+    pta.updateTiming();
+    EXPECT_NEAR(pta.rateNow(), system, 0.5);
+    audio.fakeNow = 9000.25;
+    pta.updateTiming();
+    EXPECT_NEAR(pta.getDeltaTime(), 0.25, 1e-9);
+}

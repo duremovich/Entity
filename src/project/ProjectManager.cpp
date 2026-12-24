@@ -20,6 +20,7 @@
 #include <cstring>
 #include <cctype>
 #include <algorithm>
+#include <set>
 #include <iostream>
 #include <unordered_map>
 #include <unordered_set>
@@ -118,6 +119,7 @@ bool ProjectManager::createNew(const std::filesystem::path& parentDir,
     // from a prior project so the empty save reflects "new project."
     m_loadedMediaFiles.clear();
     m_projectPath.clear();
+    clearProjectSettings();
 
     if (m_precompLibrary) m_precompLibrary->clear();
 
@@ -297,7 +299,17 @@ bool ProjectManager::save(const std::filesystem::path& filepath) {
     return true;
 }
 
+void ProjectManager::clearProjectSettings() {
+    setDmxMappingsJson({});
+    setOscInboundMappingsJson({});
+    setOscOutboundMappingsJson({});
+    setAudioMasterGain(1.0f);
+    setAudioMasterMute(false);
+    setEditorLayoutJson({});
+}
+
 void ProjectManager::closeProject() {
+    clearProjectSettings();
     m_loadedMediaFiles.clear();
     m_loadedObjectFiles.clear();
     { std::unique_lock lk(m_stateMutex); m_projectPath.clear(); }
@@ -305,7 +317,8 @@ void ProjectManager::closeProject() {
     m_autosaveAccumulator = 0.0;
 }
 
-bool ProjectManager::load(const std::filesystem::path& filepath) {
+bool ProjectManager::load(const std::filesystem::path& filepath,
+                          const std::function<void()>& replacing) {
     if (!m_timeline || !m_registry || !m_renderer) {
         std::cerr << "[ProjectManager] Cannot load: dependencies not initialized" << std::endl;
         return false;
@@ -331,6 +344,7 @@ bool ProjectManager::load(const std::filesystem::path& filepath) {
     }
 
     // Phase 2 — destructive load.
+    if (replacing) replacing();
     // #34 — m_projectPath must be set BEFORE the serializer fires the
     // per-clip media-load callback. The callback resolves clip.filepath
     // through decoderPathFor → resolveMediaPath, which joins Managed
@@ -398,8 +412,8 @@ bool ProjectManager::load(const std::filesystem::path& filepath) {
             // path. That lazy allocation was the cause of the section-break
             // stutter (a queued-at-break clip whose first-frame upload
             // landed on the show thread blocked ~30-100ms at the break).
-            // Default to RGBA8_UNORM — ensureTexture handles format-change
-            // recreation if the decoder later produces something different.
+            // In the format the decoder delivers: another one is made again at
+            // the first frame, with the output waiting for the GPU.
             if (videoTex.descriptorSlot != UINT32_MAX) {
                 // #90: stamp the slot's reuse generation so the bake threads it
                 // through the snapshot (same as the ResourcesProvisioned path).
@@ -409,7 +423,7 @@ bool ProjectManager::load(const std::filesystem::path& filepath) {
                     videoTex.descriptorSlot,
                     videoTex.width,
                     videoTex.height,
-                    TextureFormat::RGBA8_UNORM);
+                    decoder->getTextureFormat());
             }
         }
 
@@ -420,7 +434,7 @@ bool ProjectManager::load(const std::filesystem::path& filepath) {
 
         // Keep the decoder: it says which file this clip opened.
         auto& state = m_registry->emplace_or_replace<ClipDecodeState>(clipEntity);
-        state.decoder = std::move(decoder);
+        state.open(std::move(decoder));
 
         auto& clip = m_registry->get<Clip>(clipEntity);
         // Mark the clip as loaded so DecodeSystem actually picks it up.
@@ -445,7 +459,11 @@ bool ProjectManager::load(const std::filesystem::path& filepath) {
 
         // Original path is the identity — library already has it from the
         // serializer loading mediaLibrary above, but this is idempotent.
-        addMediaFile(mediaPath);
+        // "tone.mov" that stands for the latest of tone_v1, tone_v2... is no file
+        // of its own: as an entry it would hide the versions from the clip.
+        if (!versionTagOf(mediaPath).empty() || !findLatestInGroup(mediaPath)) {
+            addMediaFile(mediaPath);
+        }
 
         std::cout << "[ProjectManager] Loaded media: " << openPath << std::endl;
       } catch (const std::exception& e) {
@@ -597,6 +615,31 @@ ProjectManager::findLatestInGroup(const std::string& storedPath) const {
     return best;
 }
 
+std::vector<const ProjectManager::MediaLibraryEntry*>
+ProjectManager::versionsOf(const std::string& storedPath) const {
+    std::vector<const MediaLibraryEntry*> out;
+    const std::string group = groupKeyOf(storedPath);
+    for (const auto& e : m_loadedMediaFiles) {
+        if (!e.missingOnDisk && groupKeyOf(e.originalPath) == group) out.push_back(&e);
+    }
+    std::stable_sort(out.begin(), out.end(), [](const auto* a, const auto* b) {
+        return compareVersionTags(versionTagOf(a->originalPath), versionTagOf(b->originalPath)) > 0;
+    });
+    return out;
+}
+
+void ProjectManager::dropEntriesOfLogicalPaths() {
+    std::set<std::string> managed;
+    for (const auto& e : m_loadedMediaFiles) {
+        if (e.pathKind == PathKind::Managed) managed.insert(groupKeyOf(e.originalPath));
+    }
+    // Linked media has absolute paths, so it never shares a folder with these.
+    std::erase_if(m_loadedMediaFiles, [&](const MediaLibraryEntry& e) {
+        return e.pathKind == PathKind::Linked && versionTagOf(e.originalPath).empty() &&
+               managed.contains(groupKeyOf(e.originalPath));
+    });
+}
+
 void ProjectManager::markMissingMedia() {
     for (auto& e : m_loadedMediaFiles) {
         if (e.pathKind != PathKind::Managed) continue;
@@ -693,6 +736,13 @@ bool ProjectManager::restoreOriginal(const std::string& canonicalPath) {
         return false;
     }
 
+    // Both come from the project file, and files get moved and deleted below.
+    if (!entity::staysInside(entity::utf8ToPath(entry->archivedOriginal)) ||
+        !entity::staysInside(entity::utf8ToPath(canonicalPath))) {
+        std::cerr << "[ProjectManager] restoreOriginal: outside the project: " << canonicalPath
+                  << std::endl;
+        return false;
+    }
     const fs::path projectRoot = m_projectPath.parent_path();
     const fs::path archiveAbs  = projectRoot / entity::utf8ToPath(entry->archivedOriginal);
     const fs::path canonicalAbs = projectRoot / entity::utf8ToPath(canonicalPath);
@@ -918,7 +968,7 @@ ProjectManager::findMissingManagedMedia(const std::filesystem::path& searchDir) 
     // 3. Copy each match into its canonical location.
     for (const auto& m : missing) {
         auto hit = found.find(m.filename);
-        if (hit == found.end()) {
+        if (hit == found.end() || !entity::staysInside(entity::utf8ToPath(m.canonical))) {
             ++result.stillMissing;
             continue;
         }
@@ -975,7 +1025,7 @@ ProjectManager::collectLinkedIntoProject(const std::string& subfolder) {
     const std::string sub = subfolder.empty()
                                 ? std::string(kUnsortedDir)
                                 : subfolder;
-    const fs::path targetDirAbs = projectRoot / kContentDir / sub;
+    const fs::path targetDirAbs = entity::folderInside(projectRoot / kContentDir, sub);
     const fs::path archiveDirAbs = targetDirAbs / kArchiveDir;
 
     std::error_code ec;

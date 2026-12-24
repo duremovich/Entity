@@ -9,6 +9,7 @@
 
 #include "entity/render/OutputManager.hpp"
 #include "entity/calibration/ProjectorProjection.hpp"
+#include "entity/render/ProjectorMesh.hpp"
 #include "entity/profile/Tracy.hpp"
 #include "entity/bus/Message.hpp"
 #include "entity/bus/Serialization.hpp"
@@ -22,6 +23,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <algorithm>
+#include <optional>
 #include <cmath>
 
 namespace entity {
@@ -542,6 +544,9 @@ void OutputManager::renderOutputs(const bus::RenderFrame& rf) {
 }
 
 void OutputManager::destroyOutputWindowFor(entt::entity outputEntity) {
+    std::erase_if(m_projectorPictures, [&](const auto& picture) {
+        return picture.first.first == static_cast<std::uint64_t>(outputEntity);
+    });
     auto it = m_windowSlots.find(outputEntity);
     if (it == m_windowSlots.end()) return;
 
@@ -628,48 +633,6 @@ uint32_t OutputManager::ensureOutputWindow(const bus::OutputSnapshot& snap) {
 // Projector view helpers
 // ---------------------------------------------------------------------------
 
-// Compute the 4 world-space corners of a Screen's projection surface.
-// When the screen has a mesh, uses the mesh's local-space XY bounds; otherwise
-// falls back to Stage3DRenderer's default 16:9 × 1 quad. This matches what the
-// user actually sees in the calibration window's right pane.
-// Order: [0]=TL, [1]=TR, [2]=BR, [3]=BL (drawOutputSurface convention).
-static void computeScreenWorldCorners(const bus::ScreenSnapshot& screen,
-                                      const MeshData* mesh,
-                                      glm::vec3 corners[4]) {
-    static constexpr float kScreenElevation = 0.5f; // matches Stage3DRenderer
-
-    // Local-space rectangle to project. Default = 16:9 × 1 (Stage3DRenderer flat quad).
-    float minX, maxX, minY, maxY, midZ;
-    if (mesh && mesh->isValid()) {
-        minX = mesh->minBounds[0]; maxX = mesh->maxBounds[0];
-        minY = mesh->minBounds[1]; maxY = mesh->maxBounds[1];
-        midZ = 0.5f * (mesh->minBounds[2] + mesh->maxBounds[2]);
-    } else {
-        const float kHW = (16.0f / 9.0f) * 0.5f;
-        const float kHH = 0.5f;
-        minX = -kHW; maxX = kHW;
-        minY = -kHH; maxY = kHH;
-        midZ = 0.0f;
-    }
-
-    glm::mat4 T = glm::mat4(1.0f);
-    T = glm::translate(T, glm::vec3(screen.position[0],
-                                    screen.position[1] + kScreenElevation,
-                                    screen.position[2]));
-    T = glm::rotate(T, glm::radians(screen.rotation[1]), glm::vec3(0.0f, 1.0f, 0.0f)); // Yaw
-    T = glm::rotate(T, glm::radians(screen.rotation[0]), glm::vec3(1.0f, 0.0f, 0.0f)); // Pitch
-    T = glm::rotate(T, glm::radians(screen.rotation[2]), glm::vec3(0.0f, 0.0f, 1.0f)); // Roll
-    T = glm::scale(T, glm::vec3(screen.scale[0], screen.scale[1], screen.scale[2]));
-
-    auto tp = [&T, midZ](float x, float y) {
-        return glm::vec3(T * glm::vec4(x, y, midZ, 1.0f));
-    };
-    corners[0] = tp(minX, maxY);  // TL
-    corners[1] = tp(maxX, maxY);  // TR
-    corners[2] = tp(maxX, minY);  // BR
-    corners[3] = tp(minX, minY);  // BL
-}
-
 // Draw a thin colored line between two NDC points using drawColoredQuad.
 // Currently unused (the per-triangle mesh render replaced the wireframe diagnostic),
 // kept here in case future code wants a colored-line primitive in the output frame.
@@ -699,7 +662,8 @@ TextureRef OutputManager::resolveSourceTexture(
         return nullptr;
     };
     auto textureForScreen = [&](const bus::ScreenSnapshot& s) -> TextureRef {
-        if (s.renderTargetValid && s.renderTargetSlot != UINT32_MAX)
+        // A hidden one isn't drawn any more: its target holds old frames.
+        if (s.visible && s.renderTargetValid && s.renderTargetSlot != UINT32_MAX)
             return m_renderer->getComposeTargetTexture(s.renderTargetSlot);
         return TextureRef::invalid();
     };
@@ -712,6 +676,7 @@ TextureRef OutputManager::resolveSourceTexture(
     if (output.sourceProjector != 0) {
         for (const auto& proj : projectors) {
             if (proj.entity != output.sourceProjector) continue;
+            if (!proj.enabled) return TextureRef::invalid();
             if (proj.targetSurfaceCount > 0) {
                 for (int i = 0; i < proj.targetSurfaceCount; ++i) {
                     const auto eid = proj.targetSurfaces[i];
@@ -797,7 +762,8 @@ void OutputManager::renderToOutput(
         if (!targets.empty()) {
             // ========================================================
             // Projector mesh-render pipeline: pose → per-vertex k1/k2
-            // lens distortion → optional IDW residual warp → triangle.
+            // lens distortion → optional residual warp → triangles
+            // (ProjectorMesh.hpp).
             //
             // The projection itself is ProjectorProjection.hpp, shared with the
             // solver and the calibration window's preview (ADR-0011).
@@ -817,10 +783,9 @@ void OutputManager::renderToOutput(
             const calibration::Lens<float> lens(proj.fovDegrees, aspect, proj.distortionK1,
                                                 proj.distortionK2);
             // Once for all targets: calibration points belong to the projector.
-            calibration::ResidualWarp warp;
-            if (proj.useResidualWarp && proj.isCalibrated) {
-                warp = calibration::ResidualWarp(vp, lens, proj.calibrationPoints);
-            }
+            const bool warped =
+                proj.useResidualWarp && proj.isCalibrated && !proj.calibrationPoints.empty();
+            std::optional<calibration::ResidualWarp> warp;  // made when a picture needs it
 
             // Per-target draw loop. Each screen contributes its own
             // compose-target texture and mesh. If a target has no live
@@ -853,93 +818,81 @@ void OutputManager::renderToOutput(
                     if (!mesh) continue;
                 }
 
-                if (mesh) {
-                    glm::mat4 model_mat(1.0f);
-                    static constexpr float kScreenElevation = 0.5f;
-                    model_mat = glm::translate(model_mat, glm::vec3(
-                        screen.position[0],
-                        screen.position[1] + kScreenElevation,
-                        screen.position[2]));
-                    model_mat = glm::rotate(model_mat, glm::radians(screen.rotation[1]), glm::vec3(0,1,0));
-                    model_mat = glm::rotate(model_mat, glm::radians(screen.rotation[0]), glm::vec3(1,0,0));
-                    model_mat = glm::rotate(model_mat, glm::radians(screen.rotation[2]), glm::vec3(0,0,1));
-                    model_mat = glm::scale(model_mat, glm::vec3(screen.scale[0], screen.scale[1], screen.scale[2]));
+                // position is the middle of the screen, as in the stage view and
+                // the calibration window.
+                glm::mat4 model(1.0f);
+                model = glm::translate(model, glm::vec3(screen.position[0], screen.position[1],
+                                                        screen.position[2]));
+                model = glm::rotate(model, glm::radians(screen.rotation[1]), glm::vec3(0, 1, 0));
+                model = glm::rotate(model, glm::radians(screen.rotation[0]), glm::vec3(1, 0, 0));
+                model = glm::rotate(model, glm::radians(screen.rotation[2]), glm::vec3(0, 0, 1));
+                model = glm::scale(model, glm::vec3(screen.scale[0], screen.scale[1],
+                                                    screen.scale[2]));
+                const glm::mat4 mvp = vp * model;
 
-                    glm::mat4 mvp = vp * model_mat;
-
-                    // ShowMeshStore::provision validated the payload: whole
-                    // triangles, every index < vertexCount, 3 position and
-                    // 2 uv floats per vertex.
-                    const float* posData = mesh->positions.data();
-                    const float* uvData  = mesh->texCoords.data();
-                    const auto& indices = mesh->indices;
-                    auto position = [posData](std::uint32_t i) {
-                        return glm::vec4(posData[i * 3], posData[i * 3 + 1], posData[i * 3 + 2], 1.0f);
-                    };
-                    auto texCoord = [uvData](std::uint32_t i) {
-                        return glm::vec2(uvData[i * 2], uvData[i * 2 + 1]);
-                    };
-
-                    m_projectorMeshDraws.fetch_add(1, std::memory_order_release);
-
-                    for (size_t t = 0; t + 2 < indices.size(); t += 3) {
-                        const std::uint32_t i0 = indices[t];
-                        const std::uint32_t i1 = indices[t + 1];
-                        const std::uint32_t i2 = indices[t + 2];
-
-                        glm::vec4 c0 = mvp * position(i0);
-                        glm::vec4 c1 = mvp * position(i1);
-                        glm::vec4 c2 = mvp * position(i2);
-
-                        if (c0.w < 1e-4f || c1.w < 1e-4f || c2.w < 1e-4f) continue;
-
-                        glm::vec2 ndc[3] = {
-                            glm::vec2(c0.x / c0.w, c0.y / c0.w),
-                            glm::vec2(c1.x / c1.w, c1.y / c1.w),
-                            glm::vec2(c2.x / c2.w, c2.y / c2.w),
-                        };
-
-                        // Per vertex. Shared vertices get the same position, so
-                        // triangle edges stay watertight.
-                        for (glm::vec2& p : ndc) {
-                            p = lens.distort(p);
-                            if (!warp.empty()) {
-                                p = calibration::uvToNdc(warp.apply(calibration::ndcToUv(p)));
-                            }
-                        }
-
-                        // Backface cull in NDC (CCW front-face → positive area, +Y up).
-                        float area = (ndc[1].x - ndc[0].x) * (ndc[2].y - ndc[0].y)
-                                   - (ndc[1].y - ndc[0].y) * (ndc[2].x - ndc[0].x);
-                        if (area <= 0.0f) continue;
-
-                        glm::vec2 uvs[3] = { texCoord(i0), texCoord(i1), texCoord(i2) };
-
-                        m_renderer->drawMeshTriangle(screenTexture, ndc, uvs,
-                                                     output.brightness, output.gamma);
+                // Only built again when something has moved.
+                ProjectorPicture& picture = m_projectorPictures[{output.entity, screen.entity}];
+                std::vector<float> madeFrom(&mvp[0][0], &mvp[0][0] + 16);
+                madeFrom.insert(madeFrom.end(), {lens.halfSize.x, lens.halfSize.y, lens.k1, lens.k2,
+                                                 static_cast<float>(output.width),
+                                                 static_cast<float>(output.height),
+                                                 warped ? 1.0f : 0.0f});
+                if (warped) {
+                    // Together with the pose, which is in vp.
+                    for (int column = 0; column < 4; ++column) {
+                        for (int row = 0; row < 4; ++row) madeFrom.push_back(vp[column][row]);
                     }
-                } else {
-                    // No mesh: fall back to the default 16:9×1 quad warp
-                    // (single draw). Distortion/warp aren't applied to this
-                    // path today — meshless screens should be given a mesh
-                    // if they need calibration-accurate projection.
-                    glm::vec3 worldCorners[4];
-                    computeScreenWorldCorners(screen, nullptr, worldCorners);
-
-                    glm::vec2 ndcCorners[4]{};
-                    bool allInFront = true;
-                    for (int i = 0; i < 4; ++i) {
-                        glm::vec4 clip = vp * glm::vec4(worldCorners[i], 1.0f);
-                        if (clip.w < 1e-4f) { allInFront = false; break; }
-                        ndcCorners[i] = glm::vec2(clip.x / clip.w, clip.y / clip.w);
-                    }
-                    if (allInFront) {
-                        const glm::vec2 uvs[4] = {{0.0f,0.0f},{1.0f,0.0f},{1.0f,1.0f},{0.0f,1.0f}};
-                        const glm::vec4 noEdge(0.0f);
-                        m_renderer->drawOutputSurface(screenTexture, ndcCorners, uvs, noEdge,
-                                                       output.brightness, output.gamma, 1.0f);
+                    for (const auto& p : proj.calibrationPoints) {
+                        madeFrom.insert(madeFrom.end(), p.worldPos.begin(), p.worldPos.end());
+                        madeFrom.insert(madeFrom.end(), p.projectorUV.begin(), p.projectorUV.end());
                     }
                 }
+                if (picture.madeFrom != madeFrom || picture.modelEntity != screen.modelEntity ||
+                    picture.meshRevision != screen.meshRevision) {
+                    picture.madeFrom     = std::move(madeFrom);
+                    picture.modelEntity  = screen.modelEntity;
+                    picture.meshRevision = screen.meshRevision;
+                    picture.vertices.clear();
+                    if (!warp) {
+                        warp = warped
+                                   ? calibration::ResidualWarp(vp, lens, proj.calibrationPoints)
+                                   : calibration::ResidualWarp();
+                    }
+                    const ProjectorMesh builder(lens, *warp, {output.width, output.height});
+                    std::vector<ProjectorMesh::Corner> corners;
+                    if (mesh) {
+                        // ShowMeshStore::provision validated the payload: whole
+                        // triangles, every index < vertexCount, 3 position and
+                        // 2 uv floats per vertex.
+                        const auto& p  = mesh->positions;
+                        const auto& uv = mesh->texCoords;
+                        corners.reserve(p.size() / 3);
+                        for (std::size_t v = 0; v * 3 + 2 < p.size(); ++v) {
+                            corners.push_back(builder.corner(
+                                mvp * glm::vec4(p[v * 3], p[v * 3 + 1], p[v * 3 + 2], 1.0f),
+                                {uv[v * 2], uv[v * 2 + 1]}));
+                        }
+                        const auto& indices = mesh->indices;
+                        for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
+                            builder.add(picture.vertices, corners[indices[t]],
+                                        corners[indices[t + 1]], corners[indices[t + 2]]);
+                        }
+                    } else {
+                        // A flat screen, also seen from behind.
+                        for (const glm::vec2 uv : {glm::vec2(0, 0), glm::vec2(0, 1), glm::vec2(1, 1),
+                                                   glm::vec2(1, 0)}) {
+                            corners.push_back(builder.corner(
+                                mvp * glm::vec4((uv.x - 0.5f) * 16.0f / 9.0f, 0.5f - uv.y, 0.0f, 1.0f),
+                                uv));
+                        }
+                        builder.add(picture.vertices, corners[0], corners[1], corners[2], true);
+                        builder.add(picture.vertices, corners[0], corners[2], corners[3], true);
+                    }
+                }
+                if (mesh) m_projectorMeshDraws.fetch_add(1, std::memory_order_release);
+                m_renderer->drawMeshTriangles(screenTexture, picture.vertices.data(),
+                                              picture.vertices.size(), output.brightness,
+                                              output.gamma);
             } // for each target
         }
 

@@ -272,3 +272,12 @@ TEST(FrameCache, ConcurrentProducerAndConsumerSmoke) {
     EXPECT_LE(c.bytesUsed(), c.maxBytes());
     EXPECT_EQ(c.entryCount() * kFrameBytes, c.bytesUsed());
 }
+
+// A late frame looks up a stand-in too. That isn't a hit (#67).
+TEST(FrameCache, StandInIsNotCountedAsAHit) {
+    FrameCache c(1 << 20);
+    c.put(kClipA, 1, makeFrame(1, 16));
+    EXPECT_FALSE(c.get(kClipA, 2).valid());
+    EXPECT_TRUE(c.getStandIn(kClipA, 1).valid());
+    EXPECT_EQ(c.consumeAccessCounters(), (std::pair<uint64_t, uint64_t>{0, 1}));
+}

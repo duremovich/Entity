@@ -271,6 +271,10 @@ public:
      */
     bool redo(Engine& engine);
 
+    /** Whether undo() would undo something; it skips steps of what is gone. */
+    bool canUndo(Engine& engine) const;
+    bool canRedo(Engine& engine) const;
+
     size_t getUndoDepth() const { return m_undoStack.size(); }
     size_t getRedoDepth() const { return m_redoStack.size(); }
 

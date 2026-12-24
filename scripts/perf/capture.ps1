@@ -25,6 +25,9 @@
     scenario (per-scenario override in $ScenarioDurations below; falls back
     to 35 — 30s scenario + 5s buffer). Explicit -Duration always wins.
 
+.PARAMETER Editor
+    Another EntityMediaEditor.exe than the one in build\, to compare two versions.
+
 .EXAMPLE
     .\scripts\perf\capture.ps1 stress_3layer_prores_1080p
     .\scripts\perf\capture.ps1 stress_2layer_4k_prores -Duration 40
@@ -47,7 +50,9 @@ param(
     [Parameter(Mandatory)]
     [string]$Scenario,
 
-    [int]$Duration = 0
+    [int]$Duration = 0,
+
+    [string]$Editor = ''
 )
 
 # Per-scenario duration override (seconds). Used when -Duration isn't passed
@@ -225,7 +230,7 @@ if (Test-Path $VcpkgSpdxPath) {
 # Step 4 — Locate editor binary
 # ---------------------------------------------------------------------------
 
-$EditorExe = Join-Path $RepoRoot 'build\bin\Release\EntityMediaEditor.exe'
+$EditorExe = if ($Editor) { $Editor } else { Join-Path $RepoRoot 'build\bin\Release\EntityMediaEditor.exe' }
 if (-not (Test-Path $EditorExe)) {
     Step-Error 4 "Editor binary not found: $EditorExe`nBuild first: cmake --build build --config Release -DENTITY_ENABLE_TRACY=ON"
 }
@@ -431,7 +436,7 @@ foreach ($z in $top5) {
 }
 
 Write-Host "`nKey plots:"
-$plotNames = @('FrameCache hit rate %', 'Decode queue depth', 'FrameCache bytes used')
+$plotNames = @('FrameCache hit rate %', 'Decode frames behind playhead', 'FrameCache bytes used')
 foreach ($name in $plotNames) {
     $p = $summary.plots.PSObject.Properties[$name]
     if ($p) {

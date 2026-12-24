@@ -147,6 +147,31 @@ EffectExecutionPlan buildEffectExecutionPlan(const entt::registry& registry,
         for (const auto& ep : producers[node]) out.push_back(resolveProducer(ep));
     }
 
+    // Only what the output uses. The rest isn't wired up (yet): it costs a pass for
+    // nothing, and counted towards the limit it would switch the graph off.
+    if (chain.outputNode != entt::null && producers.count(chain.outputNode)) {
+        const int output = resolveProducer({chain.outputNode, true});
+        if (output < 0) return {};  // switched off all the way back to the layer
+        std::vector<entt::entity> used;
+        std::vector<int>          open{output};
+        while (!open.empty()) {
+            const int ordinal = open.back();
+            open.pop_back();
+            const auto it = std::find_if(enabledNodes.begin(), enabledNodes.end(),
+                [&](entt::entity e) { return nodeOrdinal[e] == ordinal; });
+            if (it == enabledNodes.end() || std::find(used.begin(), used.end(), *it) != used.end()) {
+                continue;
+            }
+            used.push_back(*it);
+            for (const int in : resolvedInputs[*it]) {
+                if (in >= 0) open.push_back(in);
+            }
+        }
+        std::erase_if(enabledNodes, [&](entt::entity e) {
+            return std::find(used.begin(), used.end(), e) == used.end();
+        });
+    }
+
     // Kahn's over enabled nodes (edges: resolved ordinal producer → node),
     // ready set ordered by declaration position for determinism.
     std::unordered_map<int, entt::entity> ordinalToNode;

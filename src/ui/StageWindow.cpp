@@ -21,6 +21,7 @@
 #include <algorithm>  // For std::sort, std::clamp
 #include <cmath>      // For std::exp
 #include <vector>
+#include <limits>
 
 namespace entity {
 
@@ -325,16 +326,16 @@ void StageWindow::render3DView() {
     // All screens go into meshDraws (GPU pass). Props with meshes also go into
     // meshDraws; mesh-less props fall back to the ImGui placeholder-cross path.
     // -------------------------------------------------------------------------
-    // Minimal per-screen data kept for CPU hit-testing (all screens, including
-    // those routed through the GPU mesh pass).
-    struct ScreenHitData {
+    // What a click can select: screens, and props with a mesh.
+    struct HitData {
         entt::entity entity;
+        bool isProp;
         glm::vec3 position;
         glm::vec3 rotation;
         glm::vec3 scale;
         const MeshData* mesh{nullptr};
     };
-    std::vector<ScreenHitData> screenHitData;
+    std::vector<HitData> hitData;
 
     struct PropDrawData {
         entt::entity entity;
@@ -434,7 +435,7 @@ void StageWindow::render3DView() {
             meshDraws.push_back(draw);
 
             // Preserve hit-test data for all screens (CPU ray-test is independent of render path).
-            screenHitData.push_back({entity, position, rotation, scale, mesh});
+            hitData.push_back({entity, false, position, rotation, scale, mesh});
         }
 
         // --- Props ---
@@ -475,6 +476,7 @@ void StageWindow::render3DView() {
             glm::vec3 scale(propEff[0], propEff[1], propEff[2]);
 
             if (mesh) {
+                hitData.push_back({entity, true, position, rotation, scale, mesh});
                 Stage3DRenderer::StageMeshDraw draw;
                 draw.meshSlot   = (model && model->gpuResourcesValid) ? model->vertexBufferSlot : UINT32_MAX;
                 draw.position   = position;
@@ -549,6 +551,7 @@ void StageWindow::render3DView() {
     ImGuiIO& io = ImGui::GetIO();
     bool isHovered = ImGui::IsWindowHovered();
 
+    if (!io.MouseDown[0] && !io.MouseDown[1] && !io.MouseDown[2]) m_3dRenderer->endDrag();
     if (isHovered) {
         // Handle camera controls
         m_3dRenderer->handleInput(
@@ -567,27 +570,18 @@ void StageWindow::render3DView() {
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && timeline) {
             ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
             if (drag.x == 0.0f && drag.y == 0.0f) {
-                // Test screens first (nearest to camera = drawn last = tested first).
-                // Screens win ties over props because screens are the primary
-                // interactive primitive — clip mapping, output routing — while
-                // props are passive set dressing.
+                // What is in front, as on the picture.
                 entt::entity hitScreen = entt::null;
-                for (auto it = screenHitData.rbegin(); it != screenHitData.rend(); ++it) {
-                    if (m_3dRenderer->hitTestScreen(io.MousePos, windowPos, contentSize,
-                                                    it->position, it->rotation, it->scale, it->mesh)) {
-                        hitScreen = it->entity;
-                        break;
-                    }
-                }
-                entt::entity hitProp = entt::null;
-                if (hitScreen == entt::null) {
-                    for (auto it = propsToDraw.rbegin(); it != propsToDraw.rend(); ++it) {
-                        if (m_3dRenderer->hitTestProp(io.MousePos, windowPos, contentSize,
-                                                      it->position, it->rotation, it->scale, it->mesh)) {
-                            hitProp = it->entity;
-                            break;
-                        }
-                    }
+                entt::entity hitProp   = entt::null;
+                float        nearest   = std::numeric_limits<float>::max();
+                for (const HitData& it : hitData) {
+                    const auto distance =
+                        m_3dRenderer->hitTest(io.MousePos, windowPos, contentSize, it.position,
+                                              it.rotation, it.scale, it.mesh);
+                    if (!distance || *distance >= nearest) continue;
+                    nearest   = *distance;
+                    hitScreen = it.isProp ? entt::entity{entt::null} : it.entity;
+                    hitProp   = it.isProp ? it.entity : entt::entity{entt::null};
                 }
                 if (hitScreen != entt::null) {
                     timeline->setSelectedScreen(hitScreen);
@@ -739,6 +733,10 @@ void StageWindow::applyAutoFrame(ImVec2 viewSize) {
     // First-render auto-frame: once the engine has any visible Screens,
     // frame them so an opened project doesn't land on the default
     // (0, 0.5, 0) Reset position.
+    if (m_engine && m_engine->projectsClosed() != m_framedProject) {
+        m_framedProject   = m_engine->projectsClosed();
+        m_didInitialFrame = false;
+    }
     if (!m_didInitialFrame && m_engine) {
         auto& registry = m_engine->getRegistry();
         bool hasAnyStage = false;

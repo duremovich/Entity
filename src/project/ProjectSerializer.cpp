@@ -47,6 +47,7 @@
 #include "entity/effects/EffectKindRegistry.hpp"
 #include "entity/effects/EffectParamJson.hpp"
 #include "entity/media/ObjLoader.hpp"
+#include <algorithm>
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <optional>
@@ -91,6 +92,14 @@ static void applyCollapsedGroupsJson(entt::registry& registry,
     }
 }
 
+// An enum stored as its number. A number that isn't one of its values (a file
+// from a newer version, or edited by hand) gives `otherwise`.
+template <typename E>
+static E enumFrom(const json& j, const char* key, E last, E otherwise = E{}) {
+    const int n = j.value(key, static_cast<int>(otherwise));
+    return n >= 0 && n <= static_cast<int>(last) ? static_cast<E>(n) : otherwise;
+}
+
 // Helper: MediaType to string for JSON
 static std::string mediaTypeToJson(MediaType type) {
     switch (type) {
@@ -98,6 +107,7 @@ static std::string mediaTypeToJson(MediaType type) {
         case MediaType::VideoHAP: return "hap";
         case MediaType::VideoHAPAlpha: return "hap_alpha";
         case MediaType::VideoHAPQ: return "hap_q";
+        case MediaType::VideoHAPR: return "hap_r";
         case MediaType::PNGSequence: return "png_sequence";
         case MediaType::DPXSequence: return "dpx_sequence";
         default: return "unknown";
@@ -110,6 +120,7 @@ static MediaType jsonToMediaType(const std::string& str) {
     if (str == "hap") return MediaType::VideoHAP;
     if (str == "hap_alpha") return MediaType::VideoHAPAlpha;
     if (str == "hap_q") return MediaType::VideoHAPQ;
+    if (str == "hap_r") return MediaType::VideoHAPR;
     if (str == "png_sequence") return MediaType::PNGSequence;
     if (str == "dpx_sequence") return MediaType::DPXSequence;
     return MediaType::Unknown;
@@ -749,8 +760,10 @@ static json tracksToJson(const Timeline& timeline,
 
                 if (const auto* asset = routing::tryGetAsset(registry, layerEntity)) {
                     writeInlineRouting(asset->kind, asset->targets);
-                } else if (const auto* cr =
-                            registry.try_get<ContentRouting>(layerEntity)) {
+                } else if (const auto* cr = registry.try_get<ContentRouting>(layerEntity);
+                           cr && !registry.all_of<ContentRoutingRef>(layerEntity)) {
+                    // With a ref, "no asset" means all screens. The inline copy is
+                    // from the load and would bring the old screen back.
                     writeInlineRouting(cr->mode, cr->targets);
                 }
 
@@ -888,8 +901,11 @@ static json tracksToJson(const Timeline& timeline,
                 }
 
                 // targetScreen by name (entity IDs are not stable across sessions)
+                // Not for "all screens": it would bring the old screen back.
                 std::string tgtName;
-                if (genLayer->targetScreen != entt::null
+                const bool allScreens = registry.all_of<ContentRoutingRef>(layerEntity) &&
+                                        !routing::tryGetAsset(registry, layerEntity);
+                if (!allScreens && genLayer->targetScreen != entt::null
                     && registry.valid(genLayer->targetScreen)
                     && registry.all_of<Screen>(genLayer->targetScreen)) {
                     tgtName = registry.get<Screen>(genLayer->targetScreen).name;
@@ -1450,7 +1466,7 @@ static json buildProjectJson(const Timeline& timeline, const ProjectManager* pro
         }
         pj["linkedOutputName"] = linkedOutputName;
 
-        // targetSurfaces → array of Screen names. Empty array (or missing
+        // targetSurfaces → array of Screen names, null = none at all. Empty array (or missing
         // key on load) = "project onto all visible Screens" — see
         // Projector::targetSurfaceCount semantics.
         json targetNames = json::array();
@@ -1460,7 +1476,7 @@ static json buildProjectJson(const Timeline& timeline, const ProjectManager* pro
                 targetNames.push_back(registry.get<Screen>(te).name);
             }
         }
-        pj["targetSurfaceNames"] = targetNames;
+        pj["targetSurfaceNames"] = proj.targetSurfaceCount < 0 ? json(nullptr) : targetNames;
 
         // Calibration points — the load-bearing payload. Each entry
         // carries enough to re-run the solver from scratch.
@@ -1761,7 +1777,7 @@ static void loadTracks(const json& tracksJson, Timeline& timeline,
                                               ts["color"][2].get<float>(),
                                               ts["color"][3].get<float>() };
                             }
-                            tls.alignment = static_cast<TextAlignment>(ts.value("alignment", 1));
+                            tls.alignment = enumFrom(ts, "alignment", TextAlignment::Right, TextAlignment::Center);
                             tls.bold      = ts.value("bold",   false);
                             tls.italic    = ts.value("italic", false);
                         }
@@ -1852,25 +1868,20 @@ static void loadTracks(const json& tracksJson, Timeline& timeline,
                     }
 
                     auto& sig = registry.emplace<SignalLayer>(layerEntity);
-                    sig.mode        = static_cast<SignalLayer::Mode>(
-                        entryJson.value("mode", 0));
-                    sig.transport   = static_cast<SignalLayer::Transport>(
-                        entryJson.value("transport", 0));
-                    sig.valueSource = static_cast<SignalLayer::ValueSource>(
-                        entryJson.value("valueSource", 0));
+                    sig.mode        = enumFrom(entryJson, "mode", SignalLayer::Mode::Continuous);
+                    sig.transport   = enumFrom(entryJson, "transport", SignalLayer::Transport::OSC);
+                    sig.valueSource = enumFrom(entryJson, "valueSource", SignalLayer::ValueSource::Keyframe);
                     sig.address     = entryJson.value("address", std::string{"/entity/signal"});
                     sig.srcMin      = entryJson.value("srcMin", 0.0f);
                     sig.srcMax      = entryJson.value("srcMax", 1.0f);
                     sig.outMin      = entryJson.value("outMin", 0.0f);
                     sig.outMax      = entryJson.value("outMax", 1.0f);
-                    sig.outType     = static_cast<SignalLayer::Arg::Type>(
-                        entryJson.value("outType", 0));
+                    sig.outType     = enumFrom(entryJson, "outType", SignalLayer::Arg::Type::String);
 
                     if (entryJson.contains("args") && entryJson["args"].is_array()) {
                         for (const auto& aj : entryJson["args"]) {
                             SignalLayer::Arg a;
-                            a.type = static_cast<SignalLayer::Arg::Type>(
-                                aj.value("type", 0));
+                            a.type = enumFrom(aj, "type", SignalLayer::Arg::Type::String);
                             a.i    = aj.value("i", std::int32_t{0});
                             a.f    = aj.value("f", 0.0f);
                             a.s    = aj.value("s", std::string{});
@@ -1914,7 +1925,7 @@ static void loadTracks(const json& tracksJson, Timeline& timeline,
                 clip.startFrame = clipJson.value("startFrame", 0);
                 clip.mediaStartFrame = clipJson.value("mediaStartFrame", 0);
                 clip.leadFrames = std::max<FrameNumber>(clipJson.value("leadFrames", 0), 0);
-                clip.playbackMode = static_cast<PlaybackMode>(clipJson.value("playbackMode", 0));  // Default to Freeze
+                clip.playbackMode = enumFrom(clipJson, "playbackMode", PlaybackMode::PingPong);  // Default to Freeze
                 {
                     const auto sb = clipJson.value("sectionBehavior", std::string{"Normal"});
                     clip.sectionBehavior = (sb == "Locked") ? SectionBehavior::Locked : SectionBehavior::Normal;
@@ -2089,21 +2100,24 @@ static void loadTracks(const json& tracksJson, Timeline& timeline,
                     const auto& transformJson = clipJson["transform"];
                     auto& transform = registry.emplace<Transform>(clipEntity);
 
-                    if (transformJson.contains("position") && transformJson["position"].is_array()) {
+                    if (transformJson.contains("position") && transformJson["position"].is_array() &&
+                        transformJson["position"].size() >= 3) {
                         transform.position = glm::vec3(
                             transformJson["position"][0].get<float>(),
                             transformJson["position"][1].get<float>(),
                             transformJson["position"][2].get<float>()
                         );
                     }
-                    if (transformJson.contains("rotation") && transformJson["rotation"].is_array()) {
+                    if (transformJson.contains("rotation") && transformJson["rotation"].is_array() &&
+                        transformJson["rotation"].size() >= 3) {
                         transform.rotation = glm::vec3(
                             transformJson["rotation"][0].get<float>(),
                             transformJson["rotation"][1].get<float>(),
                             transformJson["rotation"][2].get<float>()
                         );
                     }
-                    if (transformJson.contains("scale") && transformJson["scale"].is_array()) {
+                    if (transformJson.contains("scale") && transformJson["scale"].is_array() &&
+                        transformJson["scale"].size() >= 3) {
                         transform.scale = glm::vec3(
                             transformJson["scale"][0].get<float>(),
                             transformJson["scale"][1].get<float>(),
@@ -2212,6 +2226,24 @@ std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
                 entry.erase("probe");
             }
         }
+        // Undoing a delete puts these back at the end.
+        for (const char* unordered : {"models", "objectLibrary", "screens", "props", "outputs",
+                                      "projectors", "mappingSurfaces", "contentRoutingAssets"}) {
+            if (!project.contains(unordered)) continue;
+            auto& entries = project[unordered].get_ref<json::array_t&>();
+            std::sort(entries.begin(), entries.end());
+        }
+        // A file that turned up in content/: opening the project finds it again.
+        if (project.contains("mediaLibrary")) {
+            auto& entries = project["mediaLibrary"].get_ref<json::array_t&>();
+            std::erase_if(entries, [](const json& entry) {
+                return entry.value("pathKind", "") == "managed" &&
+                       entry.value("transcodedPath", "").empty() &&
+                       entry.value("variant", "").empty() &&
+                       !entry.contains("archivedOriginal") &&
+                       !entry.contains("inputColorSpaceOverride");
+            });
+        }
         if (project.contains("precompDefinitions")) {
             for (auto& def : project["precompDefinitions"]) {
                 for (auto& track : def["tracks"]) {
@@ -2222,6 +2254,13 @@ std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
         for (auto& track : project["tracks"]) {
             for (auto& layer : track["layers"]) {
                 dropAnimatedValues(layer);
+                // Read from the file, which may have got a newer version.
+                if (layer.value("kind", "") == "clip") {
+                    for (const char* key :
+                         {"mediaType", "width", "height", "hasAlpha", "totalMediaFrames"}) {
+                        layer.erase(key);
+                    }
+                }
                 // Appears when the file is opened, not only when edited.
                 if (layer.contains("audio") && layer["audio"] == defaultAudio) layer.erase("audio");
             }
@@ -2364,7 +2403,9 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
             std::vector<entt::entity> toDestroy;
             auto existing = registry.view<Model>();
             for (auto [e, m] : existing.each()) {
-                if (savedModelNames.find(m.name) == savedModelNames.end()) {
+                // Same name, but maybe another file (or the same one in another
+                // project's folder): only the built-in plane can stay.
+                if (!m.filepath.empty() || !savedModelNames.contains(m.name)) {
                     toDestroy.push_back(e);
                 }
             }
@@ -2686,7 +2727,8 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                 timeline.setDuration(timelineJson["duration"].get<Timecode>());
             }
             if (timelineJson.contains("framerate")) {
-                timeline.setFrameRate(timelineJson["framerate"].get<double>());
+                const double fps = timelineJson["framerate"].get<double>();
+                if (fps >= 1.0 && fps <= 1000.0) timeline.setFrameRate(fps);
             }
             if (timelineJson.contains("currentTime")) {
                 timeline.seek(timelineJson["currentTime"].get<Timecode>());
@@ -2744,6 +2786,7 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                     }
                 }
             }
+            projectMgr->dropEntriesOfLogicalPaths();
             // Before the clips open their files: a clip falls back to another
             // version when the newest is gone. The scanner only reports files
             // that go away while it watches.
@@ -2770,9 +2813,9 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
             // (true → AlwaysTranscode, false → NeverTranscode — matches the
             // boolean semantics the user had set).
             if (project.contains("nonHapImportPolicy")) {
-                const int raw = project["nonHapImportPolicy"].get<int>();
+                using Policy = ProjectManager::NonHapImportPolicy;
                 projectMgr->setNonHapImportPolicy(
-                    static_cast<ProjectManager::NonHapImportPolicy>(raw));
+                    enumFrom(project, "nonHapImportPolicy", Policy::NeverTranscode));
             } else if (project.contains("autoTranscodeOnImport")) {
                 const bool autoOn = project["autoTranscodeOnImport"].get<bool>();
                 projectMgr->setNonHapImportPolicy(
@@ -2781,35 +2824,28 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
             }
 
             // v22 — per-project DMX channel mapping table (#13 / #59).
-            // Missing on pre-v22 files -> stays empty -> plugin uses
+            // Missing on pre-v22 files -> empty -> plugin uses
             // baked defaults.
-            if (project.contains("dmxMappingsJson") &&
-                project["dmxMappingsJson"].is_string()) {
-                projectMgr->setDmxMappingsJson(
-                    project["dmxMappingsJson"].get<std::string>());
-            }
+            const auto text = [&](const char* key) {
+                const auto it = project.find(key);
+                return it != project.end() && it->is_string() ? it->get<std::string>()
+                                                              : std::string{};
+            };
+            projectMgr->setDmxMappingsJson(text("dmxMappingsJson"));
 
             // Freeform — per-project OSC mapping tables. Missing on
-            // older files -> stays empty -> plugin uses hardcoded defaults.
-            if (project.contains("oscInboundMappingsJson") &&
-                project["oscInboundMappingsJson"].is_string()) {
-                projectMgr->setOscInboundMappingsJson(
-                    project["oscInboundMappingsJson"].get<std::string>());
-            }
-            if (project.contains("oscOutboundMappingsJson") &&
-                project["oscOutboundMappingsJson"].is_string()) {
-                projectMgr->setOscOutboundMappingsJson(
-                    project["oscOutboundMappingsJson"].get<std::string>());
-            }
+            // older files -> empty -> plugin uses hardcoded defaults.
+            projectMgr->setOscInboundMappingsJson(text("oscInboundMappingsJson"));
+            projectMgr->setOscOutboundMappingsJson(text("oscOutboundMappingsJson"));
 
-            // v23 — audio master state. Missing on older files -> stays at
-            // default (gain=1.0, mute=false) which matches AudioEngine default.
-            if (project.contains("audioMasterGain") && project["audioMasterGain"].is_number()) {
-                projectMgr->setAudioMasterGain(project["audioMasterGain"].get<float>());
-            }
-            if (project.contains("audioMasterMute") && project["audioMasterMute"].is_boolean()) {
-                projectMgr->setAudioMasterMute(project["audioMasterMute"].get<bool>());
-            }
+            // v23 — audio master state. Missing on older files -> the
+            // AudioEngine default (gain=1.0, mute=false).
+            const auto gain = project.find("audioMasterGain");
+            projectMgr->setAudioMasterGain(
+                gain != project.end() && gain->is_number() ? gain->get<float>() : 1.0f);
+            const auto mute = project.find("audioMasterMute");
+            projectMgr->setAudioMasterMute(
+                mute != project.end() && mute->is_boolean() && mute->get<bool>());
 
             // v28 (additive) — editor layout embed. Store the sub-object back
             // as an opaque blob string for Engine to apply to WindowManager. Missing
@@ -2906,8 +2942,7 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
 
                 out.name = oj.value("name", "Output");
                 out.outputIndex = oj.value("outputIndex", 0u);
-                int typeInt = oj.value("type", 0);
-                out.type = static_cast<OutputType>(typeInt);
+                out.type = enumFrom(oj, "type", OutputType::Virtual);
                 out.enabled = oj.value("enabled", false);
                 out.width = oj.value("width", 1920);
                 out.height = oj.value("height", 1080);
@@ -3015,7 +3050,8 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                 // resolve (Screen renamed/deleted) drop silently; final
                 // targetSurfaceCount may be less than what was saved. Empty
                 // array = "project onto all visible Screens" (the default).
-                proj.targetSurfaceCount = 0;
+                proj.targetSurfaceCount =
+                    pj.contains("targetSurfaceNames") && pj["targetSurfaceNames"].is_null() ? -1 : 0;
                 if (pj.contains("targetSurfaceNames") && pj["targetSurfaceNames"].is_array()) {
                     for (const auto& nameJson : pj["targetSurfaceNames"]) {
                         if (proj.targetSurfaceCount >= Projector::MAX_TARGETS) break;

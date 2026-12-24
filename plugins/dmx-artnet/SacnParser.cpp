@@ -11,7 +11,6 @@ namespace {
 constexpr std::size_t kRootStart    = 0;
 constexpr std::size_t kFramingStart = 38;
 constexpr std::size_t kDmpStart     = 115;
-constexpr std::size_t kDmpHeaderEnd = 125; // first channel byte = bytes[126]
 constexpr std::size_t kPropertyValuesStart = 126;
 
 constexpr const char kAcnPacketId[12] = {
@@ -66,6 +65,9 @@ bool parseSacnPacket(const std::uint8_t* bytes,
 
     const std::uint8_t priority = bytes[kFramingStart + 70];     // 38 + 70 = 108
     const std::uint8_t sequence = bytes[kFramingStart + 73];     // 38 + 73 = 111
+    // 0x80: for a visualiser, not for the stage. 0x40: the source has stopped,
+    // and the levels in this packet don't count.
+    if (bytes[kFramingStart + 74] & 0xC0) return false;
     const std::uint16_t universe = readU16BE(bytes + kFramingStart + 75); // 38 + 75 = 113
 
     // --- DMP Layer PDU (starts at byte 115) ---
@@ -78,6 +80,9 @@ bool parseSacnPacket(const std::uint8_t* bytes,
     // bytes[125]      DMX start code (usually 0x00)
     // bytes[126..]    channel values
     if (bytes[kDmpStart + 2] != kDmpVector) return false;
+
+    // Other start codes are not levels (0xDD is a priority for every channel).
+    if (bytes[kPropertyValuesStart - 1] != 0) return false;
 
     const std::uint16_t propValueCount = readU16BE(bytes + kDmpStart + 8); // 115 + 8 = 123
     if (propValueCount < 1) return false;

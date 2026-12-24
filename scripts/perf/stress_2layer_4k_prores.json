@@ -8,7 +8,7 @@
         { "type": "AddScreen", "name": "Output B", "width": 3840, "height": 2160 },
 
         { "type": "ImportVideo", "filepath": "test_media/perf/mandelbrot_4k_prores.mov", "trackIndex": 0, "position": 0 },
-        { "type": "ImportVideo", "filepath": "test_media/perf/mandelbrot_4k_prores.mov", "trackIndex": 1, "position": 30 },
+        { "type": "ImportVideo", "filepath": "test_media/perf/mandelbrot_4k_prores.mov", "trackIndex": 1, "position": 500000 },
 
         { "type": "SetClipTargetScreen", "trackIndex": 0, "clipIndex": 0, "screenName": "Output A" },
         { "type": "SetClipTargetScreen", "trackIndex": 1, "clipIndex": 0, "screenName": "Output B" },

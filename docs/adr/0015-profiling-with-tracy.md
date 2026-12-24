@@ -152,7 +152,7 @@ Plots sampled once per show frame (in `Engine::showThreadMain`):
 | `FrameCache bytes used` | `FrameCache::bytesUsed()` | bytes |
 | `FrameCache hit rate %` | `consumeAccessCounters()` | % (0–100) |
 | `FrameCache entries` | `FrameCache::entryCount()` | count |
-| `Decode queue depth` | Σ `max(0, targetFrame - currentFrame)` across initialized workers | frames |
+| `Decode frames behind playhead` | Σ `max(0, targetFrame - DECODE_AHEAD_FRAMES - currentFrame)` across initialized workers (until 2026-12-24 `Decode queue depth`, measured against the target) | frames |
 
 `FrameCache::consumeAccessCounters()` atomically exchanges the internal
 `m_hits` / `m_misses` counters to zero, returning the interval totals for
@@ -187,7 +187,7 @@ future phases.
 **Enables:**
 - Per-frame CPU/GPU breakdown in Tracy showing editor vs. show thread
   independently.
-- Decode backlog visibility: "Decode queue depth" plot shows how many frames
+- Decode backlog visibility: "Decode frames behind playhead" plot shows how many frames
   behind each worker is, globally.
 - Frame cache pressure visible from hit-rate plot — the primary signal for
   whether the cache budget is correctly sized.

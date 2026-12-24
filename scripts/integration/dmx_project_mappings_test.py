@@ -62,10 +62,15 @@ def main() -> int:
     env["APPDATA"] = str(scratch_appdata)
 
     print(f"Spawning editor: {EDITOR_EXE}")
+    # Into a file: a pipe nobody reads yet fills up, and the editor would hang in
+    # its start-up output before it opens the socket.
+    log_path = REPO_ROOT / "debug" / "dmx_project_mappings.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [str(EDITOR_EXE), "--headless", "--script", str(SCRIPT_PATH)],
         cwd=str(REPO_ROOT), env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        stdout=log, stderr=subprocess.STDOUT,
         text=True, bufsize=1,
     )
 
@@ -102,16 +107,14 @@ def main() -> int:
         sock.close()
 
     try:
-        out, _ = proc.communicate(timeout=30)
+        proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
         proc.kill()
-        out, _ = proc.communicate()
+        proc.wait()
         print("FAIL: editor did not exit within timeout", file=sys.stderr)
         return 3
 
-    log_path = REPO_ROOT / "debug" / "dmx_project_mappings.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(out)
+    out = log_path.read_text(encoding="utf-8", errors="replace")
 
     # First gate: the project must have loaded. That's the load-bearing
     # piece this test cares about -- the plugin's mapping-resolver

@@ -9,7 +9,7 @@
 
 namespace entity {
 
-// Durable file write: write to "<path>.tmp", flush, verify the stream,
+// Durable file write: write to "<path>.tmp", flush it to the disk, verify,
 // then rename into place (atomic on NTFS and POSIX — MSVC's
 // std::filesystem::rename replaces an existing destination). The
 // destination always holds either its previous content or the complete
@@ -21,8 +21,11 @@ namespace entity {
 // human-readable reason into *err.
 //
 // Single point of truth for this pattern — used by ProjectSerializer,
-// RecentProjects, Settings, and WorkspaceStore. Future durability work
-// (e.g. FlushFileBuffers before the rename) belongs here, once.
+// RecentProjects, Settings, and WorkspaceStore.
+
+// Has the disk what was written to the file, and not only the OS's cache?
+bool flushToDisk(const std::filesystem::path& path);
+
 inline bool writeFileAtomic(const std::filesystem::path& path,
                             std::string_view contents,
                             std::string* err = nullptr) {
@@ -45,6 +48,12 @@ inline bool writeFileAtomic(const std::filesystem::path& path,
             fs::remove(tmp, removeEc);
             return false;
         }
+    }
+    if (!flushToDisk(tmp)) {
+        if (err) *err = "Failed to write to disk: " + entity::pathToUtf8(tmp);
+        std::error_code removeEc;
+        fs::remove(tmp, removeEc);
+        return false;
     }
     std::error_code renameEc;
     fs::rename(tmp, path, renameEc);

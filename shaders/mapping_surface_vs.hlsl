@@ -46,10 +46,11 @@ MappingPSInput VSMain(MappingVSInput input) {
     float3 botUVQ = lerp(bl, br, u);
     output.perspUV = lerp(topUVQ, botUVQ, v);
 
-    // Pass surface UV for soft edge calculation (stays in surface space,
-    // unchanged by the projective warp — edge fade is defined at the
-    // physical edge of the quad, not the sampled-texture edge).
-    output.surfaceUV = float2(u, v);
+    // Where on the surface this is, for the soft edges. It follows the warp like
+    // the picture does, so the fades of two projectors match in the overlap.
+    float q = output.perspUV.z;
+    output.surfaceUV = float3(lerp(lerp(0.0f, sourceUVs[1].w, u), lerp(0.0f, sourceUVs[2].w, u), v),
+                              lerp(0.0f, lerp(sourceUVs[3].w, sourceUVs[2].w, u), v), q);
 
     return output;
 }

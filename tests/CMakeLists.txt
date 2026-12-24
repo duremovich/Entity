@@ -21,6 +21,7 @@ add_executable(EntityMediaTests
     unit/DeleteClipsCommandTests.cpp
     unit/LayerSnapshotTests.cpp
     unit/LayerEditUndoTests.cpp
+    unit/StageEditTests.cpp
     unit/ObjectAnimationLayerTests.cpp
     unit/CueTagTests.cpp
     unit/SectionBreakTests.cpp
@@ -71,6 +72,12 @@ add_executable(EntityMediaTests
     unit/WaitForGpuEarlyOutTests.cpp
     unit/DeviceLostFrameSkipTests.cpp
     unit/DmxMappingTests.cpp
+    unit/DmxFirstFrameTests.cpp
+    unit/DmxInputTests.cpp
+    unit/ObjLoaderTests.cpp
+    ../plugins/dmx-artnet/SacnParser.cpp
+    ../plugins/dmx-artnet/CommandEmitter.cpp
+    ../plugins/dmx-artnet/UniverseTable.cpp
     unit/OscEncodingTest.cpp
     unit/OscMappingTableTest.cpp
     unit/AudioRingBufferTest.cpp
@@ -130,7 +137,7 @@ if(ENTITY_HAVE_D3D12_TESTS)
             GTest::gtest
             GTest::gtest_main
     )
-    gtest_discover_tests(UploadHeapBufferPoolTests)
+    gtest_discover_tests(UploadHeapBufferPoolTests DISCOVERY_TIMEOUT 60)
 endif()
 
 # Dev-time fixture regeneration tool (not wired into CTest).
@@ -254,6 +261,7 @@ entity_add_integration_test(missing_media_gate missing_media_gate.json)
 # contract. Requires test_media/basic_loop.mov — generate once with
 # scripts/perf/setup-test-media.ps1 (CI runs it before ctest).
 entity_add_integration_test(park_then_import_visible park_then_import_visible.json)
+entity_add_integration_test(clip_routing_undo clip_routing_undo.json)
 # Phase D entry, subtask 8 -- per-tick Director->Renderer bus loop end-to-end.
 entity_add_integration_test(director_renderer_smoke director_renderer_smoke.json)
 
@@ -480,6 +488,19 @@ entity_add_integration_test(audio_device_returns audio_device_returns.json)
 # #130: replacing the media replaces the audio.
 entity_add_integration_test(audio_follows_media_swap audio_follows_media_swap.json)
 
+# Media on an empty clip, and other media on a clip the playhead is parked on.
+entity_add_integration_test(clip_media_shows clip_media_shows.json)
+entity_add_integration_test(pipelines_ready pipelines_ready.json)
+
+# #6: the alpha plane of Hap Q Alpha.
+entity_add_integration_test(hap_q_alpha hap_q_alpha.json)
+entity_add_integration_test(hap_prepared_texture hap_prepared_texture.json)
+entity_add_integration_test(clip_without_a_frame clip_without_a_frame.json)
+entity_add_integration_test(title_bar_held title_bar_held.json)
+
+# #7: two overlapping projectors add up to one.
+entity_add_integration_test(soft_edge_light soft_edge_light.json)
+
 # #138: a split clip shows the same frames as the whole one.
 entity_add_integration_test(split_clip_frames split_clip_frames.json)
 
@@ -531,10 +552,27 @@ if(ENTITY_ENABLE_UI_TESTS)
     entity_add_integration_test(ui_stopwatch_clear ui_stopwatch_clear.json)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
     entity_add_integration_test(ui_properties_undo ui_properties_undo.json)
+    entity_add_integration_test(ui_layer_routing ui_layer_routing.json)
+    entity_add_integration_test(ui_model_delete_undo ui_model_delete_undo.json)
     entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
+    entity_add_integration_test(ui_stage_undo ui_stage_undo.json)
     entity_add_integration_test(ui_precomp_tabs ui_precomp_tabs.json)
     entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
     entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        add_test(
+            NAME integration_ui_import_dialog
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/scripts/integration/ui_import_dialog_test.py
+                    $<TARGET_FILE:EntityMediaEditor>
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_ui_import_dialog PROPERTIES
+            LABELS "integration"
+            TIMEOUT 120
+        )
+    endif()
     set_tests_properties(integration_ui_unsaved_changes PROPERTIES
         FIXTURES_SETUP ui_unsaved_data)
     set_tests_properties(integration_ui_unsaved_changes_saved PROPERTIES
@@ -872,6 +910,28 @@ set_tests_properties(integration_audio_paused_seek_preroll PROPERTIES
     TIMEOUT 30
 )
 
+add_test(
+    NAME integration_audio_reentry_seek
+    COMMAND $<TARGET_FILE:EntityMediaEditor>
+            --headless --script ${CMAKE_SOURCE_DIR}/scripts/integration/audio_reentry_seek.json
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(integration_audio_reentry_seek PROPERTIES
+    LABELS "integration"
+    TIMEOUT 30
+)
+
+add_test(
+    NAME integration_audio_silent_past_end
+    COMMAND $<TARGET_FILE:EntityMediaEditor>
+            --headless --script ${CMAKE_SOURCE_DIR}/scripts/integration/audio_silent_past_end.json
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(integration_audio_silent_past_end PROPERTIES
+    LABELS "integration"
+    TIMEOUT 30
+)
+
 # ADR-0028 loopback OSC remote-layer test: patches a Muncher layer, drives
 # opacity via UDP while the editor runs headless, and asserts the
 # RemoteControlStore overlay applies the correct opacity at two points
@@ -893,18 +953,20 @@ if(Python3_FOUND)
         ENVIRONMENT "ENTITY_FORCE_WARP=1"
     )
 
-    # Transcode, Restore Original and Find Missing Media under a playing clip.
-    add_test(
-        NAME integration_managed_media_swap
-        COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_SOURCE_DIR}/scripts/integration/managed_media_swap_test.py
-                $<TARGET_FILE:EntityMediaEditor>
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    )
-    set_tests_properties(integration_managed_media_swap PROPERTIES
-        LABELS "integration"
-        TIMEOUT 240
-    )
+    # Files that change under a clip: transcode, restore and find; new versions.
+    foreach(part files versions import locks)
+        add_test(
+            NAME integration_managed_media_${part}
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/scripts/integration/managed_media_swap_test.py
+                    $<TARGET_FILE:EntityMediaEditor> ${part}
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_managed_media_${part} PROPERTIES
+            LABELS "integration"
+            TIMEOUT 240
+        )
+    endforeach()
 endif()
 
 # ============================================================================

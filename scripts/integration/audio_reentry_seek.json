@@ -1,0 +1,82 @@
+{
+    "version": 1,
+    "description": "Plays 1 s of an audio clip, then 2 s before it, then lands 2 s further into the clip. That distance equals what was played elsewhere, and it must still seek.",
+    "commands": [
+        {
+            "type": "AddScreen",
+            "name": "Reentry",
+            "width": 320,
+            "height": 240
+        },
+        {
+            "type": "ImportVideo",
+            "filepath": "tests/fixtures/audio/tone_1khz.mov",
+            "trackIndex": 0,
+            "position": 10000000
+        },
+        {
+            "type": "WaitFrames",
+            "count": 10
+        },
+        {
+            "type": "SetClipDuration",
+            "trackIndex": 0,
+            "clipIndex": 0,
+            "duration": 300
+        },
+        {
+            "type": "SeekToFrame",
+            "frame": 300
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.3
+        },
+        {
+            "type": "Play"
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 1.0
+        },
+        {
+            "type": "Pause"
+        },
+        {
+            "type": "SeekToFrame",
+            "frame": 0
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.3
+        },
+        {
+            "type": "Play"
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 2.0
+        },
+        {
+            "type": "Pause"
+        },
+        {
+            "type": "SeekToFrame",
+            "frame": 390
+        },
+        {
+            "type": "WaitSeconds",
+            "count": 0.5
+        },
+        {
+            "type": "AssertAudioWorkerSeekFrame",
+            "trackIndex": 0,
+            "clipIndex": 0,
+            "expected": 90,
+            "tolerance": 5
+        },
+        {
+            "type": "Exit"
+        }
+    ]
+}

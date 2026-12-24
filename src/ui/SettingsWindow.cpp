@@ -50,7 +50,7 @@ void renderFrameCacheRow(uint64_t& bytes) {
         ImGui::TextUnformatted(
             "RAM budget for decoded frames. Higher = fewer re-decodes when\n"
             "scrubbing back into already-viewed regions, more RAM in use.\n"
-            "Default 3 GiB ≈ 770 frames @ 4K HAP-Q (~90 @ 4K RGBA).\n"
+            "Default 3 GiB ~ 770 frames @ 4K HAP-Q (~90 @ 4K RGBA).\n"
             "Bump on a workstation with lots of RAM; drop on a laptop.\n"
             "Wired up by Phase C.10 (FrameCache).");
         ImGui::EndTooltip();
@@ -164,7 +164,7 @@ void renderColorSection(Settings& staged,
         renderStringField("Default PNG color space##cs",     staged.defaultPngInputCs);
         renderStringField("Default output display##disp",    staged.defaultDisplay);
         renderStringField("Default output view##view",       staged.defaultView);
-        ImGui::TextDisabled("OCIO config not loaded — dropdowns disabled.");
+        ImGui::TextDisabled("OCIO config not loaded - dropdowns disabled.");
     }
 
     ImGui::TextDisabled("OCIO config switches require app restart in C.12.");
@@ -573,11 +573,34 @@ void SettingsWindow::render() {
             ImGui::BeginTooltip();
             ImGui::TextUnformatted(
                 "FFmpeg slice-threading thread count per ProRes decoder.\n"
-                "Applies to decoders opened after the change — the warm-set\n"
+                "Applies to decoders opened after the change - the warm-set\n"
                 "budget reopens decoders continuously, so this goes live\n"
-                "within seconds of OK. Other codecs auto-detect.");
+                "within seconds of OK. Other codecs auto-detect, but converting\n"
+                "their pixels uses it too when they have more than 8 bits.");
             ImGui::EndTooltip();
         }
+    }
+
+    // ----- Import -----------------------------------------------------------
+    if (ImGui::CollapsingHeader("Import", ImGuiTreeNodeFlags_DefaultOpen)) {
+        static constexpr const char* kPolicies[] = {"Ask each time", "Copy into the project",
+                                                    "Link to the original"};
+        int policy = static_cast<int>(m_staged.importStoragePolicy);
+        if (ImGui::Combo("New media##importStorage", &policy, kPolicies, IM_ARRAYSIZE(kPolicies))) {
+            m_staged.importStoragePolicy = static_cast<Settings::ImportStoragePolicy>(policy);
+        }
+    }
+
+    // ----- Advanced ---------------------------------------------------------
+    if (ImGui::CollapsingHeader("Advanced")) {
+        ImGui::Checkbox("Switch to new file versions during playback",
+                        &m_staged.swapMediaWhilePlaying);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                           "Warning: a file copied into the project during a show then makes the "
+                           "picture jump and cuts the sound. When this is off, new versions and "
+                           "finished transcodes wait until playback stops.");
+        ImGui::PopTextWrapPos();
     }
 
     // ----- Color (Phase C.12 #7) -------------------------------------------

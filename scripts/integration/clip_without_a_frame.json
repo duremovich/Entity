@@ -1,0 +1,15 @@
+{
+    "version": 1,
+    "description": "A clip that has no frame yet isn't drawn. Its texture exists already, and an empty one in plain Hap's format is opaque black: it covered the layers below until the first frame came. This file opens, but none of its frames can be decoded.",
+    "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 1, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 1, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "CaptureHash", "hashFilepath": "test_output/clip_without_a_frame/under.hash", "screen": "S"},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/color/hap_unreadable.mov", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/clip_without_a_frame/both.hash", "screen": "S", "goldenFilepath": "test_output/clip_without_a_frame/under.hash"},
+        {"type": "Exit"}
+    ]
+}

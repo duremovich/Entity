@@ -524,3 +524,19 @@ TEST_F(PrecompInstancingTest, SurvivesTheBus) {
     EXPECT_EQ(have.frame, want.frame);
     EXPECT_EQ(got.generativeLayers.at(0).kind, bus::GenerativeLayerSnapshot::Kind::Precomp);
 }
+
+TEST(PrecompMembership, AdoptedLayerLosesItsScreen) {
+    entt::registry registry;
+    const auto screen = registry.create();
+    registry.emplace<Screen>(screen);
+    const auto clip = registry.create();
+    registry.emplace<Clip>(clip).targetScreen = screen;
+    const auto text = registry.create();
+    registry.emplace<GenerativeLayer>(text).targetScreen = screen;
+
+    adoptPrecompMember(registry, clip, "p1");
+    adoptPrecompMember(registry, text, "p1");
+
+    EXPECT_TRUE(registry.get<Clip>(clip).targetScreen == entt::null);
+    EXPECT_TRUE(registry.get<GenerativeLayer>(text).targetScreen == entt::null);
+}

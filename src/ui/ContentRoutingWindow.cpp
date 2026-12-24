@@ -1,4 +1,5 @@
 ﻿#include "entity/ui/ContentRoutingWindow.hpp"
+#include "entity/command/StageEdit.hpp"
 
 #include "entity/core/PathUtf8.hpp"
 #include "entity/ui/ContentRoutingCanvas.hpp"
@@ -129,14 +130,6 @@ int countUsage(entt::registry& reg, entt::entity assetEntity) {
         if (ref.asset == assetEntity) ++n;
     }
     return n;
-}
-
-// Clear every ContentRoutingRef::asset that matches `assetEntity` (used
-// before destroying the asset so dangling refs don't outlive it).
-void clearRefsTo(entt::registry& reg, entt::entity assetEntity) {
-    for (auto [_, ref] : reg.view<ContentRoutingRef>().each()) {
-        if (ref.asset == assetEntity) ref.asset = entt::null;
-    }
 }
 
 // Pick a unique asset name based on `base`. Increments a suffix until
@@ -339,7 +332,7 @@ void renderLeftPane(entt::registry& reg, Timeline* timeline,
     renderRows(userRows, "User-created");
 
     if (autoRows.empty() && userRows.empty()) {
-        ImGui::TextDisabled("(library is empty — add a Screen to create");
+        ImGui::TextDisabled("(library is empty - add a Screen to create");
         ImGui::TextDisabled(" its auto-direct routing, or click + Add)");
     }
 }
@@ -390,7 +383,7 @@ void renderDetailPane(entt::registry& reg, entt::entity selected,
     }
 
     if (isAutoBound) {
-        ImGui::TextDisabled("Auto-direct routing for a Screen — editing");
+        ImGui::TextDisabled("Auto-direct routing for a Screen - editing");
         ImGui::TextDisabled("name or targets breaks the autosync link.");
     }
 
@@ -611,8 +604,19 @@ void renderDetailPane(entt::registry& reg, entt::entity selected,
                     screenIdx = static_cast<int>(k); break;
                 }
             }
+            if (screenEntities[static_cast<std::size_t>(screenIdx)] != t.screen) screenIdx = -1;
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::Combo("##screen", &screenIdx,
+            if (screenIdx < 0) {
+                // Drawn nowhere, so it must not read "(all visible)".
+                if (ImGui::BeginCombo("##screen", "(screen deleted)")) {
+                    for (std::size_t k = 0; k < screenLabelCstrs.size(); ++k) {
+                        ImGui::PushID(static_cast<int>(k));
+                        if (ImGui::Selectable(screenLabelCstrs[k])) t.screen = screenEntities[k];
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+            } else if (ImGui::Combo("##screen", &screenIdx,
                               screenLabelCstrs.data(),
                               static_cast<int>(screenLabelCstrs.size()))) {
                 t.screen = screenEntities[static_cast<std::size_t>(screenIdx)];
@@ -783,19 +787,18 @@ void renderDeleteConfirm(entt::registry& reg, entt::entity& pendingDelete,
         if (usage > 0) {
             ImGui::Spacing();
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f),
-                                "Used by %d clip%s — their routings will fall back to Default (All).",
+                                "Used by %d clip%s - their routings will fall back to Default (All).",
                                 usage, usage == 1 ? "" : "s");
         }
         if (a.autoBoundScreen != entt::null) {
             ImGui::Spacing();
             ImGui::TextColored(ImVec4(0.6f, 0.85f, 0.6f, 1.0f),
-                                "Auto-direct asset — will be regenerated on next tick.");
+                                "Auto-direct asset - will be regenerated on next tick.");
         }
         ImGui::Spacing();
         if (ImGui::Button("Delete", ImVec2(120, 0))) {
-            clearRefsTo(reg, pendingDelete);
             if (selected == pendingDelete) selected = entt::null;
-            reg.destroy(pendingDelete);
+            deleteStageObject(reg, pendingDelete);
             pendingDelete = entt::null;
             ImGui::CloseCurrentPopup();
         }
@@ -831,7 +834,12 @@ void ContentRoutingWindow::render() {
 
     const float leftWidth = 240.0f;
     ImGui::BeginChild("##cr_left", ImVec2(leftWidth, 0), true);
+    const entt::entity shown = m_selectedAsset;
     renderLeftPane(registry, m_timeline, m_selectedAsset, m_pendingDelete);
+    if (m_selectedAsset != shown) {
+        m_canvasDrag = {};
+        m_canvasView = {};
+    }
     ImGui::EndChild();
 
     ImGui::SameLine();

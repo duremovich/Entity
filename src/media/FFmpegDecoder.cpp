@@ -1,4 +1,5 @@
 #include "entity/media/FFmpegDecoder.hpp"
+#include "entity/media/YuvColorimetry.hpp"
 #include "entity/media/AlphaPremultiply.hpp"
 #include "entity/core/Settings.hpp"
 #include "entity/profile/Tracy.hpp"
@@ -14,6 +15,7 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/frame.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 }
 #endif
 
@@ -422,6 +424,29 @@ FrameNumber FFmpegDecoder::frameNumberFromPts(AVFrame* frame) const {
 #endif
 }
 
+bool FFmpegDecoder::scaleInto(const AVFrame* src, uint8_t* dst, int rowPitch) {
+#ifdef HAVE_FFMPEG
+    ZoneScopedN("SwsScale");
+    // Only sws_scale_frame uses the context's threads. It wants a frame that owns
+    // its memory, or it would allocate its own.
+    AVFrame* out = av_frame_alloc();
+    if (!out) return false;
+    out->width       = static_cast<int>(m_width);
+    out->height      = static_cast<int>(m_height);
+    out->format      = AV_PIX_FMT_RGBA;
+    out->data[0]     = dst;
+    out->linesize[0] = rowPitch;
+    out->buf[0]      = av_buffer_create(dst, static_cast<size_t>(rowPitch) * m_height,
+                                        [](void*, uint8_t*) {}, nullptr, 0);
+    const bool ok = out->buf[0] && sws_scale_frame(m_swsContext, out, src) >= 0;
+    av_frame_free(&out);
+    return ok;
+#else
+    (void)src; (void)dst; (void)rowPitch;
+    return false;
+#endif
+}
+
 Result FFmpegDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
 #ifdef HAVE_FFMPEG
     if (!srcFrame) {
@@ -444,21 +469,39 @@ Result FFmpegDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
     outFrame.height = m_height;
     outFrame.format = TextureFormat::RGBA8_UNORM;
 
+    // A file can change its pixel format on the way (joined clips).
+    if (m_swsContext && m_swsFormat != srcFrame->format) {
+        sws_freeContext(m_swsContext);
+        m_swsContext = nullptr;
+    }
+    m_swsFormat = srcFrame->format;
+
     // Create SwsContext if not already created
     if (!m_swsContext) {
-        m_swsContext = sws_getContext(
-            static_cast<int>(m_width), static_cast<int>(m_height),
-            m_codecContext->pix_fmt,
-            static_cast<int>(m_width), static_cast<int>(m_height),
-            AV_PIX_FMT_RGBA,
-            SWS_BILINEAR,  // Fast scaling algorithm
-            nullptr, nullptr, nullptr
-        );
-
-        if (!m_swsContext) {
+        // More than 8 bits per channel takes swscale's slow path: 22 ms for a
+        // 1080p ProRes 4444 frame, 88 ms for 4K (#67). It splits evenly over
+        // threads. The rest takes a few ms, not worth waking any.
+        const auto* format  = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(srcFrame->format));
+        const int   threads = std::clamp(activeSettings().decoderThreadCount, 1, 16);
+        m_swsContext        = sws_alloc_context();
+        if (m_swsContext) {
+            m_swsContext->src_w = m_swsContext->dst_w = static_cast<int>(m_width);
+            m_swsContext->src_h = m_swsContext->dst_h = static_cast<int>(m_height);
+            m_swsContext->src_format = srcFrame->format;
+            m_swsContext->dst_format = AV_PIX_FMT_RGBA;
+            m_swsContext->flags      = SWS_BILINEAR;  // Fast scaling algorithm
+            m_swsContext->threads    = !format || format->comp[0].depth <= 8 ? 1
+                                       : m_width * m_height > 1920 * 1200   ? std::min(threads * 2, 16)
+                                                                            : threads;
+        }
+        if (!m_swsContext || sws_init_context(m_swsContext, nullptr, nullptr) < 0) {
+            sws_freeContext(m_swsContext);
+            m_swsContext = nullptr;
             std::cerr << "FFmpegDecoder: Failed to create SwsContext" << std::endl;
             return Result::DecoderError;
         }
+        setYuvColorimetry(m_swsContext, srcFrame->format, srcFrame->colorspace,
+                          srcFrame->color_range, static_cast<int>(m_height));
     }
 
     // Validate frame dimensions match decoder state to prevent buffer overflow
@@ -505,20 +548,8 @@ Result FFmpegDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
             m_alphaScratch.resize(scratchSize);
         }
 
-        uint8_t* scratchData[1] = {m_alphaScratch.data()};
-        int scratchLinesize[1] = {dstRowPitch};
-
-        int height = 0;
-        {
-            ZoneScopedN("SwsScale");
-            height = sws_scale(
-                m_swsContext,
-                srcFrame->data, srcFrame->linesize,
-                0, static_cast<int>(m_height),
-                scratchData, scratchLinesize
-            );
-        }
-        if (height <= 0) {
+        const bool scaled = scaleInto(srcFrame, m_alphaScratch.data(), dstRowPitch);
+        if (!scaled) {
             std::cerr << "FFmpegDecoder: sws_scale failed" << std::endl;
             return Result::DecoderError;
         }
@@ -535,20 +566,8 @@ Result FFmpegDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
     } else {
         // Non-alpha: sws_scale writes RGBA8 straight into the destination.
         // This is already write-only into the (possibly WC) buffer — fine.
-        uint8_t* outData[1] = {outFrame.mutableData()};
-        int outLinesize[1] = {dstRowPitch};
-
-        int height = 0;
-        {
-            ZoneScopedN("SwsScale");
-            height = sws_scale(
-                m_swsContext,
-                srcFrame->data, srcFrame->linesize,
-                0, static_cast<int>(m_height),
-                outData, outLinesize
-            );
-        }
-        if (height <= 0) {
+        const bool scaled = scaleInto(srcFrame, outFrame.mutableData(), dstRowPitch);
+        if (!scaled) {
             std::cerr << "FFmpegDecoder: sws_scale failed" << std::endl;
             return Result::DecoderError;
         }
@@ -652,6 +671,7 @@ Result FFmpegDecoder::decodeNextPacket(bool actuallyDecode) {
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
             std::cerr << "FFmpegDecoder: avcodec_send_packet failed: " << errBuf << std::endl;
+            m_currentFrame++;  // a damaged frame is still a frame: the next one keeps its number
             return Result::DecoderError;
         }
 
@@ -668,6 +688,7 @@ Result FFmpegDecoder::decodeNextPacket(bool actuallyDecode) {
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
             std::cerr << "FFmpegDecoder: avcodec_receive_frame failed: " << errBuf << std::endl;
+            m_currentFrame++;
             return Result::DecoderError;
         }
     }

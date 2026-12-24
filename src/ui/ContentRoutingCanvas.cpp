@@ -162,7 +162,8 @@ void drawContentRoutingCanvas(entt::registry& reg,
         dl->AddRect(ImVec2(tl.x, tl.y), ImVec2(br.x, br.y),
                     IM_COL32(240, 240, 240, 200), 0.0f, 0, 2.0f);
 
-        std::string screenName = "(all visible)";
+        std::string screenName =
+            t.screen == entt::null ? "(all visible)" : "(screen deleted)";
         if (t.screen != entt::null && reg.valid(t.screen) &&
             reg.all_of<Screen>(t.screen)) {
             screenName = reg.get<Screen>(t.screen).name;
@@ -290,21 +291,23 @@ void drawContentRoutingCanvas(entt::registry& reg,
     SnapGuide guide;
 
     if (leftDragging) {
-        if (dragState.regionIdx < 0) {
-            int r = -1;
-            CanvasHandle h = CanvasHandle::Body;
-            hitTest(r, h);
-            dragState.regionIdx = r;
-            dragState.handle    = h;
+        const ImVec2 mouseUv((mouse.x - editorMin.x - view.panScreen.x) / srcScreenW,
+                             (mouse.y - editorMin.y - view.panScreen.y) / srcScreenH);
+        // Only what is under the press. Direct fills its screen: nothing to move.
+        if (ImGui::IsItemActivated() && asset.kind != RouteMode::Direct) {
+            hitTest(dragState.regionIdx, dragState.handle);
+            if (dragState.regionIdx >= 0) {
+                const auto& r = asset.targets[dragState.regionIdx].uvRect;
+                dragState.startRect  = {r[0], r[1], r[2], r[3]};
+                dragState.startMouse = mouseUv;
+            }
         }
         if (dragState.regionIdx >= 0 &&
             dragState.regionIdx < static_cast<int>(asset.targets.size())) {
-            const ImVec2 d = ImGui::GetIO().MouseDelta;
-            // Convert screen-pixel delta to UV — srcScreenW pixels span
-            // the source's UV [0,1].
-            const float dx = d.x / srcScreenW;
-            const float dy = d.y / srcScreenH;
+            const float dx = mouseUv.x - dragState.startMouse.x;
+            const float dy = mouseUv.y - dragState.startMouse.y;
             auto& uv = asset.targets[dragState.regionIdx].uvRect;
+            std::copy(dragState.startRect.begin(), dragState.startRect.end(), std::begin(uv));
             const CanvasHandle h = dragState.handle;
             switch (h) {
                 case CanvasHandle::Body: uv[0] += dx; uv[1] += dy; break;

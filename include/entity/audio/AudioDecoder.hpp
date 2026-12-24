@@ -49,6 +49,9 @@ private:
     int64_t containerStart(const AVStream* stream) const;
     void    alignToSeekTarget();
     size_t  resample(std::vector<float>& out, const uint8_t** in, int inSamples);
+    bool resamplerFits();
+    int  m_swrFormat{-1};  // the AVSampleFormat m_swr was made for; -1 = the codec's
+    int  m_swrChannels{0};
     size_t  drainResampler(std::vector<float>& out);
 
     AVFormatContext* m_fmtCtx{nullptr};

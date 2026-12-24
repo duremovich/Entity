@@ -30,7 +30,7 @@ float4 PSMain(MappingPSInput input) : SV_TARGET {
     color.rgb = toDisplay(color.rgb, brightness, gamma);
 
     // Compute soft edge multiplier
-    float edgeFade = computeSoftEdge(input.surfaceUV);
+    float edgeFade = computeSoftEdge(input.surfaceUV.xy / input.surfaceUV.z);
 
     // Apply soft edge and opacity to alpha channel only
     // RGB stays unchanged - blend state handles multiplication by alpha

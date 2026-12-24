@@ -83,6 +83,10 @@ public:
      */
     FrameLease get(entt::entity clip, FrameNumber frame);
 
+    /** get() for a stand-in after a miss. Not counted, or every late frame would
+     *  read as a hit rate of 50%. */
+    FrameLease getStandIn(entt::entity clip, FrameNumber frame);
+
     /** Cheap "is it cached" check. Does not touch LRU order. */
     bool has(entt::entity clip, FrameNumber frame) const;
 
@@ -164,7 +168,7 @@ private:
     using Index = std::unordered_map<Key, Lru::iterator, KeyHash>;
 
     // Evict from LRU tail until bytes fit. Caller must hold m_mutex.
-    void evictUntilUnderBudget();
+    void evictUntilUnderBudget(std::list<Entry>& gone);
 
     mutable TracyLockable(std::mutex, m_mutex);
     Lru                m_lru;       // front = most recently used

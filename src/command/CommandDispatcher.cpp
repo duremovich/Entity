@@ -31,7 +31,7 @@ bool CommandDispatcher::worksInPrecomp(const Command& command) {
     // remote control, which a precomp doesn't have.
     static const std::unordered_set<std::string_view> kNames{
         "SelectClip", "DeselectAll", "SplitClip", "DuplicateClip", "DeleteClip", "DeleteClips",
-        "CopyClip", "CutClip", "PasteClip", "SetClipMedia", "ImportVideo", "MoveLayers",
+        "CopyClip", "CutClip", "PasteClip", "SetClipMedia", "SetClipsMedia", "ImportVideo", "MoveLayers",
         "AddTrack", "DeleteTrack", "RenameTrack", "EditProperties", "SetTimelineDuration",
         "SetClipBlendMode", "SetClipOpacity", "SetClipRotation", "SetClipScale", "SetScaleLock",
         "SetClipPlaybackMode", "SetClipFramerate", "SetClipDuration", "SetLayerStartFrame",
@@ -277,6 +277,10 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
 
         std::cout << "[Command] Executing: " << description << std::endl;
 
+        // A wait that was there already belongs to the script, and must not slow
+        // the user's commands down to one per frame.
+        const bool waiting = affinity != Affinity::Show &&
+            (m_waitFramesRemaining > 0 || m_waitUntilActive || m_waitPredicateActive);
         bool success = false;
         try {
             // The show thread's commands have no timeline of their own, and what
@@ -315,7 +319,7 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
             m_scriptCommandsExecuted++;
         }
 
-        if (affinity != Affinity::Show
+        if (affinity != Affinity::Show && !waiting
                 && (m_waitFramesRemaining > 0 || m_waitUntilActive || m_waitPredicateActive)) {
             break;
         }
@@ -370,6 +374,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("CutClip", CutClipCommand::fromJson);
     registerFactory("PasteClip", PasteClipCommand::fromJson);
     registerFactory("SetClipMedia", SetClipMediaCommand::fromJson);
+    registerFactory("SetClipsMedia", SetClipsMediaCommand::fromJson);
 
     // Media commands
     registerFactory("ImportVideo", ImportVideoCommand::fromJson);
@@ -380,6 +385,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("AssertNotice", AssertNoticeCommand::fromJson);
     registerFactory("AssertMediaLibraryCount", AssertMediaLibraryCountCommand::fromJson);
     registerFactory("AssertProjectPath", AssertProjectPathCommand::fromJson);
+    registerFactory("ImportFiles", ImportFilesCommand::fromJson);
     registerFactory("AssertUnsavedChanges", AssertUnsavedChangesCommand::fromJson);
     registerFactory("TranscodeMedia", MediaActionCommand::fromJson);
     registerFactory("CancelTranscodeMedia", MediaActionCommand::fromJson);
@@ -463,6 +469,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     // DMX commands (#13)
     registerFactory("SetDmxOut", SetDmxOutCommand::fromJson);
     registerFactory("SetDmxMappingsJson", SetDmxMappingsJsonCommand::fromJson);
+    registerFactory("SetOscMappingsJson", SetOscMappingsJsonCommand::fromJson);
     registerFactory("AddCueAt", AddCueAtCommand::fromJson);
     registerFactory("RemoveCue", RemoveCueCommand::fromJson);
     registerFactory("EditCue", EditCueCommand::fromJson);
@@ -497,6 +504,9 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("AssertScreenExists", AssertScreenExistsCommand::fromJson);
     registerFactory("AssertScreenCount", AssertScreenCountCommand::fromJson);
     registerFactory("AssertVideoTextureSlotsAllocated", AssertVideoTextureSlotsAllocatedCommand::fromJson);
+    registerFactory("AssertVideoTextureRebuilds", AssertVideoTextureRebuildsCommand::fromJson);
+    registerFactory("AssertPipelinesBuiltWhileDrawing", AssertPipelinesBuiltWhileDrawingCommand::fromJson);
+    registerFactory("SetInputColorSpace", SetInputColorSpaceCommand::fromJson);
     registerFactory("AssertVideoTextureStaleGenerationSkips", AssertVideoTextureStaleGenerationSkipsCommand::fromJson);
     registerFactory("AssertFrameCached", AssertFrameCachedCommand::fromJson);
     registerFactory("SetFrameCacheBudget", SetFrameCacheBudgetCommand::fromJson);
@@ -513,6 +523,8 @@ void CommandDispatcher::registerBuiltinFactories() {
 
     // Stage 3c: show-thread health gate
     registerFactory("StallEditor", StallEditorCommand::fromJson);
+    registerFactory("HoldTitleBar", TitleBarCommand::fromJson);
+    registerFactory("AssertFramesWhileTitleBarHeld", TitleBarCommand::fromJson);
     registerFactory("StallShow", StallShowCommand::fromJson);
     registerFactory("AssertSignalsSent", AssertSignalsSentCommand::fromJson);
     registerFactory("AssertOutputIndices", AssertOutputIndicesCommand::fromJson);
@@ -658,6 +670,11 @@ bool CommandDispatcher::loadScript(const std::string& filepath) {
         return false;
     }
 
+    if (!scriptJson.is_object()) {
+        std::cerr << "[Script] Script is not a JSON object" << std::endl;
+        return false;
+    }
+
     // Check version
     int version = scriptJson.value("version", 1);
     if (version > 1) {
@@ -688,7 +705,12 @@ bool CommandDispatcher::loadScript(const std::string& filepath) {
     // Parse and enqueue commands
     size_t loaded = 0;
     for (const auto& cmdJson : commands) {
-        auto command = createFromJson(cmdJson);
+        CommandPtr command;
+        try {
+            command = createFromJson(cmdJson);
+        } catch (const nlohmann::json::exception& e) {  // a value of the wrong type
+            std::cerr << "[Script] " << e.what() << std::endl;
+        }
         if (command) {
             {
                 std::lock_guard<std::mutex> lock(m_queueMutex);
@@ -802,6 +824,16 @@ bool CommandDispatcher::redo(Engine& engine) {
         m_undoStack.push_back(std::move(cmd));
     }
     return ok;
+}
+
+bool CommandDispatcher::canUndo(Engine& engine) const {
+    return std::any_of(m_undoStack.begin(), m_undoStack.end(),
+                       [&](const auto& step) { return !step->targetGone(engine); });
+}
+
+bool CommandDispatcher::canRedo(Engine& engine) const {
+    return std::any_of(m_redoStack.begin(), m_redoStack.end(),
+                       [&](const auto& step) { return !step->targetGone(engine); });
 }
 
 void CommandDispatcher::clearHistory() {

@@ -33,6 +33,7 @@ DXGI_FORMAT dxgiFormatFromTextureFormat(TextureFormat fmt) {
     switch (fmt) {
         case TextureFormat::RGBA8_UNORM: return DXGI_FORMAT_R8G8B8A8_UNORM;
         case TextureFormat::BC1_UNORM:   return DXGI_FORMAT_BC1_UNORM;
+        case TextureFormat::BC3_BC4_UNORM:  // the colour plane
         case TextureFormat::BC3_UNORM:   return DXGI_FORMAT_BC3_UNORM;
         case TextureFormat::BC4_UNORM:   return DXGI_FORMAT_BC4_UNORM;
         case TextureFormat::BC6H_UF16:   return DXGI_FORMAT_BC6H_UF16;
@@ -53,6 +54,9 @@ Result TextureUploader::initialize(ID3D12Device* device,
     m_device = device;
     m_srvHeap = srvHeap;
     m_srvDescriptorSize = srvDescriptorSize;
+    for (uint32_t i = 0; i < MAX_SLOTS; ++i) {
+        writeSrv(DescriptorHeapLayout::videoAlphaSlot(i), nullptr, DXGI_FORMAT_BC4_UNORM);
+    }
     return Result::Success;
 }
 
@@ -60,6 +64,8 @@ void TextureUploader::shutdown() {
     for (auto& slot : m_slots) {
         slot.texture.Reset();
         slot.uploadBuffer.Reset();
+        slot.alphaTexture.Reset();
+        slot.alphaUploadBuffer.Reset();
         slot.gpuHandle = {};
         slot.width = 0;
         slot.height = 0;
@@ -89,8 +95,11 @@ void TextureUploader::freeSlot(uint32_t slot) {
     auto& s = m_slots[slot];
     std::lock_guard<std::mutex> lk(s.mutex);
     s.ready = false;
+    s.written = false;
     s.texture.Reset();
     s.uploadBuffer.Reset();
+    s.alphaTexture.Reset();
+    s.alphaUploadBuffer.Reset();
     s.width = 0;
     s.height = 0;
     s.format = TextureFormat::RGBA8_UNORM;
@@ -141,6 +150,10 @@ bool TextureUploader::prepareTexture(uint32_t slot, uint32_t width, uint32_t hei
 bool TextureUploader::hasTexture(uint32_t slot) const {
     if (slot >= MAX_SLOTS) return false;
     return m_slots[slot].ready.load(std::memory_order_acquire);
+}
+
+bool TextureUploader::hasPicture(uint32_t slot) const {
+    return hasTexture(slot) && m_slots[slot].written.load(std::memory_order_acquire);
 }
 
 uint32_t TextureUploader::slotGeneration(uint32_t slot) const {
@@ -198,31 +211,9 @@ bool TextureUploader::uploadWouldResize(uint32_t slot, uint32_t width, uint32_t 
     return s.width != width || s.height != height || s.format != format;
 }
 
-bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
-                                     uint32_t width, uint32_t height,
-                                     TextureFormat format) {
-    const DXGI_FORMAT dxgi = dxgiFormatFromTextureFormat(format);
-    if (dxgi == DXGI_FORMAT_UNKNOWN) {
-        std::cerr << "TextureUploader: unknown TextureFormat for slot " << slotIndex << std::endl;
-        return false;
-    }
-
-    // Already correct — nothing to do
-    if (slot.texture && slot.width == width && slot.height == height && slot.format == format) {
-        return true;
-    }
-
-    slot.ready.store(false, std::memory_order_release);
-
-    // Dimensions or format changed — release old GPU resources. Caller was
-    // responsible for GPU synchronization (waitForGpu) before calling us.
-    if (slot.texture) {
-        slot.texture.Reset();
-        slot.uploadBuffer.Reset();
-        slot.width = 0;
-        slot.height = 0;
-    }
-
+bool TextureUploader::createPlane(uint32_t slotIndex, uint32_t width, uint32_t height,
+                                  DXGI_FORMAT format, ComPtr<ID3D12Resource>& texture,
+                                  ComPtr<ID3D12Resource>& uploadBuffer) {
     // Create the GPU texture in COMMON state (Phase C.11). The COPY queue
     // command list does NOT emit an explicit barrier — implicit promotion
     // takes COMMON → COPY_DEST and implicit decay returns to COMMON at
@@ -234,7 +225,7 @@ bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
     textureDesc.Height = height;
     textureDesc.DepthOrArraySize = 1;
     textureDesc.MipLevels = 1;
-    textureDesc.Format = dxgi;
+    textureDesc.Format = format;
     textureDesc.SampleDesc.Count = 1;
 
     D3D12_HEAP_PROPERTIES heapProps = {};
@@ -243,7 +234,7 @@ bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
     HRESULT hr = m_device->CreateCommittedResource(
         &heapProps, D3D12_HEAP_FLAG_NONE,
         &textureDesc, D3D12_RESOURCE_STATE_COMMON,
-        nullptr, IID_PPV_ARGS(&slot.texture));
+        nullptr, IID_PPV_ARGS(&texture));
     if (FAILED(hr)) {
         std::cerr << "TextureUploader: CreateCommittedResource (texture) failed for slot "
                   << slotIndex << ", HRESULT 0x" << std::hex << hr << std::dec << std::endl;
@@ -252,7 +243,7 @@ bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
     {
         wchar_t name[32];
         swprintf_s(name, L"VideoTexSlot%u", slotIndex);
-        slot.texture->SetName(name);
+        texture->SetName(name);
     }
 
     // Create per-slot UPLOAD-heap staging buffer sized for the texture footprint.
@@ -278,30 +269,70 @@ bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
     hr = m_device->CreateCommittedResource(
         &uploadHeapProps, D3D12_HEAP_FLAG_NONE,
         &uploadBufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ,
-        nullptr, IID_PPV_ARGS(&slot.uploadBuffer));
+        nullptr, IID_PPV_ARGS(&uploadBuffer));
     if (FAILED(hr)) {
         std::cerr << "TextureUploader: CreateCommittedResource (upload buffer) failed for slot "
                   << slotIndex << ", HRESULT 0x" << std::hex << hr << std::dec << std::endl;
-        slot.texture.Reset();
+        texture.Reset();
         return false;
     }
     {
         wchar_t name[32];
         swprintf_s(name, L"VideoTexUpload%u", slotIndex);
-        slot.uploadBuffer->SetName(name);
+        uploadBuffer->SetName(name);
+    }
+    return true;
+}
+
+void TextureUploader::writeSrv(uint32_t heapSlot, ID3D12Resource* resource, DXGI_FORMAT format) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+    srvDesc.Format                  = format;
+    srvDesc.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srvDesc.Texture2D.MipLevels     = 1;
+    m_device->CreateShaderResourceView(
+        resource, &srvDesc, DescriptorHeapLayout::cpuHandle(m_srvHeap, heapSlot, m_srvDescriptorSize));
+}
+
+bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
+                                     uint32_t width, uint32_t height,
+                                     TextureFormat format) {
+    const DXGI_FORMAT dxgi = dxgiFormatFromTextureFormat(format);
+    if (dxgi == DXGI_FORMAT_UNKNOWN) {
+        std::cerr << "TextureUploader: unknown TextureFormat for slot " << slotIndex << std::endl;
+        return false;
     }
 
-    // Write the SRV descriptor at the heap index owned by DescriptorHeapLayout
-    D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-    srvDesc.Format = dxgi;
-    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    srvDesc.Texture2D.MipLevels = 1;
+    // Already correct — nothing to do
+    if (slot.texture && slot.width == width && slot.height == height && slot.format == format) {
+        return true;
+    }
+
+    slot.ready.store(false, std::memory_order_release);
+    slot.written.store(false, std::memory_order_release);
+
+    // Dimensions or format changed — release old GPU resources. Caller was
+    // responsible for GPU synchronization (waitForGpu) before calling us.
+    slot.texture.Reset();
+    slot.uploadBuffer.Reset();
+    slot.alphaTexture.Reset();
+    slot.alphaUploadBuffer.Reset();
+    slot.width  = 0;
+    slot.height = 0;
+
+    if (!createPlane(slotIndex, width, height, dxgi, slot.texture, slot.uploadBuffer)) return false;
+    if (format == TextureFormat::BC3_BC4_UNORM &&
+        !createPlane(slotIndex, width, height, DXGI_FORMAT_BC4_UNORM, slot.alphaTexture,
+                     slot.alphaUploadBuffer)) {
+        slot.texture.Reset();
+        slot.uploadBuffer.Reset();
+        return false;
+    }
 
     const uint32_t descIdx = DescriptorHeapLayout::videoTextureSlot(slotIndex);
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu = DescriptorHeapLayout::cpuHandle(
-        m_srvHeap, descIdx, m_srvDescriptorSize);
-    m_device->CreateShaderResourceView(slot.texture.Get(), &srvDesc, cpu);
+    writeSrv(descIdx, slot.texture.Get(), dxgi);
+    writeSrv(DescriptorHeapLayout::videoAlphaSlot(slotIndex), slot.alphaTexture.Get(),
+             DXGI_FORMAT_BC4_UNORM);
 
     slot.gpuHandle = DescriptorHeapLayout::gpuHandle(
         m_srvHeap, descIdx, m_srvDescriptorSize);
@@ -320,15 +351,20 @@ bool TextureUploader::copyPixelsAndRecord(ID3D12GraphicsCommandList* cmdList,
                                            const uint8_t* data,
                                            uint32_t width,
                                            uint32_t height,
-                                           TextureFormat format) {
-    (void)format; // pitch is derived from footprint below; format selected the texture desc earlier
-    (void)width;
-    (void)height;
+                                           TextureFormat) {
+    if (!copyPlane(cmdList, slot.texture.Get(), slot.uploadBuffer.Get(), data)) return false;
+    if (!slot.alphaTexture) return true;
+    // 16 bytes a block of colour, then the alpha.
+    const std::size_t colour = std::size_t{(width + 3) / 4} * ((height + 3) / 4) * 16;
+    return copyPlane(cmdList, slot.alphaTexture.Get(), slot.alphaUploadBuffer.Get(), data + colour);
+}
 
+bool TextureUploader::copyPlane(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* texture,
+                                ID3D12Resource* uploadBuffer, const uint8_t* data) {
     // Query upload buffer footprint (handles row-pitch alignment automatically
     // for BOTH RGBA and BC formats — rowSizeInBytes is the unpadded source
     // stride per row of pixels OR per row of 4x4 blocks).
-    D3D12_RESOURCE_DESC textureDesc = slot.texture->GetDesc();
+    D3D12_RESOURCE_DESC textureDesc = texture->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     UINT numRows = 0;
     UINT64 rowSizeInBytes = 0;
@@ -340,7 +376,7 @@ bool TextureUploader::copyPixelsAndRecord(ID3D12GraphicsCommandList* cmdList,
     // footprint.RowPitch (aligned to D3D12_TEXTURE_DATA_PITCH_ALIGNMENT=256).
     void* mappedData = nullptr;
     D3D12_RANGE readRange = { 0, 0 };
-    HRESULT hr = slot.uploadBuffer->Map(0, &readRange, &mappedData);
+    HRESULT hr = uploadBuffer->Map(0, &readRange, &mappedData);
     if (FAILED(hr)) {
         std::cerr << "TextureUploader: upload buffer Map failed, HRESULT 0x"
                   << std::hex << hr << std::dec << std::endl;
@@ -354,19 +390,19 @@ bool TextureUploader::copyPixelsAndRecord(ID3D12GraphicsCommandList* cmdList,
                     src + row * rowSizeInBytes,
                     rowSizeInBytes);
     }
-    slot.uploadBuffer->Unmap(0, nullptr);
+    uploadBuffer->Unmap(0, nullptr);
 
     // No explicit barriers (Phase C.11). Texture rests in COMMON; implicit
     // promotion handles COMMON → COPY_DEST here, and the direct queue's draw
     // later promotes COMMON → PIXEL_SHADER_RESOURCE. Decay returns to COMMON
     // at each queue's ExecuteCommandLists boundary.
     D3D12_TEXTURE_COPY_LOCATION srcLocation = {};
-    srcLocation.pResource      = slot.uploadBuffer.Get();
+    srcLocation.pResource      = uploadBuffer;
     srcLocation.Type           = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     srcLocation.PlacedFootprint = footprint;
 
     D3D12_TEXTURE_COPY_LOCATION dstLocation = {};
-    dstLocation.pResource        = slot.texture.Get();
+    dstLocation.pResource        = texture;
     dstLocation.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dstLocation.SubresourceIndex = 0;
 
@@ -410,7 +446,9 @@ bool TextureUploader::upload(ID3D12GraphicsCommandList* cmdList,
     if (!ensureTexture(s, slot, width, height, format)) {
         return false;
     }
-    return copyPixelsAndRecord(cmdList, s, data, width, height, format);
+    if (!copyPixelsAndRecord(cmdList, s, data, width, height, format)) return false;
+    s.written.store(true, std::memory_order_release);
+    return true;
 }
 
 
@@ -472,6 +510,7 @@ bool TextureUploader::recordDirectCopy(ID3D12GraphicsCommandList* cmdList,
     // UPLOAD-heap source (COMMON → GENERIC_READ); DEFAULT-heap destination
     // (COMMON → COPY_DEST). Both decay back to COMMON at ExecuteCommandLists.
     cmdList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+    s.written.store(true, std::memory_order_release);
     return true;
 }
 

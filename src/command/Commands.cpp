@@ -1,10 +1,13 @@
 #include "entity/core/PathUtf8.hpp"
 #include "entity/command/Commands.hpp"
+#include "entity/project/MediaVersioning.hpp"
+#include "entity/audio/AudioMixer.hpp"
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/uitest/UiTestHarness.hpp"
 #include "entity/render/OutputManager.hpp"
 #include "entity/components/OutputDisplay.hpp"
+#include "entity/components/OutputSurface.hpp"
 #include "entity/bus/Message.hpp"
 #include "entity/bus/Serialization.hpp"
 #include "entity/dmx/OutboundBridge.hpp"
@@ -717,8 +720,18 @@ std::string ImportVideoCommand::getDescription() const {
 
 CommandPtr ImportVideoCommand::fromJson(const nlohmann::json& j) {
     std::string filepath = j.value("filepath", "");
+    // As from a dialog. A relative path means "in the project's folder" once the
+    // project is saved and loaded.
+    if (j.value("absolute", false)) {
+        filepath = pathToUtf8(std::filesystem::absolute(utf8ToPath(filepath)));
+    }
     int trackIndex = j.value("trackIndex", 0);
-    Timecode position = j.value("position", 0);
+    Timecode position = j.value("position", Timecode{0});
+    if (position > 0 && position < 10000) {
+        std::cerr << "[ImportVideo] position " << position
+                  << " is in microseconds, so that is the first frame. Meant as a frame number?"
+                  << std::endl;
+    }
     return std::make_unique<ImportVideoCommand>(filepath, trackIndex, position);
 }
 
@@ -914,6 +927,25 @@ CommandPtr AssertProjectPathCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertProjectPathCommand>(j.value("endsWith", std::string{}));
 }
 
+bool ImportFilesCommand::execute(Engine& engine) {
+    for (const std::string& file : m_files) {
+        if (file.ends_with(".obj")) {
+            engine.onModelFileSelected(file);
+        } else {
+            engine.onVideoFileSelected(file);
+        }
+    }
+    return true;
+}
+
+nlohmann::json ImportFilesCommand::toJson() const {
+    return {{"type", "ImportFiles"}, {"files", m_files}};
+}
+
+CommandPtr ImportFilesCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<ImportFilesCommand>(j.at("files").get<std::vector<std::string>>());
+}
+
 bool AssertUnsavedChangesCommand::execute(Engine& engine) {
     const bool actual = engine.hasUnsavedChanges();
     const bool ok = actual == m_expected;
@@ -954,6 +986,7 @@ bool MediaActionCommand::execute(Engine& engine) {
             10.0);
         return true;
     }
+    if (!m_wait) return true;
     // The job is removed once the result is in use; a failed one stays.
     dispatcher->setWaitPredicate(
         "transcode of " + m_path + " in place",
@@ -967,11 +1000,12 @@ bool MediaActionCommand::execute(Engine& engine) {
 }
 
 nlohmann::json MediaActionCommand::toJson() const {
-    return {{"type", m_action}, {"path", m_path}};
+    return {{"type", m_action}, {"path", m_path}, {"wait", m_wait}};
 }
 
 CommandPtr MediaActionCommand::fromJson(const nlohmann::json& j) {
-    return std::make_unique<MediaActionCommand>(j.value("type", ""), j.value("path", ""));
+    return std::make_unique<MediaActionCommand>(j.value("type", ""), j.value("path", ""),
+                                                j.value("wait", true));
 }
 
 // ============================================================================
@@ -2030,10 +2064,9 @@ bool SetRemotePatchArmedCommand::undo(Engine& engine) {
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) return false;
+    // Only the setting. Whether the remote has the layer now is a live state,
+    // which the operator may have changed by hand since.
     rp->armedByDefault = m_previousArmed;
-    if (auto* store = engine.getRemoteControlStore()) {
-        store->setEngaged(rp->storeSlot, m_previousArmed);
-    }
     return true;
 }
 
@@ -2204,12 +2237,29 @@ bool EditPropertiesCommand::undo(Engine& engine) {
 }
 
 bool EditPropertiesCommand::targetGone(Engine& engine) const {
-    return !engine.getRegistry().valid(m_entity);  // deleting a screen can't be undone
+    return !engine.getRegistry().valid(m_entity);  // a parked one may come back
 }
 
 nlohmann::json EditPropertiesCommand::toJson() const {
     // Not enough to run it again: nothing records scripts yet (#140).
     return {{"type", "EditProperties"}};
+}
+
+bool EditStageCommand::takeBack(Engine& engine, const StageEdit& edit, StageEdit& reverse) {
+    auto& registry = engine.getRegistry();
+    const auto before = StageEdit::capture(registry);
+    if (!edit.apply(registry, EntityEdit::Side::Before)) return false;
+    reverse = {};
+    reverse.add(before, StageEdit::capture(registry));
+    return true;
+}
+
+bool EditStageCommand::targetGone(Engine& engine) const {
+    return m_edit.targetGone(engine.getRegistry());
+}
+
+nlohmann::json EditStageCommand::toJson() const {
+    return {{"type", "EditStage"}};  // like EditProperties
 }
 
 bool SetTimelineDurationCommand::execute(Engine& engine) {
@@ -2379,9 +2429,6 @@ bool AddKeyframeCommand::execute(Engine& engine) {
 
     entt::entity clipEntity = track->layers[m_clipIndex];
 
-    // Get or create AnimatedProperties component
-    auto& animProps = registry.get_or_emplace<AnimatedProperties>(clipEntity);
-
     // Parse property name
     AnimatableProperty property;
     if (m_property == "PositionX") property = AnimatableProperty::PositionX;
@@ -2398,6 +2445,8 @@ bool AddKeyframeCommand::execute(Engine& engine) {
         std::cerr << "[AddKeyframe] Unknown property: " << m_property << std::endl;
         return false;
     }
+
+    auto& animProps = registry.get_or_emplace<AnimatedProperties>(clipEntity);
 
     // Parse interpolation type
     InterpolationType interp = InterpolationType::Linear;
@@ -3971,15 +4020,6 @@ CommandPtr AddScreenCommand::fromJson(const nlohmann::json& j) {
 
 namespace {
 
-// Lookup screen name from entity. Returns "All Screens" for entt::null so
-// the string value round-trips through the command's public API cleanly.
-std::string screenNameForEntity(entt::registry& registry, entt::entity screen) {
-    if (screen == entt::null) return "All Screens";
-    auto* s = registry.try_get<Screen>(screen);
-    if (!s) return "All Screens";
-    return s->name;
-}
-
 // Apply a single-screen Direct target to a clip's ContentRoutingRef +
 // legacy alias. ADR-0022: ContentRoutingRef points at a library
 // ContentRoutingAsset; for a single-screen target we resolve to that
@@ -4013,9 +4053,8 @@ bool SetClipTargetScreenCommand::execute(Engine& engine) {
         return false;
     }
 
-    if (!m_previousScreenName.has_value()) {
-        m_previousScreenName = screenNameForEntity(registry, clip->targetScreen);
-    }
+    const auto* ref = registry.try_get<ContentRoutingRef>(clipEntity);
+    m_previous = Previous{ref ? ref->asset : entt::null, clip->targetScreen};
 
     // Find screen by name
     if (m_screenName == "All Screens" || m_screenName.empty()) {
@@ -4048,7 +4087,7 @@ bool SetClipTargetScreenCommand::execute(Engine& engine) {
 }
 
 bool SetClipTargetScreenCommand::undo(Engine& engine) {
-    if (!m_previousScreenName.has_value()) return false;
+    if (!m_previous) return false;
     auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
@@ -4058,17 +4097,9 @@ bool SetClipTargetScreenCommand::undo(Engine& engine) {
     auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) return false;
 
-    const std::string& name = *m_previousScreenName;
-    if (name == "All Screens" || name.empty()) {
-        applyClipTargetScreen(registry, clipEntity, *clip, entt::null);
-    } else {
-        entt::entity found = entt::null;
-        for (auto [e, s] : registry.view<Screen>().each()) {
-            if (s.name == name) { found = e; break; }
-        }
-        if (found == entt::null) return false;
-        applyClipTargetScreen(registry, clipEntity, *clip, found);
-    }
+    // The routing itself, which can be tiled or go to several screens.
+    registry.get_or_emplace<ContentRoutingRef>(clipEntity).asset = m_previous->asset;
+    clip->targetScreen = m_previous->screen;
     return true;
 }
 
@@ -4423,6 +4454,64 @@ bool AssertVideoTextureStaleGenerationSkipsCommand::execute(Engine& engine) {
     std::cerr << "[AssertVideoTextureStaleGenerationSkips] FAIL kind=" << staleSkipKindName(m_kind)
               << ": expected >= " << m_min << ", got " << actual << std::endl;
     return false;
+}
+
+bool AssertVideoTextureRebuildsCommand::execute(Engine& engine) {
+    auto* renderer = engine.getRenderer();
+    const uint64_t actual = renderer ? renderer->videoTextureRebuilds() : 0;
+    if (renderer && actual == m_count) {
+        std::cout << "[AssertVideoTextureRebuilds] OK " << actual << std::endl;
+        return true;
+    }
+    std::cerr << "[AssertVideoTextureRebuilds] FAIL: expected " << m_count << ", got " << actual
+              << std::endl;
+    return false;
+}
+
+nlohmann::json AssertVideoTextureRebuildsCommand::toJson() const {
+    return {{"type", "AssertVideoTextureRebuilds"}, {"count", m_count}};
+}
+
+CommandPtr AssertVideoTextureRebuildsCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<AssertVideoTextureRebuildsCommand>(j.value("count", uint64_t{0}));
+}
+
+bool AssertPipelinesBuiltWhileDrawingCommand::execute(Engine& engine) {
+    auto* renderer = engine.getRenderer();
+    const uint64_t actual = renderer ? renderer->pipelinesBuiltWhileDrawing() : 0;
+    if (renderer && actual <= m_maxCount) {
+        std::cout << "[AssertPipelinesBuiltWhileDrawing] OK " << actual << std::endl;
+        return true;
+    }
+    std::cerr << "[AssertPipelinesBuiltWhileDrawing] FAIL: at most " << m_maxCount
+              << " expected, got " << actual << std::endl;
+    return false;
+}
+
+nlohmann::json AssertPipelinesBuiltWhileDrawingCommand::toJson() const {
+    return {{"type", "AssertPipelinesBuiltWhileDrawing"}, {"maxCount", m_maxCount}};
+}
+
+CommandPtr AssertPipelinesBuiltWhileDrawingCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<AssertPipelinesBuiltWhileDrawingCommand>(
+        j.value("maxCount", uint64_t{0}));
+}
+
+bool SetInputColorSpaceCommand::execute(Engine& engine) {
+    engine.setInputColorSpaceOverride(m_filepath, m_colorSpace);
+    if (engine.inputColorSpaceOverride(m_filepath) == m_colorSpace) return true;
+    std::cerr << "[SetInputColorSpace] FAIL: '" << m_filepath << "' is not in the library"
+              << std::endl;
+    return false;
+}
+
+nlohmann::json SetInputColorSpaceCommand::toJson() const {
+    return {{"type", "SetInputColorSpace"}, {"filepath", m_filepath}, {"colorSpace", m_colorSpace}};
+}
+
+CommandPtr SetInputColorSpaceCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetInputColorSpaceCommand>(j.value("filepath", std::string{}),
+                                                       j.value("colorSpace", std::string{}));
 }
 
 nlohmann::json AssertVideoTextureStaleGenerationSkipsCommand::toJson() const {
@@ -5367,6 +5456,7 @@ CommandPtr AssertPlaybackStateCommand::fromJson(const nlohmann::json& j) {
     PlaybackState st = PlaybackState::Stopped;
     if (s == "Playing") st = PlaybackState::Playing;
     else if (s == "Paused") st = PlaybackState::Paused;
+    else if (s != "Stopped") return nullptr;
     return std::make_unique<AssertPlaybackStateCommand>(st);
 }
 
@@ -5917,6 +6007,37 @@ CommandPtr SetDmxMappingsJsonCommand::fromJson(const nlohmann::json& j) {
         j.value("json", std::string{}));
 }
 
+static void setOscMappings(ProjectManager& pm, bool out, const std::string& json) {
+    if (out) pm.setOscOutboundMappingsJson(json);
+    else     pm.setOscInboundMappingsJson(json);
+}
+
+bool SetOscMappingsJsonCommand::execute(Engine& engine) {
+    auto* pm = engine.getProjectManager();
+    if (!pm) return false;
+    if (!m_previousJson) {
+        m_previousJson = m_out ? pm->getOscOutboundMappingsJson() : pm->getOscInboundMappingsJson();
+    }
+    setOscMappings(*pm, m_out, m_newJson);
+    return true;
+}
+
+bool SetOscMappingsJsonCommand::undo(Engine& engine) {
+    auto* pm = engine.getProjectManager();
+    if (!pm || !m_previousJson) return false;
+    setOscMappings(*pm, m_out, *m_previousJson);
+    return true;
+}
+
+nlohmann::json SetOscMappingsJsonCommand::toJson() const {
+    return {{"type", "SetOscMappingsJson"}, {"out", m_out}, {"json", m_newJson}};
+}
+
+CommandPtr SetOscMappingsJsonCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetOscMappingsJsonCommand>(j.value("out", false),
+                                                       j.value("json", std::string{}));
+}
+
 bool AddCueAtCommand::execute(Engine& engine) {
     auto* timeline = engine.editTimeline();
     if (!timeline) return false;
@@ -6186,6 +6307,27 @@ CommandPtr RippleDeleteTimeCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<RippleDeleteTimeCommand>(rangeStart, rangeEnd);
 }
 
+bool TitleBarCommand::execute(Engine& engine) {
+    if (m_action == "HoldTitleBar") {
+        engine.holdTitleBarForTesting(m_value);
+        return true;
+    }
+    const bool ok = engine.framesInsidePoll() >= m_value;
+    (ok ? std::cout : std::cerr) << "[" << m_action << "] " << (ok ? "OK" : "FAIL") << ": "
+                                 << engine.framesInsidePoll() << " frames, wanted " << m_value
+                                 << std::endl;
+    return ok;
+}
+
+nlohmann::json TitleBarCommand::toJson() const {
+    return {{"type", m_action}, {m_action == "HoldTitleBar" ? "ms" : "minCount", m_value}};
+}
+
+CommandPtr TitleBarCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<TitleBarCommand>(j.value("type", ""),
+                                             j.value("ms", j.value("minCount", 0u)));
+}
+
 bool StallEditorCommand::execute(Engine& engine) {
     std::cout << "[StallEditor] Blocking editor thread for " << m_ms
               << " ms (heartbeat goes stale; show-thread stall fallback engages)"
@@ -6304,6 +6446,10 @@ bool AssertShowFrameCountAdvancedByCommand::execute(Engine& engine) {
     auto* dispatcher = engine.getCommandDispatcher();
     if (!dispatcher) return false;
     const uint64_t marked = dispatcher->markedShowFrameCount();
+    if (marked == 0) {
+        std::cerr << "[AssertShowFrameCountAdvancedBy] FAIL: no MarkShowFrameCount before it\n";
+        return false;
+    }
     const uint64_t now = engine.getShowFrameCount();
     const uint64_t advanced = now >= marked ? now - marked : 0;
     if (advanced > m_maxAdvance) {
@@ -6443,6 +6589,12 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
     od.width           = m_width;
     od.height          = m_height;
     od.enabled         = haveDisplay;
+    if (m_direct && m_softEdgeRight > 0.0f) {
+        OutputSurface& surface = registry.emplace<OutputSurface>(registry.create());
+        surface.corners        = {{{-1.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, -1.0f}, {-1.0f, -1.0f}}};
+        surface.outputIndex    = od.outputIndex;
+        surface.softEdge.right = m_softEdgeRight;
+    }
 
     std::cout << "[AddProjectorOutput] " << (m_direct ? "Direct" : "Projector")
               << " -> screen '" << m_screenName << "', output "
@@ -6456,7 +6608,7 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
 nlohmann::json AddProjectorOutputCommand::toJson() const {
     return {{"type", "AddProjectorOutput"}, {"screenName", m_screenName},
             {"displayIndex", m_displayIndex}, {"width", m_width}, {"height", m_height},
-            {"direct", m_direct}};
+            {"direct", m_direct}, {"softEdgeRight", m_softEdgeRight}};
 }
 
 std::string AddProjectorOutputCommand::getDescription() const {
@@ -6469,7 +6621,8 @@ CommandPtr AddProjectorOutputCommand::fromJson(const nlohmann::json& j) {
         j.value("displayIndex", int32_t{0}),
         std::max(16, j.value("width", int32_t{320})),
         std::max(16, j.value("height", int32_t{180})),
-        j.value("direct", false));
+        j.value("direct", false),
+        j.value("softEdgeRight", 0.0f));
 }
 
 bool ReopenProjectViaLauncherCommand::execute(Engine& engine) {
@@ -6554,15 +6707,62 @@ CommandPtr ReloadModelMeshCommand::fromJson(const nlohmann::json& j) {
         j.value("subdivisions", 4));
 }
 
+struct DeleteModelCommand::Kept {
+    Model model;
+    std::vector<ProjectManager::ObjectLibraryEntry> files;
+};
+
+DeleteModelCommand::DeleteModelCommand(std::string modelName) : m_modelName(std::move(modelName)) {}
+DeleteModelCommand::DeleteModelCommand(entt::entity model) : m_model(model) {}
+DeleteModelCommand::~DeleteModelCommand() = default;
+
 bool DeleteModelCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const entt::entity modelEntity = findModelByName(registry, m_modelName);
-    if (modelEntity == entt::null) {
+    if (m_model == entt::null) m_model = findModelByName(registry, m_modelName);
+    if (!registry.valid(m_model) || !registry.all_of<Model>(m_model)) {
         std::cerr << "[DeleteModel] Model not found: " << m_modelName << std::endl;
         return false;
     }
-    registry.destroy(modelEntity);
-    std::cout << "[DeleteModel] Destroyed '" << m_modelName << "'" << std::endl;
+    m_kept = std::make_unique<Kept>();
+    // The mesh can be large. on_destroy only needs the ids that stay behind.
+    m_kept->model = std::move(registry.get<Model>(m_model));
+    m_modelName   = m_kept->model.name;
+    // The library entries go too, or the files couldn't be imported again.
+    if (auto* pm = engine.getProjectManager(); pm && !m_kept->model.filepath.empty()) {
+        const std::string group = groupKeyOf(m_kept->model.filepath);
+        for (const auto& file : pm->loadedObjectFiles()) {
+            if (groupKeyOf(file.originalPath) == group) m_kept->files.push_back(file);
+        }
+        for (const auto& file : m_kept->files) pm->removeObjectFile(file.originalPath);
+    }
+    parkEntity(registry, m_model);
+    std::cout << "[DeleteModel] Deleted '" << m_modelName << "'" << std::endl;
+    return true;
+}
+
+bool DeleteModelCommand::targetGone(Engine& engine) const {
+    // Imported again since: the file has a model, and gets only one.
+    if (!m_kept || m_kept->model.filepath.empty()) return false;
+    for (auto [e, model] : engine.getRegistry().view<Model>().each()) {
+        if (model.filepath == m_kept->model.filepath) return true;
+    }
+    return false;
+}
+
+bool DeleteModelCommand::undo(Engine& engine) {
+    auto& registry = engine.getRegistry();
+    if (!m_kept || !unparkEntity(registry, m_model)) return false;
+    Model& model = registry.emplace<Model>(m_model, std::move(m_kept->model));
+    // The copies on the GPU and the show thread went with the delete.
+    model.vertexBufferSlot = UINT32_MAX;
+    model.indexBufferSlot  = UINT32_MAX;
+    model.gpuResourcesValid = false;
+    model.gpuUploadFailed   = false;
+    model.showMeshRevision  = 0;
+    if (auto* pm = engine.getProjectManager()) {
+        for (const auto& file : m_kept->files) pm->addObjectFile(file.originalPath, file.pathKind) = file;
+    }
+    m_kept.reset();
     return true;
 }
 
@@ -6632,7 +6832,8 @@ bool CreateObjectAnimationLayerCommand::execute(Engine& engine) {
     // Resolve target: first Screen entity in the registry. The user can
     // reassign to any Screen/Prop via the Properties panel after creation.
     auto& registry = engine.getRegistry();
-    entt::entity targetEntity = registry.valid(m_target) ? m_target : entt::entity{entt::null};
+    entt::entity targetEntity = registry.valid(m_target) && registry.any_of<Screen, Prop>(m_target)
+                                    ? m_target : entt::entity{entt::null};
     auto screenView = registry.view<Screen>();
     if (targetEntity == entt::null && !screenView.empty()) {
         targetEntity = *screenView.begin();
@@ -8278,6 +8479,11 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     // totalMediaFrames, so clipFromCatalog reconstructs a Clip with
     // totalMediaFrames=0, and effectivePlaybackLength falls back to 1 —
     // every frame maps to source frame 0 ("frozen on first frame").
+    // Another version of the same file keeps the in and out points.
+    const bool sameMedia = groupKeyOf(clip->filepath) == groupKeyOf(m_filepath) &&
+                           std::abs(clip->framerate - newDecoder->getFrameRate()) < 0.001;
+    const FrameNumber oldIn = clip->mediaStartFrame, oldOut = clip->mediaOutFrame,
+                      oldLead = clip->leadFrames, oldTotal = clip->totalMediaFrames;
     clip->filepath         = m_filepath;
     clip->mediaType        = mediaType;
     clip->width            = newDecoder->getWidth();
@@ -8289,6 +8495,12 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     clip->leadFrames       = 0;
     clip->mediaOutFrame    = clip->totalMediaFrames > 0
         ? clip->totalMediaFrames - 1 : -1;
+    if (sameMedia && oldIn < clip->totalMediaFrames) {
+        clip->mediaStartFrame = oldIn;
+        clip->leadFrames      = oldLead;
+        const bool toTheEnd   = oldOut < 0 || oldOut >= oldTotal - 1;
+        if (!toTheEnd) clip->mediaOutFrame = std::clamp(oldOut, oldIn, clip->mediaOutFrame);
+    }
     clip->decoding         = false;
 
     // Hand the freshly-opened decoder to ClipDecodeState. The old
@@ -8296,7 +8508,11 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     // safe because the DecodeWorker holds its own decoder, not this one.
     // What is in a precomp doesn't play itself; its copies open the file.
     if (!reg.all_of<PrecompMember>(clipEnt)) {
-        reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
+        reg.emplace_or_replace<ClipDecodeState>(clipEnt).open(std::move(newDecoder));
+        // An empty clip gets its texture and sound with its first media.
+        if (!reg.all_of<VideoTexture, FrameBuffer, AudioSource>(clipEnt)) {
+            engine.reopenClips({clipEnt});
+        }
     }
 
     // Mark loaded so DecodeSystem creates a fresh worker next tick
@@ -8366,8 +8582,19 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     clip->decoding         = false;
 
     if (reopenOk) {
+        // Nor need it be as long as it was: a newer version may have come.
+        clip->width            = newDecoder->getWidth();
+        clip->height           = newDecoder->getHeight();
+        clip->hasAlpha         = newDecoder->hasAlpha();
+        clip->totalMediaFrames = newDecoder->getDuration();
+        if (clip->totalMediaFrames > 0) {
+            if (clip->mediaOutFrame >= clip->totalMediaFrames) {
+                clip->mediaOutFrame = clip->totalMediaFrames - 1;
+            }
+            if (clip->mediaStartFrame >= clip->totalMediaFrames) clip->mediaStartFrame = 0;
+        }
         if (!reg.all_of<PrecompMember>(clipEnt)) {
-            reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
+            reg.emplace_or_replace<ClipDecodeState>(clipEnt).open(std::move(newDecoder));
         }
         clip->loaded = true;
         if (auto* vt = reg.try_get<VideoTexture>(clipEnt)) {
@@ -8393,6 +8620,41 @@ nlohmann::json SetClipMediaCommand::toJson() const {
 
 std::string SetClipMediaCommand::getDescription() const {
     return "Set clip media: " + m_filepath;
+}
+
+SetClipsMediaCommand::SetClipsMediaCommand(std::vector<std::pair<int, int>> clips,
+                                           std::string filepath)
+    : m_clips(std::move(clips)), m_filepath(std::move(filepath)) {
+    for (const auto& [track, clip] : m_clips) {
+        m_steps.push_back(std::make_unique<SetClipMediaCommand>(track, clip, m_filepath));
+    }
+}
+
+bool SetClipsMediaCommand::execute(Engine& engine) {
+    m_done.clear();
+    for (std::size_t i = 0; i < m_steps.size(); ++i) {
+        if (m_steps[i]->execute(engine)) m_done.push_back(i);
+    }
+    return !m_done.empty();
+}
+
+bool SetClipsMediaCommand::undo(Engine& engine) {
+    bool any = false;
+    for (auto i = m_done.rbegin(); i != m_done.rend(); ++i) any |= m_steps[*i]->undo(engine);
+    return any;
+}
+
+nlohmann::json SetClipsMediaCommand::toJson() const {
+    return {{"type", "SetClipsMedia"}, {"clips", m_clips}, {"filepath", m_filepath}};
+}
+
+std::string SetClipsMediaCommand::getDescription() const {
+    return "Set media of " + std::to_string(m_clips.size()) + " clips: " + m_filepath;
+}
+
+CommandPtr SetClipsMediaCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetClipsMediaCommand>(
+        j.at("clips").get<std::vector<std::pair<int, int>>>(), j.value("filepath", std::string{}));
 }
 
 CommandPtr SetClipMediaCommand::fromJson(const nlohmann::json& j) {
@@ -9088,6 +9350,8 @@ bool AssertLayerPropertiesCommand::execute(Engine& engine) {
         actual["scaleY"]    = t->scale.y;
     }
     if (const auto* m = registry.try_get<MediaLayer>(e)) actual["opacity"] = m->opacity;
+    const auto* asset = routing::tryGetAsset(registry, e);
+    actual["routing"] = asset ? asset->name : "";
 
     bool ok = true;
     for (const auto& [key, want] : m_expected->items()) {
@@ -9200,7 +9464,7 @@ bool SetAudioSourceGainCommand::execute(Engine& engine) {
     auto* src = getAudioSource(engine, m_clipEntity);
     if (!src) return false;
     if (!m_previousGain.has_value()) m_previousGain = src->gain;
-    src->gain = m_gain;
+    src->gain = MixSource::safeGain(m_gain);
     return true;
 }
 
@@ -9428,9 +9692,9 @@ bool AssertAudioCaptureRmsCommand::execute(Engine& engine) {
     }
     const auto buf = lb->capturedCopy();
     const float rms = captureRms(buf);
-    if (rms <= m_minRms) {
+    if (rms <= m_minRms || rms > m_maxRms) {
         std::cerr << "[AssertAudioCaptureRms] RMS " << rms
-                  << " <= required " << m_minRms
+                  << " is not between " << m_minRms << " and " << m_maxRms
                   << " (" << buf.size() << " samples captured)\n";
         return false;
     }
@@ -9438,7 +9702,7 @@ bool AssertAudioCaptureRmsCommand::execute(Engine& engine) {
 }
 
 nlohmann::json AssertAudioCaptureRmsCommand::toJson() const {
-    return {{"type", "AssertAudioCaptureRms"}, {"minRms", m_minRms}};
+    return {{"type", "AssertAudioCaptureRms"}, {"minRms", m_minRms}, {"maxRms", m_maxRms}};
 }
 
 std::string AssertAudioCaptureRmsCommand::getDescription() const {
@@ -9447,7 +9711,7 @@ std::string AssertAudioCaptureRmsCommand::getDescription() const {
 
 CommandPtr AssertAudioCaptureRmsCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertAudioCaptureRmsCommand>(
-        j.value("minRms", 0.01f));
+        j.value("minRms", 0.01f), j.value("maxRms", 10.0f));
 }
 
 bool AssertAudioCaptureGoertzelCommand::execute(Engine& engine) {
@@ -9754,8 +10018,8 @@ bool AssignScreenToDisplayCommand::execute(Engine& engine) {
         createdNow = true;
     }
 
-    // Capture undo state before mutating (only on first execute).
-    if (!m_executed) {
+    // Before changing it. On redo too: the output may be a new one.
+    {
         m_outputEntity  = outputEntity;
         m_createdOutput = createdNow;
         if (!createdNow) {
@@ -9791,7 +10055,9 @@ bool AssignScreenToDisplayCommand::undo(Engine& engine) {
     if (!om) return false;
 
     auto& registry = engine.getRegistry();
-    if (!registry.valid(m_outputEntity)) return false;
+    if (!registry.valid(m_outputEntity) || !registry.all_of<OutputDisplay>(m_outputEntity)) {
+        return false;
+    }
 
     if (m_createdOutput) {
         // Output didn't exist before — destroy it.

@@ -64,7 +64,7 @@ void AudioMixer::mix(float* out, uint32_t frames) {
         s->ring->read(m_scratch.data(), frames); // zero-fills shortfall
         if (s->mute.load(std::memory_order_relaxed)) continue;
         if (anySolo && !s->solo.load(std::memory_order_relaxed)) continue;
-        const float g = s->gain.load(std::memory_order_relaxed);
+        const float g = MixSource::safeGain(s->gain.load(std::memory_order_relaxed));
         for (uint32_t i = 0; i < frames * 2; ++i) out[i] += m_scratch[i] * g;
     }
 }

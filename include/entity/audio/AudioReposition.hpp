@@ -13,7 +13,7 @@ struct AudioSteerPoint {
     int64_t steeredNs; // when it was last steered
     int64_t movedNs;   // when `expected` last changed, or the transport was last
                        // seen not playing
-    int64_t playedUs{0};  // the playhead without its jumps (Timeline::getJumpedTime)
+    int64_t playedUs{0};  // the playhead without its jumps (Timeline::getPlayhead)
 };
 
 // Did the playhead jump (scrub, seek), so the audio must seek too? A seek

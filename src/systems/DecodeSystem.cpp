@@ -41,8 +41,8 @@ namespace {
 // and adding measurable cost (stdout serialization is ~0.5-2ms per line
 // on Windows when sustained). Re-enable for diagnostic sessions with
 // the env var `ENTITY_DECODE_VERBOSE=1`. Tracy zones / plots remain the
-// canonical observation surface (FrameCache hit rate %, Decode queue
-// depth, per-system zones).
+// canonical observation surface (FrameCache hit rate %, Decode frames
+// behind playhead, per-system zones).
 bool decodeLogsEnabled() {
     static const bool enabled = []() {
         const char* v = std::getenv("ENTITY_DECODE_VERBOSE");
@@ -280,24 +280,24 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         }
     }
 
-    // Emit decode backlog plot: total frames-behind across all active workers.
-    // Measures how many frames each worker still needs to decode to reach
-    // its target (targetFrame - currentFrame, clamped to 0). Rising steadily
-    // means decoder is falling behind realtime; steady at 0 means caught up.
+    // How far the workers are behind the playhead, all clips together. The target
+    // itself is DECODE_AHEAD_FRAMES further on: up to there a worker is early. (Held
+    // and reversed clips have no lead in their target, so they read too low.)
 #ifdef TRACY_ENABLE
     // Guarded: in OFF builds TracyPlot expands to nothing, and the value
     // isn't worth a whole-map lock sweep (a contention window against the
     // show thread's per-clip getWorker) to compute and discard.
     {
-        int64_t totalPending = 0;
+        int64_t behind = 0;
         std::lock_guard<LockableBase(std::mutex)> lock(m_workersMutex);
         for (auto& [ent, w] : m_workers) {
             if (!w || !w->initialized.load(std::memory_order_relaxed)) continue;
             const FrameNumber target  = w->targetFrame.load(std::memory_order_relaxed);
             const FrameNumber current = w->currentFrame.load(std::memory_order_relaxed);
-            if (target > current) totalPending += static_cast<int64_t>(target - current);
+            behind += std::max<int64_t>(0, static_cast<int64_t>(target) - DECODE_AHEAD_FRAMES -
+                                                static_cast<int64_t>(current));
         }
-        TracyPlot("Decode queue depth", totalPending);
+        TracyPlot("Decode frames behind playhead", behind);
     }
 #endif
     // Steady non-zero values indicate LRU eviction is force-re-decoding
@@ -433,7 +433,7 @@ bool DecodeSystem::steerWorker(entt::entity entity, DecodeWorker& worker,
                 needsSeek = true;
             }
         } else if (mode == PlaybackMode::Loop &&
-                   sourceLength > 0 &&
+                   sourceLength > 1 &&
                    frameDelta == -static_cast<int64_t>(sourceLength - 1)) {
             // Phase 1 fix — Loop continuation wrap. The phase-driven
             // mediaFrame just stepped from (end - 1) back to
@@ -537,6 +537,11 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
             }
         }
     }
+}
+
+std::size_t DecodeSystem::workerCount() const {
+    std::lock_guard<LockableBase(std::mutex)> lk(m_workersMutex);
+    return m_workers.size();
 }
 
 void DecodeSystem::shutdown(entt::registry& registry) {
@@ -667,6 +672,7 @@ void DecodeSystem::createWorker(entt::entity entity, entt::registry& registry, F
     worker->cache     = m_frameCache;
     worker->allocator = m_bufferAllocator; // may be nullptr; worker falls back to per-frame malloc
     worker->entity   = entity;
+    worker->prepareColorSpace = m_prepareColorSpace;
     worker->running.store(true);
     worker->currentFrame.store(initialFrame);
     worker->targetFrame.store(initialFrame + DECODE_AHEAD_FRAMES);
@@ -783,10 +789,9 @@ void DecodeSystem::reapRetiredWorkers() {
 }
 
 void DecodeSystem::destroyClipWorker(entt::entity entity) {
-    // Evict cached frames keyed by this entity FIRST — otherwise a media
-    // swap (SetClipMediaCommand) would serve stale frames from the old
-    // source after the worker is torn down. Mirrors the per-tick
-    // destroy path's eviction order in update().
+    // Evict cached frames keyed by this entity — otherwise a media swap
+    // (SetClipMediaCommand) would serve stale frames from the old source.
+    // Only once its workers are gone: they may still be landing one.
     // A worker retired by a delete that was then undone may still be landing
     // frames of the old source; wait for it before evicting.
     std::erase_if(m_retiredWorkers, [entity](RetiredWorker& r) {
@@ -794,10 +799,10 @@ void DecodeSystem::destroyClipWorker(entt::entity entity) {
         if (r.worker && r.worker->thread.joinable()) r.worker->thread.join();
         return true;
     });
+    destroyWorker(entity);
     if (m_frameCache) {
         m_frameCache->evictClip(entity);
     }
-    destroyWorker(entity);
 }
 
 void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
@@ -854,6 +859,7 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
     DecodedFrame frame;
     FrameNumber nextFrame = 0;
 
+    std::string preparedColorSpace;
     while (worker->running.load()) {
         if (worker->paused.load()) {
             std::unique_lock<std::mutex> lock(worker->mutex);
@@ -961,6 +967,11 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
 
         if (result == Result::Success && frame.valid.load(std::memory_order_acquire)) {
             frame.frameNumber = nextFrame;
+            if (worker->prepareColorSpace && frame.ocioColorSpace != preparedColorSpace) {
+                ZoneScopedN("Prepare colour space");
+                preparedColorSpace = frame.ocioColorSpace;
+                worker->prepareColorSpace(preparedColorSpace);
+            }
 
             worker->cache->put(worker->entity, nextFrame, std::move(frame));
             // After move, frame.data is empty — top of loop re-allocates.

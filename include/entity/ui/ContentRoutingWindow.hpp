@@ -2,6 +2,7 @@
 
 #include "EditorWindow.hpp"
 
+#include <array>
 #include <entt/entt.hpp>
 #include <imgui.h>
 
@@ -52,6 +53,7 @@ public:
 
     void render() override;
     const char* getName() const override { return "Content Routing"; }
+    bool editsStage() const override { return true; }
     ImGuiWindowFlags getWindowFlags() const override { return ImGuiWindowFlags_None; }
 
     // Which part of a region is being dragged. Corners + edge
@@ -70,6 +72,10 @@ public:
     struct CanvasDragState {
         int regionIdx{-1};                            // -1 = no drag in progress
         CanvasHandle handle{CanvasHandle::Body};      // which handle is active
+        // When it was grabbed. What is shown is snapped, so adding to that would
+        // lose every movement smaller than the snap.
+        std::array<float, 4> startRect{};
+        ImVec2 startMouse{0.0f, 0.0f};                // UV of the source
     };
 
     // Floating-source viewport state (Photoshop/Figma model). The

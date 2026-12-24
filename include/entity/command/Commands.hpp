@@ -3,6 +3,7 @@
 #include "Command.hpp"
 #include "UndoableCommand.hpp"
 #include "entity/command/EntityEdit.hpp"
+#include "entity/command/StageEdit.hpp"
 #include "entity/core/ClipClipboard.hpp"
 #include "entity/core/Types.hpp"
 #include "entity/components/Clip.hpp"   // PlaybackMode
@@ -15,6 +16,7 @@
 #include <entt/entt.hpp>
 #include <nlohmann/json.hpp>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <optional>
 #include <array>
@@ -365,6 +367,31 @@ private:
     bool         m_prevHasAlpha{false};
 };
 
+/**
+ * SetClipMedia for several clips in one undo step, e.g. to pin the selection to a
+ * version of its file, or let it follow the latest again.
+ *
+ * JSON: { "type": "SetClipsMedia", "clips": [[0, 0], [1, 2]],
+ *         "filepath": "content/intro_v06.mov" }
+ */
+class SetClipsMediaCommand : public UndoableCommand {
+public:
+    SetClipsMediaCommand(std::vector<std::pair<int, int>> clips, std::string filepath);
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "SetClipsMedia"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::vector<std::pair<int, int>>                  m_clips;
+    std::string                                       m_filepath;
+    std::vector<std::unique_ptr<SetClipMediaCommand>> m_steps;
+    std::vector<std::size_t>                          m_done;
+};
+
 class DeleteClipCommand : public UndoableCommand {
 public:
     // Delete selected clip (default)
@@ -561,6 +588,23 @@ private:
 };
 
 /**
+ * Imports files as if dropped on the Media Bin or (.obj) the Model Bin, with the
+ * same dialogs.
+ * JSON: { "type": "ImportFiles", "files": ["a.mov", "b.obj"] }
+ */
+class ImportFilesCommand : public Command {
+public:
+    explicit ImportFilesCommand(std::vector<std::string> files) : m_files(std::move(files)) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "ImportFiles"; }
+    nlohmann::json toJson() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    std::vector<std::string> m_files;
+};
+
+/**
  * Whether File > Open / Close / Exit would ask about unsaved changes now.
  * JSON: { "type": "AssertUnsavedChanges", "expected": true }
  */
@@ -580,6 +624,7 @@ private:
  * Script counterparts of the media bin and File menu media actions.
  * JSON: { "type": "TranscodeMedia", "path": "content/a.mov" }
  *         Waits until the job is finished and in place; fails if it failed.
+ *         With "wait": false it only starts the job.
  *       { "type": "CancelTranscodeMedia", "path": "content/a.mov" }
  *         Starts a transcode, cancels it at once and waits for it to stop.
  *       { "type": "RestoreOriginalMedia", "path": "content/a.mov" }
@@ -587,8 +632,8 @@ private:
  */
 class MediaActionCommand : public Command {
 public:
-    MediaActionCommand(std::string action, std::string path)
-        : m_action(std::move(action)), m_path(std::move(path)) {}
+    MediaActionCommand(std::string action, std::string path, bool wait = true)
+        : m_action(std::move(action)), m_path(std::move(path)), m_wait(wait) {}
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return m_action.c_str(); }
     nlohmann::json toJson() const override;
@@ -597,6 +642,7 @@ public:
 private:
     std::string m_action;
     std::string m_path;
+    bool        m_wait;
 };
 
 // ============================================================================
@@ -1154,6 +1200,29 @@ public:
 private:
     entt::entity m_entity;
     EntityEdit   m_edit;
+};
+
+/** What a stage or routing window did. It wrote to the registry itself. */
+class EditStageCommand : public UndoableCommand {
+public:
+    explicit EditStageCommand(StageEdit edit) : m_edit(std::move(edit)) {}
+
+    // Not if a project was loaded in between.
+    bool execute(Engine& engine) override { return !targetGone(engine); }
+    bool undo(Engine& engine) override { return takeBack(engine, m_edit, m_undone); }
+    bool redo(Engine& engine) override { return takeBack(engine, m_undone, m_edit); }
+    bool targetGone(Engine& engine) const override;
+    const char* getTypeName() const override { return "EditStage"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Edit stage"; }
+
+private:
+    // Undoing a new screen also removes the routing it got since. So each way
+    // records what it changed, for the way back.
+    static bool takeBack(Engine& engine, const StageEdit& edit, StageEdit& reverse);
+
+    StageEdit m_edit;
+    StageEdit m_undone;
 };
 
 /** JSON: { "type": "SetTimelineDuration", "duration": 60000000 }  (microseconds) */
@@ -1856,13 +1925,9 @@ private:
  */
 class SetClipTargetScreenCommand : public UndoableCommand {
 public:
+    // By name, as in the JSON. "All Screens" or empty: every visible screen.
     SetClipTargetScreenCommand(int trackIndex, int clipIndex, const std::string& screenName)
         : m_trackIndex(trackIndex), m_clipIndex(clipIndex), m_screenName(screenName) {}
-
-    // Screens are identified by name, not entity — matches JSON schema and
-    // survives project reloads where entt::entity values aren't stable.
-    // Pass "All Screens" (or empty) for the null-target case.
-    void setPreviousScreenName(std::string prev) { m_previousScreenName = std::move(prev); }
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
@@ -1876,7 +1941,11 @@ private:
     int m_trackIndex;
     int m_clipIndex;
     std::string m_screenName;
-    std::optional<std::string> m_previousScreenName;
+    struct Previous {
+        entt::entity asset{entt::null};
+        entt::entity screen{entt::null};
+    };
+    std::optional<Previous> m_previous;
 };
 
 /**
@@ -2052,6 +2121,58 @@ public:
 private:
     uint64_t m_min;
     Kind     m_kind;
+};
+
+/**
+ * Assert how often a video frame didn't fit the texture made for its clip, so
+ * that the output waited for the GPU to make another one. Counts from the start.
+ * JSON: { "type": "AssertVideoTextureRebuilds", "count": 0 }
+ */
+class AssertVideoTextureRebuildsCommand : public Command {
+public:
+    explicit AssertVideoTextureRebuildsCommand(uint64_t count) : m_count(count) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertVideoTextureRebuilds"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Assert video texture rebuilds"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    uint64_t m_count;
+};
+
+/**
+ * No show frame waited for a pipeline that could have been built ahead
+ * (IRenderer::prepareInputColorSpace), or at most maxCount did.
+ * JSON: { "type": "AssertPipelinesBuiltWhileDrawing", "maxCount": 0 }
+ */
+class AssertPipelinesBuiltWhileDrawingCommand : public Command {
+public:
+    explicit AssertPipelinesBuiltWhileDrawingCommand(uint64_t maxCount) : m_maxCount(maxCount) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertPipelinesBuiltWhileDrawing"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Assert pipelines built while drawing"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    uint64_t m_maxCount;
+};
+
+/**
+ * The media bin's "input colour space" of a library file; "" = as decoded.
+ * JSON: { "type": "SetInputColorSpace", "filepath": "...", "colorSpace": "ACEScg" }
+ */
+class SetInputColorSpaceCommand : public Command {
+public:
+    SetInputColorSpaceCommand(std::string filepath, std::string colorSpace)
+        : m_filepath(std::move(filepath)), m_colorSpace(std::move(colorSpace)) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "SetInputColorSpace"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Set input colour space"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    std::string m_filepath;
+    std::string m_colorSpace;
 };
 
 /**
@@ -2799,6 +2920,25 @@ private:
     bool        m_previousCaptured{false};
 };
 
+/** The same for the OSC In or OSC Out tab. JSON: {"type":"SetOscMappingsJson","out":false,"json":""} */
+class SetOscMappingsJsonCommand : public UndoableCommand {
+public:
+    SetOscMappingsJsonCommand(bool out, std::string newJson)
+        : m_out(out), m_newJson(std::move(newJson)) {}
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "SetOscMappingsJson"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Edit OSC mappings"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    bool                       m_out;
+    std::string                m_newJson;
+    std::optional<std::string> m_previousJson;
+};
+
 /**
  * Add a cue tag at the given integer timeline frame. Fails if a cue with
  * the same number already exists. Undo removes the cue.
@@ -3187,6 +3327,28 @@ private:
 };
 
 /**
+ * Hold the editor window's title bar for `ms`, as a user would before dragging it. The
+ * script goes on meanwhile; AssertFramesWhileTitleBarHeld counts the editor frames.
+ *
+ * JSON: {"type":"HoldTitleBar","ms":1500}
+ *       {"type":"AssertFramesWhileTitleBarHeld","minCount":10}
+ */
+class TitleBarCommand : public Command {
+public:
+    TitleBarCommand(std::string action, uint32_t value)
+        : m_action(std::move(action)), m_value(value) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return m_action.c_str(); }
+    nlohmann::json toJson() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::string m_action;
+    uint32_t    m_value;
+};
+
+/**
  * Assert how many signals timeline layers have sent since launch (cues and streamed
  * values, whether or not an OSC sender is configured).
  *
@@ -3381,9 +3543,11 @@ private:
 class AddProjectorOutputCommand : public Command {
 public:
     AddProjectorOutputCommand(std::string screenName, int32_t displayIndex,
-                              int32_t width, int32_t height, bool direct)
+                              int32_t width, int32_t height, bool direct,
+                              float softEdgeRight = 0.0f)
         : m_screenName(std::move(screenName)), m_displayIndex(displayIndex),
-          m_width(width), m_height(height), m_direct(direct) {}
+          m_width(width), m_height(height), m_direct(direct),
+          m_softEdgeRight(softEdgeRight) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "AddProjectorOutput"; }
@@ -3398,6 +3562,7 @@ private:
     int32_t m_width;
     int32_t m_height;
     bool    m_direct;
+    float   m_softEdgeRight;  // with `direct`: through a surface that fades out there
 };
 
 /**
@@ -3450,25 +3615,31 @@ private:
 };
 
 /**
- * Test hook: destroy the named Model entity, as the Model Bin's delete
- * button does. Screens that referenced it keep the dangling id (the bake
- * treats it as no model). Not undoable.
+ * Delete a model and its entries in the object library; the files stay on disk.
+ * Screens and props keep the id: without a Model they draw a flat quad or nothing,
+ * and undo puts the model back on the same entity (ADR-0030).
  *
  * JSON: {"type":"DeleteModel","modelName":"Default 16:9 Plane"}
  */
-class DeleteModelCommand : public Command {
+class DeleteModelCommand : public UndoableCommand {
 public:
-    explicit DeleteModelCommand(std::string modelName) : m_modelName(std::move(modelName)) {}
+    explicit DeleteModelCommand(std::string modelName);
+    explicit DeleteModelCommand(entt::entity model);
+    ~DeleteModelCommand() override;
 
     bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    bool targetGone(Engine& engine) const override;
     const char* getTypeName() const override { return "DeleteModel"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
     std::string m_modelName;
+    entt::entity m_model{entt::null};
+    struct Kept;  // while it is deleted
+    std::unique_ptr<Kept> m_kept;
 };
 
 /**
@@ -4759,7 +4930,7 @@ private:
  * Assert what the Properties window edits on a layer. Give the fields to check.
  * JSON: { "type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0,
  *         "positionX": 0.5, "positionY": 0, "rotation": 0, "scaleX": 1, "scaleY": 1,
- *         "opacity": 1, "name": "Solid" }
+ *         "opacity": 1, "name": "Solid", "routing": "Main Screen" }  ("" = all screens)
  */
 class AssertLayerPropertiesCommand : public Command {
 public:
@@ -4988,10 +5159,12 @@ private:
  * Use after WaitSeconds so the device has had real time to accumulate frames.
  *
  * JSON: {"type":"AssertAudioCaptureRms","minRms":0.01}
+ * Silence: {"type":"AssertAudioCaptureRms","minRms":-1,"maxRms":0.0001}
  */
 class AssertAudioCaptureRmsCommand : public Command {
 public:
-    explicit AssertAudioCaptureRmsCommand(float minRms) : m_minRms(minRms) {}
+    explicit AssertAudioCaptureRmsCommand(float minRms, float maxRms = 10.0f)
+        : m_minRms(minRms), m_maxRms(maxRms) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "AssertAudioCaptureRms"; }
@@ -5002,6 +5175,7 @@ public:
 
 private:
     float m_minRms;
+    float m_maxRms;
 };
 
 /**

@@ -72,8 +72,13 @@ void SectionScheduler::tick(double deltaTimeSeconds) {
         // value from the wall-clock anchor (so the projector stays correct
         // during editor stalls); this editor-side write keeps the registry
         // ClipPlaybackPhase component live for the PropertyWindow and is the
-        // value go() snapshots. If the user just scrubbed elsewhere we'll
-        // detect a discontinuity below.
+        // value go() snapshots.
+        if (m_atBreak && !m_timeline->isParkedAtBreak()) {
+            // Moved away from the break: show the frame it was moved to.
+            m_atBreak = false;
+            clearAllContinuation();
+            resetAnchorsAcrossScrub(currentTime);
+        }
         if (m_atBreak) {
             advanceContinuation(deltaTimeSeconds);
         }

@@ -239,12 +239,12 @@ bool ContentScanner::isObjectExtensionStatic(const fs::path& ext) {
 
 bool ContentScanner::isOpenableForRead(const fs::path& absolute) const {
 #ifdef _WIN32
-    // CreateFileW with dwShareMode=0 — fails with ERROR_SHARING_VIOLATION
-    // if any other process holds the file open for write (e.g. mid-copy
-    // by a sync tool that didn't open with FILE_SHARE_READ).
+    // Fails with ERROR_SHARING_VIOLATION while anybody has the file open for
+    // writing (e.g. mid-copy). Readers don't matter: that includes the clips
+    // that play it and their FileLock.
     HANDLE h = CreateFileW(absolute.wstring().c_str(),
                            GENERIC_READ,
-                           0,                     // no sharing
+                           FILE_SHARE_READ,
                            nullptr,
                            OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL,

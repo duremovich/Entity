@@ -175,6 +175,7 @@ set(_ENTITY_RUNTIME_SHADER_SOURCES
     common.hlsli
     mapping_surface.hlsli
     display_output.hlsli
+    effects/_effect_common.hlsli
 )
 foreach(_src IN LISTS _ENTITY_RUNTIME_SHADER_SOURCES)
     add_custom_command(

@@ -161,7 +161,7 @@ TEST(LayerSnapshot, DropsReferencesToDeletedLibraryObjects) {
     f.registry.destroy(f.screen);
     f.registry.destroy(f.asset);
     ASSERT_TRUE(restoreLayerState(f.registry, snap));
-    EXPECT_FALSE(f.registry.all_of<ContentRoutingRef>(f.layer));
+    EXPECT_TRUE(f.registry.get<ContentRoutingRef>(f.layer).asset == entt::null);
     EXPECT_TRUE(f.registry.get<Clip>(f.layer).targetScreen == entt::null);
 }
 

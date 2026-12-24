@@ -6,11 +6,14 @@
 #include "entity/core/SceneState.hpp"
 #include "entity/project/ProjectManager.hpp"
 #include "entity/core/Settings.hpp"
+#include "entity/core/FileLock.hpp"
 #include "entity/media/ObjLoader.hpp"
+#include <map>
 #include "entity/media/TranscodeManager.hpp"
 #include "entity/ui/NoticeCenter.hpp"
 #include <entt/entt.hpp>
 #include <atomic>
+#include <deque>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -519,6 +522,7 @@ public:
      * OpenProject commands). main.cpp decides whether to call this.
      */
     void showLauncher();
+    void leaveLauncher();
 
     /**
      * Whether the engine is currently in launcher mode. While true,
@@ -601,6 +605,7 @@ public:
     struct PendingImport {
         std::string sourceFilePath;  // user-picked source, pre-copy
         MediaType   mediaType;
+        std::string subfolder;  // chosen for a file asked about before this one
 
         // Whether this file is eligible for HAP transcode (non-HAP
         // container + transcode infra available). When false, the modal
@@ -637,6 +642,8 @@ public:
                                bool transcode,
                                bool rememberStorage,
                                bool rememberTranscode);
+    /** Don't import this one after all. */
+    void cancelPendingImport();
 
     // --- Pending media duplicate (file-already-exists prompt) -----------
     //
@@ -694,6 +701,7 @@ public:
     void resolvePendingObjectImport(ImportMode mode,
                                     const std::string& subfolder,
                                     bool rememberStorage);
+    void cancelPendingObjectImport();
 
     // --- Pending object duplicate (file-already-exists prompt) ----------
     //
@@ -732,7 +740,13 @@ public:
      * the unified storage modal (or applies the pinned policy silently
      * if `Settings::importStoragePolicy != Ask`).
      */
-    void onModelFileSelected(const std::string& filePath);
+    void onModelFileSelected(const std::string& filePath, const std::string& subfolder = {});
+
+    /**
+     * Handle video file selection from File > Open Video menu.
+     * Called when user selects a video file from the file dialog.
+     */
+    void onVideoFileSelected(const std::string& filePath, const std::string& subfolder = {});
 
     /**
      * Register a model file in the ProjectManager's object library and
@@ -859,9 +873,21 @@ public:
      * shows Recent / New / Open. Safe to call when no project is open.
      */
     void closeProject();
+    // Differs once another project is open.
+    std::uint32_t projectsClosed() const { return m_projectsClosed; }
+
+    // Test hooks: hold the editor window's title bar, and the editor frames that ran
+    // while Windows had such a loop going.
+    void holdTitleBarForTesting(uint32_t ms);
+    uint32_t framesInsidePoll() const { return m_framesInsidePoll; }
 
     // Test hook: block the show thread for `ms` at the start of its next tick.
     void stallShowThreadForTesting(uint32_t ms) { m_stallShowMs.store(ms); }
+
+    /** Open the media of these clips (again), with all that a clip needs to show it. */
+    void reopenClips(const std::vector<entt::entity>& clips);
+    /** Clips of these files play the version that is the latest now (ADR-0010). */
+    void rollToLatest(const std::vector<std::string>& storedPaths);
 
     // Test hook: close the project, stay in launcher mode until the renderer
     // has freed everything the project used (false on timeout), then open
@@ -1014,12 +1040,6 @@ private:
     void createTestEntities();
 
     /**
-     * Handle video file selection from File > Open Video menu.
-     * Called when user selects a video file from the file dialog.
-     */
-    void onVideoFileSelected(const std::string& filePath);
-
-    /**
      * Open a decoder, create a Clip + Transform + MediaLayer + VideoTexture +
      * FrameBuffer + ClipDecodeState, place it on the timeline. Shared by
      * `onVideoFileSelected`'s NeverTranscode branch and
@@ -1166,18 +1186,22 @@ private:
     // Unsaved-changes prompt. The fingerprint is the project as last loaded or
     // saved; unset while there is none, "" when it is known to differ.
     std::optional<std::string> m_savedFingerprint;
+    std::uint32_t m_projectsClosed{0};
     std::function<void()>      m_unsavedPromptProceed;  // set = prompt is open
     std::function<void()>      m_afterFrame;            // runs once, between frames
     void        syncAudioMasterForSave();
     std::string projectFingerprint();
     void        markProjectSaved();
+    /** Every import dialog ends here, once the file is in place. */
+    void        finishImport(const std::string& canonicalPath, ProjectManager::PathKind kind,
+                             MediaType mediaType, bool transcode);
     void        onProjectMoved();  // after a save, which may be to another folder
     void        renderUnsavedChangesPrompt();
 
     // Replacing a media file that clips may have open: close it on every clip
     // that resolves to it, move the files, reopen the same clips.
     std::vector<entt::entity> closeMediaFile(const std::filesystem::path& absPath);
-    void reopenClips(const std::vector<entt::entity>& clips);
+    void closeClips(const std::vector<entt::entity>& clips);
     void reprobeMedia(const std::string& storedPath);
 
     // Finished Managed transcodes that could not be moved into place yet.
@@ -1186,6 +1210,34 @@ private:
         std::chrono::steady_clock::time_point nextTry{};
     };
     std::unordered_map<std::string, TranscodeInstall> m_transcodeInstalls;
+    // Files must not change under the clips now: the show plays, waits at a break
+    // where clips may loop, or did so a moment ago. A seek pauses, and arriving at
+    // a break looks like a pause for an instant.
+    bool keepMediaAsItIs() const;
+    // Stamped by the show thread, so an editor that hung isn't behind.
+    std::atomic<std::int64_t> m_lastPlayingNs{0};
+    bool fileIsOpenInClip(const std::string& storedPath) const;
+    // Another version of what one of the open clips plays.
+    bool wouldReplacePlayingFile(const std::string& storedPath) const;
+    // New versions that wait for the end of playback. Not in the library until
+    // then, so nothing that opens a file in the meantime finds them.
+    std::vector<std::string> m_heldVersions;
+    /** Files imported by hand that wait in the same way; not in the library yet. */
+    struct HeldImport {
+        std::string              path;
+        ProjectManager::PathKind kind;
+        MediaType                mediaType;
+        bool                     transcode;
+    };
+    std::vector<HeldImport> m_heldImports;
+    std::uint32_t m_framesInsidePoll{0};
+    void holdVersion(const std::string& storedPath);
+    // Another version, or a changed file, of a model in the project.
+    bool wouldReplaceModel(const std::string& storedPath) const;
+    // Nobody may overwrite a model's file while the project has it (#143).
+    void updateModelLocks();
+    std::map<std::string, FileLock> m_modelLocks;  // by absolute path
+    std::chrono::steady_clock::time_point m_nextModelLockCheck{};
     // True when the job is finished with, whether it worked or was given up.
     bool installManagedTranscode(const std::string& canonicalPath,
                                  const std::string& transcodedPath);
@@ -1615,7 +1667,9 @@ private:
 
     // Set when onVideoFileSelected runs into a non-HAP source with policy =
     // Ask. MediaBinWindow renders a modal; resolvePendingImport() clears it.
-    std::optional<PendingImport> m_pendingImport;
+    // The files after the first wait for their turn.
+    std::deque<PendingImport> m_pendingImports;
+    void clearPendingImports();
 
     // Set when resolvePendingImport notices the chosen Copy target
     // collides with an existing file. MediaBinWindow renders the
@@ -1625,10 +1679,8 @@ private:
 
     // Set when onModelFileSelected sees Settings::importStoragePolicy = Ask.
     // ModelBinWindow renders the unified Copy/Link modal;
-    // resolvePendingObjectImport() clears it. Same single-pending-decision
-    // pattern as PendingImport — additional drops while one is pending are
-    // dropped with a log line.
-    std::optional<PendingObjectImport> m_pendingObjectImport;
+    // resolvePendingObjectImport() clears it.
+    std::deque<PendingObjectImport> m_pendingObjectImports;
 
     // Set when resolvePendingObjectImport notices the chosen Copy target
     // collides with an existing file. ModelBinWindow renders the second

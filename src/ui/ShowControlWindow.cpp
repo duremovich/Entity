@@ -27,6 +27,7 @@ namespace {
 struct DmxTabState {
     std::vector<entity::dmx::Mapping> mappings;
     std::string                       lastSyncedJson;
+    bool                              unsaved{false};
     bool                              jsonModeOpen{false};
     std::string                       jsonBuf;
 };
@@ -51,11 +52,13 @@ const char* kTriggerKindLabels[] = {
 void syncFromJsonIfChanged(ProjectManager& pm, DmxTabState& s) {
     std::string current = pm.getDmxMappingsJson();
     if (current == s.lastSyncedJson) return;
+    s.unsaved = false;
     s.mappings = entity::dmx::parseMappingsJson(current);
     s.lastSyncedJson = current;
 }
 
 void writeBack(Engine& engine, ProjectManager& pm, DmxTabState& s) {
+    s.unsaved        = false;
     s.lastSyncedJson = entity::dmx::serializeMappingsJson(s.mappings);
     if (auto* dispatcher = engine.getCommandDispatcher()) {
         dispatcher->enqueue(std::make_unique<SetDmxMappingsJsonCommand>(
@@ -213,7 +216,7 @@ void renderTableEditor(Engine& engine, ProjectManager& pm, DmxTabState& s) {
                 ImGui::TableSetColumnIndex(7);
                 if (ImGui::SmallButton("X##rm")) rowToDelete = i;
 
-                if (dirty) writeBack(engine, pm, s);
+                s.unsaved |= dirty;
                 ImGui::PopID();
             }
             ImGui::EndTable();
@@ -250,6 +253,7 @@ struct OscInboundRoute {
 struct OscInboundTabState {
     std::vector<OscInboundRoute> routes;
     std::string                  lastSyncedJson;
+    bool                         unsaved{false};
 };
 
 OscInboundTabState& oscInboundState() {
@@ -316,16 +320,24 @@ const char* kOscCommandPresets[] = {
     "SeekToFrame", "SetInputChannel",
 };
 
+void setOscMappings(Engine& engine, bool out, const std::string& json) {
+    if (auto* dispatcher = engine.getCommandDispatcher()) {
+        dispatcher->enqueue(std::make_unique<SetOscMappingsJsonCommand>(out, json));
+    }
+}
+
 void syncOscInboundIfChanged(ProjectManager& pm, OscInboundTabState& s) {
     std::string current = pm.getOscInboundMappingsJson();
     if (current == s.lastSyncedJson) return;
+    s.unsaved = false;
     s.routes        = parseOscInboundJson(current);
     s.lastSyncedJson = current;
 }
 
-void writeBackOscInbound(ProjectManager& pm, OscInboundTabState& s) {
+void writeBackOscInbound(Engine& engine, OscInboundTabState& s) {
+    s.unsaved        = false;
     s.lastSyncedJson = serializeOscInboundJson(s.routes);
-    pm.setOscInboundMappingsJson(s.lastSyncedJson);
+    setOscMappings(engine, false, s.lastSyncedJson);
 }
 
 bool oscCommandCombo(const char* label, std::string& cmd) {
@@ -352,7 +364,7 @@ bool oscCommandCombo(const char* label, std::string& cmd) {
     return changed;
 }
 
-void renderOscInboundTab(ProjectManager& pm, OscInboundTabState& s) {
+void renderOscInboundTab(Engine& engine, ProjectManager& pm, OscInboundTabState& s) {
     syncOscInboundIfChanged(pm, s);
 
     if (ImGui::Button("+ Add route")) {
@@ -360,13 +372,13 @@ void renderOscInboundTab(ProjectManager& pm, OscInboundTabState& s) {
         r.address = "/entity/";
         r.command = "Play";
         s.routes.push_back(std::move(r));
-        writeBackOscInbound(pm, s);
+        writeBackOscInbound(engine, s);
     }
     ImGui::SameLine();
     if (ImGui::Button("Restore defaults")) {
         s.routes.clear();
         s.lastSyncedJson.clear();
-        pm.setOscInboundMappingsJson("");
+        setOscMappings(engine, false, "");
     }
     ImGui::SameLine();
     ImGui::TextDisabled("(%d row%s)", static_cast<int>(s.routes.size()),
@@ -420,14 +432,14 @@ void renderOscInboundTab(ProjectManager& pm, OscInboundTabState& s) {
         ImGui::TableSetColumnIndex(3);
         if (ImGui::SmallButton("X##rm")) rowToDelete = i;
 
-        if (dirty) writeBackOscInbound(pm, s);
+        s.unsaved |= dirty;
         ImGui::PopID();
     }
     ImGui::EndTable();
 
     if (rowToDelete >= 0) {
         s.routes.erase(s.routes.begin() + rowToDelete);
-        writeBackOscInbound(pm, s);
+        writeBackOscInbound(engine, s);
     }
 }
 
@@ -455,6 +467,7 @@ struct OscOutboundTabState {
         { "heartbeat",              "/entity/out/heartbeat",             "", true },
     };
     std::string lastSyncedJson;
+    bool unsaved{false};
 };
 
 OscOutboundTabState& oscOutboundState() {
@@ -577,20 +590,22 @@ std::string serializeOscOutboundJson(const OscOutboundTabState& s) {
 void syncOscOutboundIfChanged(ProjectManager& pm, OscOutboundTabState& s) {
     std::string current = pm.getOscOutboundMappingsJson();
     if (current == s.lastSyncedJson) return;
+    s.unsaved = false;
     parseOscOutboundJson(current, s);
     s.lastSyncedJson = current;
 }
 
-void writeBackOscOutbound(ProjectManager& pm, OscOutboundTabState& s) {
+void writeBackOscOutbound(Engine& engine, OscOutboundTabState& s) {
+    s.unsaved        = false;
     s.lastSyncedJson = serializeOscOutboundJson(s);
-    pm.setOscOutboundMappingsJson(s.lastSyncedJson);
+    setOscMappings(engine, true, s.lastSyncedJson);
 }
 
-void renderOscOutboundTab(ProjectManager& pm, OscOutboundTabState& s) {
+void renderOscOutboundTab(Engine& engine, ProjectManager& pm, OscOutboundTabState& s) {
     syncOscOutboundIfChanged(pm, s);
 
     if (ImGui::Button("Restore defaults")) {
-        pm.setOscOutboundMappingsJson("");
+        setOscMappings(engine, true, "");
         s.lastSyncedJson.clear();
         for (auto& ev : s.events) {
             ev.address = "";
@@ -641,7 +656,7 @@ void renderOscOutboundTab(ProjectManager& pm, OscOutboundTabState& s) {
         ImGui::TableSetColumnIndex(2);
         if (ImGui::Checkbox("##en", &ev.enabled)) dirty = true;
 
-        if (dirty) writeBackOscOutbound(pm, s);
+        s.unsaved |= dirty;
         ImGui::PopID();
     }
     ImGui::EndTable();
@@ -657,6 +672,14 @@ void ShowControlWindow::render() {
     if (!pm) {
         ImGui::TextDisabled("No active project.");
         return;
+    }
+
+    // One command per edit instead of one per key. Here and not in the tabs: a click
+    // on another tab ends the typing too.
+    if (!ImGui::GetIO().WantTextInput) {
+        if (dmxState().unsaved) writeBack(*m_engine, *pm, dmxState());
+        if (oscInboundState().unsaved) writeBackOscInbound(*m_engine, oscInboundState());
+        if (oscOutboundState().unsaved) writeBackOscOutbound(*m_engine, oscOutboundState());
     }
 
     if (ImGui::BeginTabBar("ShowControlTabs")) {
@@ -676,7 +699,7 @@ void ShowControlWindow::render() {
                 "pattern to a command. Edits are picked up by the receiver "
                 "plugin on the next incoming packet. Empty table = baked defaults.");
             ImGui::Separator();
-            renderOscInboundTab(*pm, oscInboundState());
+            renderOscInboundTab(*m_engine, *pm, oscInboundState());
 
             // Patched Layers — live listing of all RemotePatch entities
             // so the operator can see which addresses are active without
@@ -716,7 +739,7 @@ void ShowControlWindow::render() {
                 "plugin broadcasts these events; override the address or "
                 "disable individual events here.");
             ImGui::Separator();
-            renderOscOutboundTab(*pm, oscOutboundState());
+            renderOscOutboundTab(*m_engine, *pm, oscOutboundState());
             ImGui::EndTabItem();
         }
 

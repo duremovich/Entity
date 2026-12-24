@@ -270,7 +270,7 @@ void MediaProbeWorker::runLoop() {
             m_cv.wait(lk, [this]() {
                 return m_stop.load(std::memory_order_acquire) || !m_queue.empty();
             });
-            if (m_stop.load(std::memory_order_acquire) && m_queue.empty()) return;
+            if (m_stop.load(std::memory_order_acquire)) return;  // the rest can wait for next time
             entry = std::move(m_queue.front());
             m_queue.pop_front();
         }

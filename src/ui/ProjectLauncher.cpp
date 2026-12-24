@@ -13,7 +13,9 @@
 
 #include <GLFW/glfw3.h>
 
+#include <atomic>
 #include <chrono>
+#include <thread>
 #include <ctime>
 #include <filesystem>
 #include <iostream>
@@ -27,7 +29,7 @@ namespace entity {
 namespace {
 
 std::string formatTimestamp(std::int64_t unixSeconds) {
-    if (unixSeconds <= 0) return "—";
+    if (unixSeconds <= 0) return "-";
     std::time_t t = static_cast<std::time_t>(unixSeconds);
     std::tm tm{};
 #ifdef _WIN32
@@ -41,6 +43,28 @@ std::string formatTimestamp(std::int64_t unixSeconds) {
 }
 
 }  // namespace
+struct ProjectLauncher::Existence {
+    std::atomic<bool> missing{false};
+    std::atomic<bool> asking{false};
+    std::chrono::steady_clock::time_point next{};
+};
+
+bool ProjectLauncher::isMissing(const std::string& path) {
+    auto& entry = m_existence[path];
+    if (!entry) entry = std::make_shared<Existence>();
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= entry->next && !entry->asking.exchange(true)) {
+        entry->next = now + std::chrono::seconds(5);
+        // Detached: it can hang for longer than the launcher lives.
+        std::thread([entry, path] {
+            std::error_code ec;
+            entry->missing = !fs::exists(entity::utf8ToPath(path), ec);
+            entry->asking  = false;
+        }).detach();
+    }
+    return entry->missing;
+}
+
 
 void ProjectLauncher::initialize(ProjectManager* pm, RecentProjects* rp, void* glfwWindow) {
     m_projectManager = pm;
@@ -211,8 +235,7 @@ void ProjectLauncher::renderRecentList() {
 
             // Detect missing project so the user gets a hint instead of a
             // confusing "load failed" log line.
-            std::error_code ec;
-            const bool missing = !fs::exists(fs::path(e.path), ec);
+            const bool missing = isMissing(e.path);
 
             ImGui::TableSetColumnIndex(0);
             if (missing) {

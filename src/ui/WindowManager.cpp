@@ -48,6 +48,36 @@ void WindowManager::shutdown() {
     m_windows.clear();
 }
 
+// One undo step per drag, typed text or click, as in PropertyWindow::render().
+void WindowManager::renderStageWindow(EditorWindow& window) {
+    // Nothing changes without a click or a key, and comparing isn't free.
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool input = ImGui::IsAnyMouseDown() || io.MouseReleased[0] || io.MouseReleased[1] ||
+                       io.InputQueueCharacters.Size > 0 || ImGui::GetActiveID() != 0 ||
+                       m_stageEditItem != 0 || ImGui::GetCurrentContext()->NavActivateId != 0;
+    if (!input) {
+        window.render();
+        return;
+    }
+    const auto before = StageEdit::capture(*m_registry);
+    window.render();
+    // A click straight into another widget: what was changed until now is the last one's.
+    const ImGuiID active = ImGui::GetActiveID();
+    // Not when nothing took over: Escape writes the old text back in this frame, and
+    // that belongs to the typing.
+    if (m_stageEditItem != 0 && active != m_stageEditItem &&
+        (active != 0 || ImGui::IsAnyMouseDown())) {
+        commitStageEdit();
+        m_stageEditItem = active;  // not again for the next window
+    }
+    m_stageEdit.add(before, StageEdit::capture(*m_registry));
+}
+
+void WindowManager::commitStageEdit() {
+    if (!m_stageEdit.empty() && m_stageEditDone) m_stageEditDone(std::move(m_stageEdit));
+    m_stageEdit = {};
+}
+
 void WindowManager::render() {
     // Drain any in-flight async file dialog so menu items + button
     // disabled-states see the result this frame.
@@ -229,7 +259,11 @@ void WindowManager::render() {
                     ImGui::EndPopup();
                 }
 
-                window->render();
+                if (window->editsStage() && m_registry) {
+                    renderStageWindow(*window);
+                } else {
+                    window->render();
+                }
             }
             ImGui::End();
             if (!open) {
@@ -246,6 +280,12 @@ void WindowManager::render() {
             window->popPreBeginStyles();
         }
     }
+
+    if (ImGui::GetActiveID() == 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) commitStageEdit();
+    m_stageEditItem = ImGui::GetActiveID();
+
+    // Also of hidden windows: an import waits for its answer.
+    for (auto& window : m_windows) window->renderModals();
 
     // Preferences modal — rendered last so it draws over the dockspace + windows.
     // No-op when not open; cheap to call every frame.
@@ -329,7 +369,7 @@ void WindowManager::renderSaveBundleModal() {
         if (ImGui::InputText("##bundle-name", nameBuf, sizeof(nameBuf))) {
             m_saveBundleName = nameBuf;
         }
-        ImGui::TextDisabled("Letters, numbers, dashes — no path separators.");
+        ImGui::TextDisabled("Letters, numbers, dashes - no path separators.");
         ImGui::Spacing();
 
         ImGui::Text("Parent Directory");
@@ -692,7 +732,7 @@ void WindowManager::activateWorkspace(const std::string& name) {
     Workspace* target = findWorkspace(name);
     if (!target) {
         std::cerr << "[Workspaces] Unknown workspace '" << name
-                  << "' — falling back to Default" << std::endl;
+                  << "' - falling back to Default" << std::endl;
         target = findWorkspace("Default");
         if (!target) return;  // WorkspaceStore guarantees Default; defensive
     }
@@ -812,7 +852,10 @@ void WindowManager::resetActiveWorkspace() {
         m_floatingWindows.clear();
         m_pendingUndock.clear();
         m_pendingDock.clear();
-        for (auto& window : m_windows) window->setVisible(true);
+        for (auto& window : m_windows) {
+            const auto it = m_defaultVisibility.find(window->getName());
+            window->setVisible(it == m_defaultVisibility.end() || it->second);
+        }
     } else {
         // User-created: re-load from disk to discard any unsaved tweaks.
         auto fresh = WorkspaceStore::loadAll();
@@ -925,7 +968,7 @@ void WindowManager::renderWorkspaceDeleteModal() {
                                ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped(
             "Delete workspace '%s'? This cannot be undone. The current "
-            "window arrangement is unaffected — only the saved layout "
+            "window arrangement is unaffected - only the saved layout "
             "is removed.",
             m_workspaceDeleteTarget.c_str());
 
@@ -1059,7 +1102,7 @@ void WindowManager::renderMenuBar() {
                 ImGui::SetTooltip(
                     "Creates any missing canonical project subdirectories\n"
                     "(content/unsorted/, presets/, objects/, exports/,\n"
-                    " snapshots/, .cache/thumbnails/). Idempotent — safe\n"
+                    " snapshots/, .cache/thumbnails/). Idempotent - safe\n"
                     "to run on a fully-formed project.");
             }
 
@@ -1144,6 +1187,7 @@ void WindowManager::renderMenuBar() {
                 bool visible = window->isVisible();
                 if (ImGui::MenuItem(window->getName(), nullptr, &visible)) {
                     window->setVisible(visible);
+                    ImGui::GetIO().WantSaveIniSettings = true;
                 }
             }
 
@@ -1179,6 +1223,7 @@ void WindowManager::renderMenuBar() {
             // Layout lock toggle
             if (ImGui::MenuItem(m_layoutLocked ? "Unlock Layout" : "Lock Layout", "Ctrl+L")) {
                 m_layoutLocked = !m_layoutLocked;
+                ImGui::GetIO().WantSaveIniSettings = true;
                 std::cout << "Layout " << (m_layoutLocked ? "locked" : "unlocked") << std::endl;
             }
             if (ImGui::IsItemHovered()) {

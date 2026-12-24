@@ -29,6 +29,10 @@ public:
     ~MediaBinWindow() override = default;
 
     void render() override;
+    void renderModals() override {
+        renderPendingImportModal();
+        renderPendingDuplicateModal();
+    }
     const char* getName() const override { return "Media Bin"; }
 
     void setFindMissingMediaCallback(std::function<void()> cb) { m_findMissingMedia = std::move(cb); }

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <entt/entt.hpp>
 #include <filesystem>
+#include <functional>
 #include <shared_mutex>
 #include <optional>
 #include <string>
@@ -153,7 +154,8 @@ public:
      * so the half-loaded state can't be saved over either file; the caller
      * is expected to close the project.
      */
-    bool load(const std::filesystem::path& filepath);
+    /** `replacing` is called once the file is known to be good and the open project goes. */
+    bool load(const std::filesystem::path& filepath, const std::function<void()>& replacing = {});
 
     /// Reason for the most recent load() failure (empty after a success).
     const std::string& lastLoadError() const { return m_lastLoadError; }
@@ -339,6 +341,9 @@ public:
      */
     const MediaLibraryEntry* findLatestInGroup(const std::string& storedPath) const;
 
+    /** The versions of a media file that are on disk, the newest first. */
+    std::vector<const MediaLibraryEntry*> versionsOf(const std::string& storedPath) const;
+
     /**
      * Remove the entry. Caller is responsible for any in-flight transcode
      * worker.
@@ -511,6 +516,10 @@ public:
 
     const std::vector<MediaLibraryEntry>& loadedMediaFiles() const { return m_loadedMediaFiles; }
     std::vector<MediaLibraryEntry>& loadedMediaFilesMutable() { return m_loadedMediaFiles; }
+
+    /** Projects saved before 2027 may list "tone.mov" next to tone_v1 and tone_v2, for a
+     *  clip that plays the latest. It hides the versions from the clip. */
+    void dropEntriesOfLogicalPaths();
 
     /** Set missingOnDisk of the managed media from what is on disk now. */
     void markMissingMedia();
@@ -727,6 +736,7 @@ private:
     // Project-scoped DMX channel mapping table (#59). Empty -> plugin
     // uses its baked defaults. ProjectSerializer round-trips this as
     // the top-level "dmxMappingsJson" field in v22+ project files.
+    void clearProjectSettings();  // what a project file without them means
     std::string m_dmxMappingsJson;
 
     // Project-scoped OSC inbound / outbound mapping tables. Empty -> plugin

@@ -320,6 +320,13 @@ firstStringArg(std::string_view typeTag,
 // ---------------------------------------------------------------------------
 // Argument helpers
 
+// False for NaN, infinity and anything else that has no such integer.
+inline bool toInt64(double v, std::int64_t& out) {
+    if (!(v > -9.2e18 && v < 9.2e18)) return false;
+    out = static_cast<std::int64_t>(v);
+    return true;
+}
+
 inline bool firstNumericArgAsInt64(std::string_view typeTag,
                                     const std::uint8_t* argsBegin,
                                     const std::uint8_t* argsEnd,
@@ -328,9 +335,9 @@ inline bool firstNumericArgAsInt64(std::string_view typeTag,
     char tag = typeTag[1];
     auto avail = argsEnd - argsBegin;
     if (tag == 'i' && avail >= 4) { out = readI32BE(argsBegin); return true; }
-    if (tag == 'f' && avail >= 4) { out = static_cast<std::int64_t>(readF32BE(argsBegin)); return true; }
+    if (tag == 'f' && avail >= 4) return toInt64(readF32BE(argsBegin), out);
     if (tag == 'h' && avail >= 8) { out = readI64BE(argsBegin); return true; }
-    if (tag == 'd' && avail >= 8) { out = static_cast<std::int64_t>(readF64BE(argsBegin)); return true; }
+    if (tag == 'd' && avail >= 8) return toInt64(readF64BE(argsBegin), out);
     return false;
 }
 

@@ -362,13 +362,8 @@ void AnimationSystem::update(entt::registry& registry, float deltaTime) {
                 // we write — newly-created effects sometimes have an
                 // empty `values` until first edit lands.
                 if (params.values.size() < kind->params.size()) {
-                    params.values.resize(kind->params.size(), ParamValue::makeFloat(0.0f));
-                    for (std::size_t i = 0; i < kind->params.size(); ++i) {
-                        if (params.values[i].type == ParamValue::Type::Float &&
-                            params.values[i].f4[0] == 0.0f && params.values[i].i == 0)
-                        {
-                            params.values[i] = kind->params[i].defaultValue;
-                        }
+                    for (std::size_t i = params.values.size(); i < kind->params.size(); ++i) {
+                        params.values.push_back(kind->params[i].defaultValue);
                     }
                 }
 

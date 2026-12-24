@@ -4,10 +4,13 @@
 #include "entity/core/Types.hpp"
 #include "entity/media/FrameCache.hpp"   // FrameLease (returned by value)
 #include <entt/entt.hpp>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
 namespace entity {
+
+struct DecodeWorker;
 
 class IRenderer;
 class DecodeSystem;
@@ -50,6 +53,8 @@ public:
         // and brought back by undo keeps its entity but gets a new slot.
         int               slot{-1};
         uint32_t          slotGeneration{0};
+        // Whose frames they are. Other media in the same clip comes with a new one.
+        std::weak_ptr<const DecodeWorker> worker;
         // The media frame most recently uploaded to the texture by ANY path,
         // exact or fallback. This is what a viewer is actually looking at.
         // Diagnostics must read this one: during normal playback the fallback
@@ -57,7 +62,8 @@ public:
         // stale while the picture is moving perfectly well.
         FrameNumber       lastUploadedFrame{INVALID_FRAME};
         TextureColorSpace colorSpace{TextureColorSpace::Linear};
-        std::string       ocioColorSpace;
+        std::string       fileColorSpace;  // as decoded
+        std::string       ocioColorSpace;  // that, or the media bin's choice
         bool              premultiplied{true};  // DecodedFrame::premultiplied
     };
 

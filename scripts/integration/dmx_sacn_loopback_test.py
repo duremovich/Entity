@@ -65,10 +65,15 @@ def main() -> int:
     env["APPDATA"] = str(scratch_appdata)
 
     print(f"Spawning editor: {EDITOR_EXE}")
+    # Into a file: a pipe nobody reads yet fills up, and the editor would hang in
+    # its start-up output before it opens the socket.
+    log_path = REPO_ROOT / "debug" / "dmx_sacn_loopback.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [str(EDITOR_EXE), "--headless", "--script", str(SCRIPT_PATH)],
         cwd=str(REPO_ROOT), env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        stdout=log, stderr=subprocess.STDOUT,
         text=True, bufsize=1,
     )
 
@@ -84,30 +89,32 @@ def main() -> int:
     print("Sending sACN traffic to 127.0.0.1:5568 (unicast) ...")
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.sendto(sacn_packet(0, [255] + [0] * 7, sequence=1),
+        # The first frame shows where the faders are. It presses no buttons, or
+        # starting Entity next to a running console would fire them.
+        sock.sendto(sacn_packet(0, [0, 0, 255] + [0] * 5, sequence=1), ("127.0.0.1", 5568))
+        time.sleep(0.15)
+        sock.sendto(sacn_packet(0, [255] + [0] * 7, sequence=2),
                     ("127.0.0.1", 5568))
         print("  sent universe=0 ch1=255 priority=100 (expected: Play)")
         time.sleep(0.15)
-        sock.sendto(sacn_packet(0, [0] * 8, sequence=2),
+        sock.sendto(sacn_packet(0, [0] * 8, sequence=3),
                     ("127.0.0.1", 5568))
         time.sleep(0.1)
-        sock.sendto(sacn_packet(0, [0, 0, 0, 255, 0, 0, 0, 0], sequence=3),
+        sock.sendto(sacn_packet(0, [0, 0, 0, 255, 0, 0, 0, 0], sequence=4),
                     ("127.0.0.1", 5568))
         print("  sent universe=0 ch4=255 (expected: SectionGo)")
     finally:
         sock.close()
 
     try:
-        out, _ = proc.communicate(timeout=30)
+        proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
         proc.kill()
-        out, _ = proc.communicate()
+        proc.wait()
         print("FAIL: editor did not exit within timeout", file=sys.stderr)
         return 3
 
-    log_path = REPO_ROOT / "debug" / "dmx_sacn_loopback.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(out)
+    out = log_path.read_text(encoding="utf-8", errors="replace")
 
     fail = False
 
@@ -121,6 +128,9 @@ def main() -> int:
 
     must_contain("dmx-artnet: sACN listening on UDP 0.0.0.0:5568",
                  "plugin bound sACN listener")
+    if "fired Stop" in out:
+        print("FAIL: the first frame pressed a button", file=sys.stderr)
+        fail = True
     must_contain("fired Play",      "Play fired on ch1 edge")
     must_contain("fired SectionGo", "SectionGo fired on ch4 edge")
 

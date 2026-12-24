@@ -132,6 +132,9 @@ public:
     uint32_t   videoTextureSlotGeneration(uint32_t slot) const override;
     uint64_t   videoTextureStaleGenerationSkips() const override;
     uint64_t   videoTextureStaleGenerationDrawSkips() const override;
+    uint64_t   videoTextureRebuilds() const override { return m_videoTextureRebuilds.load(std::memory_order_relaxed); }
+    void       prepareInputColorSpace(const std::string& colorSpace) override;
+    uint64_t   pipelinesBuiltWhileDrawing() const override { return m_pipelinesBuiltWhileDrawing.load(std::memory_order_relaxed); }
     bool       prepareVideoTextureSlot(uint32_t slot,
                                        uint32_t width,
                                        uint32_t height,
@@ -301,22 +304,8 @@ public:
     // Returns UINT32_MAX if the slot is invalid or no frame is stable yet.
     uint32_t getComposeTargetStableSrvSlot(uint32_t slot) const override;
 
-    // -----------------------------------------------------------------------
-    // Mesh-triangle rendering for projector output. Renders one triangle
-    // (3 NDC verts + 3 UVs) of a textured mesh with proper hardware
-    // barycentric UV interpolation — no bilinear approximation artifacts.
-    // Must be called between beginOutputFrame / endOutputFrame.
-    // -----------------------------------------------------------------------
-    // TextureRef variant — IRenderer override.
-    void     drawMeshTriangle(TextureRef texture,
-                              const glm::vec2 verts[3],
-                              const glm::vec2 uvs[3],
-                              float brightness, float gamma) override;
-    // D3D12-native variant.
-    void     drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
-                              const glm::vec2 verts[3],
-                              const glm::vec2 uvs[3],
-                              float brightness, float gamma);
+    void     drawMeshTriangles(TextureRef texture, const ProjectedVertex* vertices, std::size_t count,
+                               float brightness, float gamma) override;
 
     // Per-layer effect pass (issue #54). See IRenderer comment for contract.
     using IRenderer::drawEffectPass;  // keep the single-input convenience visible
@@ -683,6 +672,8 @@ private:
     // Show thread. True = the slot's texture may be destroyed and recreated
     // now; false = retry next tick.
     bool beginVideoSlotRecreate(uint32_t slot);
+    std::atomic<uint64_t> m_videoTextureRebuilds{0};
+    std::atomic<uint64_t> m_pipelinesBuiltWhileDrawing{0};
 
     // Serializes (increment m_uploadFenceValue, Signal m_uploadFence) pairs.
     // Without it the editor's immediate-upload path and the show thread's
@@ -738,7 +729,11 @@ private:
         ComPtr<ID3D12PipelineState> psoScreen;
         ComPtr<ID3D12PipelineState> psoBlend;          // shader-blend (BlendEnable=FALSE)
     };
+    // Filled by decode workers and the editor thread, read by the show thread.
+    // Sets are never removed while drawing, so a pointer to one stays good.
     std::unordered_map<std::string, OcioCompositePsoSet> m_ocioCompositePsoCache;
+    std::mutex m_ocioCompositeMutex;       // the map; never held while building
+    std::mutex m_ocioCompositeBuildMutex;  // one build at a time
     std::unordered_map<std::string, ComPtr<ID3D12PipelineState>> m_ocioMappingSurfacePsoCache;
     ComPtr<ID3D12PipelineState>          m_ocioCapturePipelineState;  // overrides m_capturePipelineState when present
     std::shared_ptr<const OcioGpuProcessor> m_activeInputProcessor;   // currently bound input transform (subtask 6 makes per-clip)
@@ -1081,6 +1076,16 @@ private:
     // Mesh-triangle PSO (proper barycentric UV for projector output mesh rendering).
     ComPtr<ID3D12RootSignature>  m_meshTriRootSignature;
     ComPtr<ID3D12PipelineState>  m_meshTriPipelineState;
+    // The vertices of this frame, one buffer per slot of the show ring.
+    struct MeshVertexBuffer {
+        Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+        std::uint8_t* mapped{nullptr};
+        std::size_t   size{0};
+        std::size_t   used{0};
+        // Grown out of during this frame, still in its command list.
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> outgrown;
+    };
+    std::array<MeshVertexBuffer, FRAME_COUNT> m_meshVertices;
     std::string m_meshTrianglePsSource;
 
     // `source` with the display transform spliced in, or `cso` if there is none
@@ -1122,8 +1127,14 @@ private:
      *  Splices the input-fn HLSL onto composite_ps.hlsl + composite_blend_ps.hlsl,
      *  compiles each, then constructs PSOs for the 4 fixed-function blend modes
      *  + the 1 shader-blend mode. Returns nullptr on failure (logs).
+     *  Any thread. prepareInputColorSpace() keeps the show thread from building.
      */
     const OcioCompositePsoSet* getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input);
+    const OcioCompositePsoSet* findOcioCompositePsoSet(const std::string& key);
+    /** Null for an empty set, which stands for one that can't be built. */
+    const OcioCompositePsoSet* keepOcioCompositePsoSet(const std::string& key, OcioCompositePsoSet set);
+    /** Around a build: counts and logs it if this thread is drawing. */
+    class LateBuild;
 
     /** Build the mapping-surface PSO for a display+view processor. */
     ComPtr<ID3D12PipelineState> getOrBuildOcioMappingSurfacePso(const OcioGpuProcessor& display);

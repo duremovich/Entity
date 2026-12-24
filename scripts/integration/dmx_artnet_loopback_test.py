@@ -67,11 +67,16 @@ def main() -> int:
     env["APPDATA"] = str(scratch_appdata)
 
     print(f"Spawning editor: {EDITOR_EXE}")
+    # Into a file: a pipe nobody reads yet fills up, and the editor would hang in
+    # its start-up output before it opens the socket.
+    log_path = REPO_ROOT / "debug" / "dmx_artnet_loopback.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [str(EDITOR_EXE), "--headless", "--script", str(SCRIPT_PATH)],
         cwd=str(REPO_ROOT),
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=log,
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
@@ -89,34 +94,36 @@ def main() -> int:
     # forces the source to be 127.0.0.1 and avoids that drop.
     sock.bind(("127.0.0.1", 0))
     try:
+        # The first frame shows where the faders are. It presses no buttons, or
+        # starting Entity next to a running console would fire them.
+        sock.sendto(artdmx(0, [0, 0, 255] + [0] * 5, sequence=1), (DMX_HOST, DMX_PORT))
+        time.sleep(0.15)
         # Channel 1 -> Play (rising edge from 0 to 255).
-        sock.sendto(artdmx(0, [255] + [0] * 7, sequence=1), (DMX_HOST, DMX_PORT))
+        sock.sendto(artdmx(0, [255] + [0] * 7, sequence=2), (DMX_HOST, DMX_PORT))
         print("  sent ch1=255 (expected: Play)")
         time.sleep(0.15)
         # Reset channel 1 then trigger channel 4 -> SectionGo.
-        sock.sendto(artdmx(0, [0] * 8, sequence=2), (DMX_HOST, DMX_PORT))
+        sock.sendto(artdmx(0, [0] * 8, sequence=3), (DMX_HOST, DMX_PORT))
         time.sleep(0.1)
-        sock.sendto(artdmx(0, [0, 0, 0, 255, 0, 0, 0, 0], sequence=3), (DMX_HOST, DMX_PORT))
+        sock.sendto(artdmx(0, [0, 0, 0, 255, 0, 0, 0, 0], sequence=4), (DMX_HOST, DMX_PORT))
         print("  sent ch4=255 (expected: SectionGo)")
         time.sleep(0.15)
         # Trigger channel 6 -> FireCue 2 via the ContiguousCueBlock mapping.
-        sock.sendto(artdmx(0, [0, 0, 0, 0, 0, 255, 0, 0], sequence=4), (DMX_HOST, DMX_PORT))
+        sock.sendto(artdmx(0, [0, 0, 0, 0, 0, 255, 0, 0], sequence=5), (DMX_HOST, DMX_PORT))
         print("  sent ch6=255 (expected: FireCue 2)")
     finally:
         sock.close()
 
     print("Waiting for editor exit...")
     try:
-        out, _ = proc.communicate(timeout=30)
+        proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
         proc.kill()
-        out, _ = proc.communicate()
+        proc.wait()
         print("FAIL: editor did not exit within timeout", file=sys.stderr)
         return 3
 
-    log_path = REPO_ROOT / "debug" / "dmx_artnet_loopback.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(out)
+    out = log_path.read_text(encoding="utf-8", errors="replace")
 
     fail = False
 
@@ -130,6 +137,9 @@ def main() -> int:
 
     must_contain("dmx-artnet: Art-Net listening on UDP",
                  "plugin bound Art-Net listener")
+    if "fired Stop" in out:
+        print("FAIL: the first frame pressed a button", file=sys.stderr)
+        fail = True
     must_contain("fired Play", "Play fired on ch1 edge")
     must_contain("fired SectionGo", "SectionGo fired on ch4 edge")
     must_contain("fired FireCue", "FireCue fired on ch6 (ContiguousCueBlock)")

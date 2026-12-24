@@ -1,0 +1,16 @@
+{
+    "version": 1,
+    "description": "The texture of a HAP clip is made in the clip's own format, on import and on project load. In another one it had to be made again at the first frame, with the output waiting for the GPU.",
+    "commands": [
+        {"type": "ImportVideo", "filepath": "tests/fixtures/color/hap_q.mov", "trackIndex": 0, "position": 0},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/color/hap_q_alpha_left.mov", "trackIndex": 1, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 1, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "AssertVideoTextureRebuilds", "count": 0},
+        {"type": "LoadProject", "filepath": "scripts/integration/hap_prepared_texture.entity"},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 1, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "AssertVideoTextureRebuilds", "count": 0},
+        {"type": "Exit"}
+    ]
+}

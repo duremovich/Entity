@@ -47,6 +47,8 @@ struct RouteTarget {
     // local field; not on the bus wire today (the show side has no use
     // for region names yet).
     std::string name;
+
+    bool operator==(const RouteTarget&) const = default;
 };
 
 /**

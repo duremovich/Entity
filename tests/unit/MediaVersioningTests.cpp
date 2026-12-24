@@ -221,3 +221,9 @@ TEST(MediaVersioning, ToLogicalKeepsSubdir) {
 TEST(MediaVersioning, ToLogicalKeepsBackslashSubdir) {
     EXPECT_EQ(toLogicalPath("act1\\intro_v03.mov"), "act1\\intro.mov");
 }
+
+TEST(MediaVersioning, TagOfAPath) {
+    EXPECT_EQ(entity::versionTagOf("act1/intro_v03.mov"), "03");
+    EXPECT_EQ(entity::versionTagOf("act1_v2/intro.mov"), "") << "not the folder's";
+    EXPECT_EQ(entity::versionTagOf("intro"), "");
+}

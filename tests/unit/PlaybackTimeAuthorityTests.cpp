@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include "entity/components/Clip.hpp"
+#include "entity/components/ContentRoutingRef.hpp"
 #include "entity/components/GenerativeLayer.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/MediaLayer.hpp"
+#include "entity/components/Screen.hpp"
 #include "entity/components/SolidLayerState.hpp"
 #include "entity/components/TextLayerState.hpp"
 #include "entity/components/Transform.hpp"
@@ -793,4 +795,34 @@ TEST_F(PlaybackTimeAuthorityTest,
     // Section fade tail past extendedEnd (15 frames at 30fps fadeSeconds=0.5).
     EXPECT_TRUE (auth.isClipActiveAtFrame(c, 114));
     EXPECT_FALSE(auth.isClipActiveAtFrame(c, 115));
+}
+
+// The UI calls a clip without a routing "Default (All)"; the picture has to agree.
+TEST_F(PlaybackTimeAuthorityTest, ClipOfADeletedScreenShowsOnAllScreens) {
+    const auto screen = registry.create();
+    registry.emplace<Screen>(screen);
+    const auto e = registry.create();
+    auto& clip = registry.emplace<Clip>(e);
+    fillClip(clip, 0, 100, 100, 30.0);
+    clip.loaded = true;
+    clip.targetScreen = screen;
+    registry.emplace<Layer>(e);
+    registry.emplace<MediaLayer>(e);
+    registry.emplace<Transform>(e);
+    registry.emplace<VideoTexture>(e).descriptorSlot = 7;
+
+    const auto target = [&] {
+        bus::SceneSnapshot s;
+        auth.buildSceneSnapshot(s);
+        return s.clipCatalog.size() == 1 ? s.clipCatalog[0].targetScreen : 12345u;
+    };
+    EXPECT_EQ(target(), static_cast<std::uint64_t>(screen));
+    // Set to "Default (All)": the old link no longer counts.
+    registry.emplace<ContentRoutingRef>(e);
+    EXPECT_EQ(target(), UINT64_MAX);
+    registry.remove<ContentRoutingRef>(e);
+    registry.remove<Screen>(screen);  // deleted, kept for undo
+    EXPECT_EQ(target(), UINT64_MAX);
+    registry.destroy(screen);
+    EXPECT_EQ(target(), UINT64_MAX);
 }

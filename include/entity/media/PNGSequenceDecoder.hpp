@@ -50,6 +50,7 @@ public:
     bool hasAlpha() const override { return m_hasAlpha; }
     bool isOpen() const override { return m_isOpen; }
     const std::string& getFilePath() const override { return m_basePath; }
+    std::vector<std::string> files() const override { return m_fileList; }
 
 private:
     /**
@@ -70,15 +71,6 @@ private:
      */
     Result loadPNG(const std::string& filepath, DecodedFrame& outFrame);
 
-    /**
-     * Premultiply alpha channel in RGBA data.
-     * Converts straight alpha to premultiplied alpha for GPU rendering.
-     *
-     * @param rgba Pointer to RGBA data (width * height * 4 bytes)
-     * @param width Image width in pixels
-     * @param height Image height in pixels
-     */
-    void premultiplyAlpha(uint8_t* rgba, uint32_t width, uint32_t height);
 
 private:
     // Buffer allocator — set by DecodeSystem::createWorker via setAllocator().

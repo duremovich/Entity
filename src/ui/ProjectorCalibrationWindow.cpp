@@ -11,6 +11,7 @@
 #include <imgui.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -150,7 +151,7 @@ void ProjectorCalibrationWindow::open(entt::entity projectorEntity) {
         // projector view on the actual display. Without this, the right pane
         // works (software render) but the physical output keeps showing the
         // flat sourceScreen texture until the user manually picks a route.
-        if (reg.valid(m_projectorEntity)) {
+        if (reg.valid(m_projectorEntity) && reg.all_of<Projector>(m_projectorEntity)) {
             auto& proj = reg.get<Projector>(m_projectorEntity);
 
             entt::entity targetOutput = entt::null;
@@ -345,7 +346,7 @@ void ProjectorCalibrationWindow::renderToolbar() {
     }
     ImGui::SetNextItemWidth(130);
     if (ImGui::BeginCombo("##CalibRoute", routeName.c_str())) {
-        if (ImGui::Selectable("Off", !reg.valid(m_routedOutputEntity)))
+        if (ImGui::Selectable("Off", routeName == "Off"))
             unrouteOutput();
         for (auto [e, od] : reg.view<OutputDisplay>().each()) {
             bool sel = (e == m_routedOutputEntity);
@@ -522,7 +523,7 @@ void ProjectorCalibrationWindow::renderScenePane(ImVec2 panePos, ImVec2 paneSize
     // Hint text
     dl->AddText(ImVec2(panePos.x + 6, panePos.y + 6),
                 IM_COL32(180, 180, 180, 200),
-                "3D Scene — click mesh to pick point");
+                "3D Scene - click mesh to pick point");
 
     // Orbit camera — buttons gated by IsItemActive (drag started in this pane).
     ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -744,7 +745,7 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
 
     dl->AddText(ImVec2(panePos.x + 6, panePos.y + 6),
                 IM_COL32(180,180,180,200),
-                "Projector Output — drag crosshairs to align");
+                "Projector Output - drag crosshairs to align");
 
     // Interaction: drag active crosshair (mouse gated by InvisibleButton state).
     // Drags use viewSize (projector UV space), not paneSize, so 1 UV unit = 1
@@ -866,7 +867,7 @@ void ProjectorCalibrationWindow::renderPointsTable() {
 
             ImGui::TableSetColumnIndex(1);
             if (pt.sourceScreen == entt::null) {
-                ImGui::TextDisabled("—");
+                ImGui::TextDisabled("-");
             } else if (reg.valid(pt.sourceScreen) &&
                        reg.all_of<Screen>(pt.sourceScreen)) {
                 const auto& sname = reg.get<Screen>(pt.sourceScreen).name;
@@ -920,7 +921,7 @@ void ProjectorCalibrationWindow::renderPointsTable() {
     // that referenced it are now stale; one click drops them.
     if (orphanCount > 0) {
         ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.4f, 1.0f),
-                           "%d orphan point%s — source screen no longer targeted.",
+                           "%d orphan point%s - source screen no longer targeted.",
                            orphanCount, orphanCount == 1 ? "" : "s");
         ImGui::SameLine();
         char btn[48];
@@ -952,11 +953,13 @@ void ProjectorCalibrationWindow::renderSolveBar() {
     glm::vec3 initialPos(0.0f, 3.0f, 5.0f);
     glm::vec3 initialRot(-20.0f, 0.0f, 0.0f);
     float     initialFov = 50.0f;
+    glm::vec2 currentLens(0.0f);
     if (reg.valid(m_projectorEntity)) {
         if (const auto* p = reg.try_get<Projector>(m_projectorEntity)) {
             initialPos = glm::vec3(p->position[0], p->position[1], p->position[2]);
             initialRot = glm::vec3(p->rotation[0], p->rotation[1], p->rotation[2]);
             initialFov = p->fovDegrees;
+            currentLens = {p->distortionK1, p->distortionK2};
         }
     }
 
@@ -966,15 +969,18 @@ void ProjectorCalibrationWindow::renderSolveBar() {
         std::vector<CorrespondencePair> pairs(m_points.begin(), m_points.end());
         m_lastResult  = CalibrationSolver::solveRefine(pairs, m_outputSize,
                                                         initialPos, initialRot, initialFov,
-                                                        m_lockFov, m_lockDistortion);
+                                                        m_lockFov, m_lockDistortion, currentLens);
         m_hasSolution = m_lastResult.success;
+        m_residuals   = m_hasSolution
+            ? CalibrationSolver::perPointResiduals(pairs, m_outputSize, m_lastResult)
+            : std::vector<float>{};
     }
     if (!canSolve) ImGui::EndDisabled();
 
     ImGui::SameLine();
     ImGui::Checkbox("Lock FOV", &m_lockFov);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Don't optimize the projector FOV — use the value\n"
+        ImGui::SetTooltip("Don't optimize the projector FOV - use the value\n"
                           "currently set on the Projector component (set it from\n"
                           "the manufacturer spec before solving).");
     }
@@ -982,7 +988,7 @@ void ProjectorCalibrationWindow::renderSolveBar() {
     ImGui::Checkbox("Lock Distortion", &m_lockDistortion);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Don't fit lens distortion (k1, k2). Useful when the projector\n"
-                          "lens is a clean pinhole, or when you have few points (≤7) and\n"
+                          "lens is a clean pinhole, or when you have few points (<=7) and\n"
                           "the per-point error column shows distortion is fitting noise\n"
                           "instead of real lens behavior.");
     }
@@ -999,7 +1005,7 @@ void ProjectorCalibrationWindow::renderSolveBar() {
         if (!warpAvailable) ImGui::EndDisabled();
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Treat every calibration point as ground truth and bend the\n"
-                              "rendered output (inverse-distance-weighted residual warp) so\n"
+                              "rendered output (a smooth warp from six points on) so\n"
                               "each crosshair lands EXACTLY where you placed it. Closes the\n"
                               "last-mile gap between the LM-fitted pose and pixel-perfect\n"
                               "alignment. Apply a solve first.");
@@ -1016,6 +1022,33 @@ void ProjectorCalibrationWindow::renderSolveBar() {
         ImGui::TextColored(errCol, "RMS %.1f px  (via %s)",
                            rms,
                            m_lastResult.method == SolveMethod::Homography ? "Homography" : "DLT");
+        // #39: how far "Warp to Points" has to bend the picture.
+        if (!m_residuals.empty()) {
+            const float worst = *std::max_element(m_residuals.begin(), m_residuals.end());
+            const float mean  = std::accumulate(m_residuals.begin(), m_residuals.end(), 0.0f) /
+                               static_cast<float>(m_residuals.size());
+            const ImVec4 color = worst < 3.0f    ? ImVec4(0.3f, 1, 0.3f, 1)
+                                 : worst < 10.0f ? ImVec4(1, 0.8f, 0, 1)
+                                                 : ImVec4(1, 0.3f, 0.3f, 1);
+            ImGui::SameLine();
+            ImGui::TextColored(color, "Warp avg %.1f / max %.1f px", mean, worst);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("How far \"Warp to Points\" has to bend the picture to hit every\n"
+                                  "point. Much of it means that pose and lens don't fit: the points\n"
+                                  "are right, but between them the picture is distorted. The Error\n"
+                                  "column shows which point is off.");
+            }
+        }
+        if (!m_lastResult.leftOut.empty()) {
+            std::string text = "Left out:";
+            for (const std::size_t i : m_lastResult.leftOut) text += " #" + std::to_string(i + 1);
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1, 0.8f, 0, 1), "%s", text.c_str());
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Far off compared with the others, so not used for the solve.\n"
+                                  "Probably placed on the wrong spot.");
+            }
+        }
         ImGui::SameLine();
         if (ImGui::Button("Apply to Projector")) applyResult();
     } else if (!m_lastResult.errorMessage.empty()) {
@@ -1174,7 +1207,7 @@ glm::vec2 ProjectorCalibrationWindow::projectThroughProjector(const glm::vec3& w
 
 void ProjectorCalibrationWindow::rebuildProjectorCamera(ImVec2 paneSize) {
     auto& reg = m_engine->getRegistry();
-    if (!reg.valid(m_projectorEntity)) return;
+    if (!reg.valid(m_projectorEntity) || !reg.all_of<Projector>(m_projectorEntity)) return;
     const auto& proj = reg.get<Projector>(m_projectorEntity);
 
     float aspect = paneSize.x / std::max(paneSize.y, 1.0f);
@@ -1215,7 +1248,13 @@ void ProjectorCalibrationWindow::syncOverlayPoints() {
     auto& reg = m_engine->getRegistry();
     if (!reg.valid(m_routedOutputEntity)) return;
     auto* od = reg.try_get<OutputDisplay>(m_routedOutputEntity);
+    // Not over another picture: deleted and brought back, or a source picked since.
     if (!od) return;
+    if (od->sourceProjector != m_projectorEntity) {
+        od->calibrationOverlay.enabled   = false;
+        od->calibrationOverlay.numPoints = 0;
+        return;
+    }
 
     auto& ov = od->calibrationOverlay;
     ov.enabled         = true;
@@ -1290,7 +1329,7 @@ void ProjectorCalibrationWindow::addCorrespondencePoint() {
 void ProjectorCalibrationWindow::applyResult() {
     if (!m_hasSolution || !m_engine) return;
     auto& reg = m_engine->getRegistry();
-    if (!reg.valid(m_projectorEntity)) return;
+    if (!reg.valid(m_projectorEntity) || !reg.all_of<Projector>(m_projectorEntity)) return;
     auto& proj = reg.get<Projector>(m_projectorEntity);
 
     // Defensive: don't apply NaN/Inf if the LM output is somehow degenerate.
@@ -1299,7 +1338,7 @@ void ProjectorCalibrationWindow::applyResult() {
         !std::isfinite(r.rotationEuler.x) || !std::isfinite(r.rotationEuler.y) || !std::isfinite(r.rotationEuler.z) ||
         !std::isfinite(r.fovDegrees) ||
         !std::isfinite(r.distortionK1) || !std::isfinite(r.distortionK2)) {
-        std::cout << "[Calibration] Apply REJECTED — solver returned non-finite values\n";
+        std::cout << "[Calibration] Apply REJECTED - solver returned non-finite values\n";
         return;
     }
 
@@ -1325,15 +1364,15 @@ void ProjectorCalibrationWindow::applyResult() {
               << "  rot=(" << r.rotationEuler.x << ", " << r.rotationEuler.y << ", " << r.rotationEuler.z << ")"
               << "  fov=" << proj.fovDegrees
               << "  k1=" << r.distortionK1 << "  k2=" << r.distortionK2
-              << "  | Δpos=(" << (r.position.x - oldPos.x)
+              << "  | dpos=(" << (r.position.x - oldPos.x)
               << ", " << (r.position.y - oldPos.y)
               << ", " << (r.position.z - oldPos.z) << ")"
-              << "  Δrot=(" << (r.rotationEuler.x - oldRot.x)
+              << "  drot=(" << (r.rotationEuler.x - oldRot.x)
               << ", " << (r.rotationEuler.y - oldRot.y)
               << ", " << (r.rotationEuler.z - oldRot.z) << ")"
-              << "  Δfov=" << (proj.fovDegrees - oldFov)
-              << "  Δk1=" << (r.distortionK1 - oldK1)
-              << "  Δk2=" << (r.distortionK2 - oldK2)
+              << "  dfov=" << (proj.fovDegrees - oldFov)
+              << "  dk1=" << (r.distortionK1 - oldK1)
+              << "  dk2=" << (r.distortionK2 - oldK2)
               << "  RMS=" << r.rmsErrorPixels << "px\n";
 }
 

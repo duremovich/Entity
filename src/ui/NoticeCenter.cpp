@@ -1,6 +1,7 @@
 #include "entity/ui/NoticeCenter.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -95,6 +96,10 @@ void NoticeCenter::render() {
     const Notice* modal = nullptr;
     for (const auto& n : notices) {
         if (n.presentation == Presentation::Modal) { modal = &n; break; }
+    }
+    // Another dialog first: opening this one would close it, with what was typed.
+    if (modal && !ImGui::IsPopupOpen("###entity_notice_modal") && ImGui::GetTopMostPopupModal()) {
+        modal = nullptr;
     }
     if (modal) {
         // Fixed popup id so the open/close bookkeeping doesn't depend on the

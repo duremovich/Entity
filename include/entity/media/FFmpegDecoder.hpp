@@ -118,6 +118,7 @@ private:
     AVFrame* m_frame{nullptr};
     AVPacket* m_packet{nullptr};
     SwsContext* m_swsContext{nullptr};
+    int m_swsFormat{-1};  // the AVPixelFormat it was made for
 
     // Stream tracking
     int m_videoStreamIndex{-1};
@@ -141,6 +142,9 @@ private:
     // Allocated lazily only for alpha content, sized rowPitch*height, reused
     // across frames (no per-frame allocation). Unused for non-alpha paths.
     std::vector<uint8_t> m_alphaScratch;
+
+    // RGBA8 through m_swsContext. Only writes to `dst`.
+    bool scaleInto(const AVFrame* src, uint8_t* dst, int rowPitch);
 };
 
 } // namespace entity

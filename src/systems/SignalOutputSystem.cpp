@@ -14,7 +14,9 @@ namespace entity {
 // ---------------------------------------------------------------------------
 
 void SignalOutputSystem::reset() {
-    m_momentary.clear();
+    // The editor asks for this up to a few ticks after the jump. What fired where
+    // the playhead still is must not fire a second time.
+    std::erase_if(m_momentary, [](const auto& entry) { return entry.second.firedAt < 0; });
     m_continuous.clear();
 }
 
@@ -28,7 +30,16 @@ void SignalOutputSystem::evaluate(
         FrameNumber curFrame,
         bool playing,
         bool atBreak,
-        std::vector<bus::SignalEmit>& emitsOut) {
+        std::vector<bus::SignalEmit>& emitsOut,
+        bool landed) {
+    const bool running  = playing && !atBreak;
+    const bool starting = running && (landed || !m_wasRunning || curFrame < prevFrame);
+    m_wasRunning = running;
+    for (auto& [entity, st] : m_momentary) {
+        if (st.firedAt == curFrame) continue;
+        if (st.firedAt >= 0 && (landed || curFrame < prevFrame)) st.armed = true;
+        st.firedAt = -1;
+    }
 
     for (const auto& sl : signalLayers) {
         const bool isMomentary = (sl.mode == 0); // SignalLayer::Mode::Momentary = 0
@@ -39,7 +50,8 @@ void SignalOutputSystem::evaluate(
             // this layer's start (rewind case). Always re-arm here so the next
             // forward crossing fires even after a seek back.
             auto& st = m_momentary[sl.entity];
-            if (curFrame < sl.startFrame) {
+            if (curFrame < sl.startFrame ||
+                (curFrame == sl.startFrame && st.firedAt < 0 && (landed || curFrame < prevFrame))) {
                 st.armed = true;
             }
 
@@ -47,13 +59,13 @@ void SignalOutputSystem::evaluate(
             // crossing requires playing, !atBreak, forward motion across start.
             // atBreak suppresses without consuming the arm: the parked-at-break
             // state is not a "crossing"; the next real forward cross after GO fires.
-            const bool crossed = playing
-                              && !atBreak
-                              && prevFrame < sl.startFrame
-                              && curFrame  >= sl.startFrame;
+            const bool crossed = running && curFrame >= sl.startFrame &&
+                (prevFrame < sl.startFrame ||
+                 (starting && (curFrame == sl.startFrame || prevFrame == sl.startFrame)));
 
             if (crossed && st.armed) {
-                st.armed = false;
+                st.armed   = false;
+                st.firedAt = curFrame;
                 // Momentary args are all literals (no value binding / range map).
                 emitsOut.push_back(buildEmit(sl, 0.0f));
             }

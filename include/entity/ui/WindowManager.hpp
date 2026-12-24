@@ -2,6 +2,7 @@
 
 #include "EditorWindow.hpp"
 #include "SettingsWindow.hpp"
+#include "entity/command/StageEdit.hpp"
 #include "entity/core/Settings.hpp"
 #include "entity/ui/FileDialog.hpp"
 #include "entity/ui/Workspace.hpp"
@@ -47,6 +48,16 @@ public:
      * Called every frame by Engine.
      */
     void render();
+
+    /**
+     * Where the windows that edit the stage write, and who gets their undo steps.
+     */
+    void setStageEditing(entt::registry* registry, std::function<void(StageEdit)> done) {
+        m_registry      = registry;
+        m_stageEditDone = std::move(done);
+    }
+    /** Forget an unfinished edit: its objects are gone. */
+    void discardStageEdit() { m_stageEdit = {}; }
 
     /**
      * Register a new editor window.
@@ -401,6 +412,14 @@ private:
 
     // Preferences modal — owned by WindowManager so the Edit > Preferences...
     // menu item can pop it open without per-frame plumbing through Engine.
+    void renderStageWindow(EditorWindow& window);
+    void commitStageEdit();
+
+    entt::registry*                m_registry{nullptr};
+    std::function<void(StageEdit)> m_stageEditDone;
+    StageEdit                      m_stageEdit;         // of the drag or typing going on
+    unsigned                       m_stageEditItem{0};  // the widget it is in
+
     SettingsWindow            m_settingsWindow;
     CurrentSettingsCallback   m_currentSettingsCallback;
     SettingsAppliedCallback   m_settingsAppliedCallback;

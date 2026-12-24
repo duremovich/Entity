@@ -11,6 +11,11 @@ namespace entity {
 // tests, by a synthetic producer). All fields are atomic / lock-free so
 // the realtime mix callback never blocks and never reads the registry.
 struct MixSource {
+    /** At most +6 dB, like the slider: a typo must not reach the PA. */
+    static float safeGain(float gain) {
+        return gain > 0.0f ? (gain < 2.0f ? gain : 2.0f) : 0.0f;  // also NaN
+    }
+
     AudioRingBuffer*   ring{nullptr};
     std::atomic<float> gain{1.0f};
     std::atomic<bool>  mute{false};

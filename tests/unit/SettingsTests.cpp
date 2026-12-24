@@ -213,3 +213,12 @@ TEST(Settings, ActiveSettingsSnapshotPublishAndRead) {
     // Restore defaults so other tests aren't affected by leakage.
     entity::publishActiveSettings(entity::Settings{});
 }
+
+TEST(Settings, SwapMediaWhilePlayingIsOffAndRoundTrips) {
+    TempFile tf("swap_media");
+    entity::Settings s;
+    EXPECT_FALSE(s.swapMediaWhilePlaying);
+    s.swapMediaWhilePlaying = true;
+    ASSERT_TRUE(entity::saveSettings(s, tf.path));
+    EXPECT_TRUE(entity::loadSettings(tf.path).swapMediaWhilePlaying);
+}

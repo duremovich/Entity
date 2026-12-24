@@ -1836,6 +1836,17 @@ TEST(ProjectSerializer, ContentRoutingDirectRoundTrip) {
         EXPECT_EQ(clip.targetScreen, loadedScreen);
     }
     EXPECT_EQ(routedClipCount, 1) << "Expected exactly one ContentRouting-bearing clip";
+
+    // Set to "Default (All)" after the load, it must not come back on the old screen.
+    for (auto [e, ref] : registry.view<entity::ContentRoutingRef>().each()) ref.asset = entt::null;
+    ASSERT_TRUE(entity::ProjectSerializer::save(timeline, tf.path));
+    entt::registry again;
+    entity::Timeline timelineAgain(again);
+    ASSERT_TRUE(entity::ProjectSerializer::load(timelineAgain, tf.path));
+    for (auto [e, clip] : again.view<entity::Clip>().each()) {
+        EXPECT_TRUE(clip.targetScreen == entt::null);
+        EXPECT_TRUE(again.get<entity::ContentRoutingRef>(e).asset == entt::null);
+    }
 }
 
 // ADR-0021 M2: a pre-M2 project with only the legacy `targetScreenName`
@@ -2651,6 +2662,26 @@ TEST(ProjectSerializer, FingerprintSeesEditsButNotPlayback) {
     EXPECT_NE(quieter, saved);
     audio.hasAudioStream = false;  // as after loading, before the file is opened
     EXPECT_EQ(fingerprint(), quieter);
+}
+
+// An undone delete puts a screen back behind the others.
+TEST(ProjectSerializer, FingerprintIgnoresTheOrderOfStageObjects) {
+    entt::registry registry;
+    entity::Timeline timeline(registry);
+    const auto fingerprint = [&] {
+        return entity::ProjectSerializer::contentFingerprint(timeline, nullptr);
+    };
+    const auto left  = registry.create();
+    const auto right = registry.create();
+    registry.emplace<entity::Screen>(left).name  = "Left";
+    registry.emplace<entity::Screen>(right).name = "Right";
+    const std::string saved = fingerprint();
+
+    const entity::Screen kept = registry.get<entity::Screen>(left);
+    registry.remove<entity::Screen>(left);
+    EXPECT_NE(fingerprint(), saved);
+    registry.emplace<entity::Screen>(left, kept);
+    EXPECT_EQ(fingerprint(), saved);
 }
 
 TEST(ProjectSerializer, ClipLeadFramesRoundTrip) {

@@ -645,6 +645,9 @@ bool D3D12Renderer::beginShowFrame() {
     m_effectDrawIndex   = 0;
     m_effectOverflowed  = false;
 
+    m_meshVertices[m_showRing.slot()].used = 0;
+    m_meshVertices[m_showRing.slot()].outgrown.clear();
+
     // Reset show-side allocator + command list
     m_showAllocators[m_showRing.slot()]->Reset();
     m_showCmdList->Reset(m_showAllocators[m_showRing.slot()].Get(), nullptr);
@@ -2551,8 +2554,11 @@ bool D3D12Renderer::beginVideoSlotRecreate(uint32_t slot) {
     // Editor ImGui lists may still hold the old SRV, and queued GPU work may
     // still read the old texture. Blocks on a GPU drain, which is acceptable
     // only because a mid-clip dimension change is rare.
-    return m_videoSlots[slot].tryBeginRecreate(m_editorFrameTracker) &&
-           gpuIdleForDestroy();
+    if (!m_videoSlots[slot].tryBeginRecreate(m_editorFrameTracker) || !gpuIdleForDestroy()) {
+        return false;
+    }
+    m_videoTextureRebuilds.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 uint32_t D3D12Renderer::getVideoTextureSlotsAllocated() const {
@@ -2643,7 +2649,7 @@ Result D3D12Renderer::createTexturedRootSignature() {
     // [1] Descriptor table for texture SRV (t0)
     // Static sampler for texture sampling
 
-    D3D12_ROOT_PARAMETER rootParameters[2] = {};
+    D3D12_ROOT_PARAMETER rootParameters[3] = {};
 
     // Parameter 0: Root constants (not CBV - ensures each draw gets its own values)
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -2665,6 +2671,17 @@ Result D3D12Renderer::createTexturedRootSignature() {
     rootParameters[1].DescriptorTable.pDescriptorRanges = &descriptorRange;
     rootParameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // Parameter 2: the alpha plane of HAP Q Alpha (t0, space1 in common.hlsli)
+    D3D12_DESCRIPTOR_RANGE alphaRange = {};
+    alphaRange.RangeType          = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    alphaRange.NumDescriptors     = 1;
+    alphaRange.BaseShaderRegister = 0;
+    alphaRange.RegisterSpace      = 1;
+    rootParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rootParameters[2].DescriptorTable.NumDescriptorRanges = 1;
+    rootParameters[2].DescriptorTable.pDescriptorRanges   = &alphaRange;
+    rootParameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     // Static sampler for texture sampling
     D3D12_STATIC_SAMPLER_DESC staticSampler = {};
     staticSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2683,7 +2700,7 @@ Result D3D12Renderer::createTexturedRootSignature() {
 
     // Define root signature
     D3D12_ROOT_SIGNATURE_DESC rootSignatureDesc = {};
-    rootSignatureDesc.NumParameters = 2;
+    rootSignatureDesc.NumParameters = 3;
     rootSignatureDesc.pParameters = rootParameters;
     rootSignatureDesc.NumStaticSamplers = 1;
     rootSignatureDesc.pStaticSamplers = &staticSampler;
@@ -2864,7 +2881,7 @@ Result D3D12Renderer::createTexturedPipelineState() {
 // as the textured root sig, but exposes two SRV descriptor tables instead of
 // one (t0 = fg clip texture, t1 = compose-target snapshot for read-back).
 Result D3D12Renderer::createBlendRootSignature() {
-    D3D12_ROOT_PARAMETER rootParameters[3] = {};
+    D3D12_ROOT_PARAMETER rootParameters[4] = {};
 
     // [0] Root constants (b0) — LayerConstants, 28 dwords (M3 ADR-0021)
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -2899,6 +2916,17 @@ Result D3D12Renderer::createBlendRootSignature() {
     rootParameters[2].DescriptorTable.pDescriptorRanges = &bgRange;
     rootParameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // Parameter 3: the alpha plane of HAP Q Alpha (t0, space1 in common.hlsli)
+    D3D12_DESCRIPTOR_RANGE alphaRange = {};
+    alphaRange.RangeType          = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    alphaRange.NumDescriptors     = 1;
+    alphaRange.BaseShaderRegister = 0;
+    alphaRange.RegisterSpace      = 1;
+    rootParameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rootParameters[3].DescriptorTable.NumDescriptorRanges = 1;
+    rootParameters[3].DescriptorTable.pDescriptorRanges   = &alphaRange;
+    rootParameters[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     // Same static sampler (s0) as the textured pipeline.
     D3D12_STATIC_SAMPLER_DESC staticSampler = {};
     staticSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2914,7 +2942,7 @@ Result D3D12Renderer::createBlendRootSignature() {
     staticSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC rootSignatureDesc = {};
-    rootSignatureDesc.NumParameters = 3;
+    rootSignatureDesc.NumParameters = 4;
     rootSignatureDesc.pParameters = rootParameters;
     rootSignatureDesc.NumStaticSamplers = 1;
     rootSignatureDesc.pStaticSamplers = &staticSampler;
@@ -3055,6 +3083,14 @@ bool D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     constants.sourcePremultiplied = source.premultiplied ? 1u : 0u;
     constants.uvRect = uvRect;  // ADR-0021 M3 Tiled source crop; identity = pre-M3 behavior
 
+    // Where the uploader puts the alpha plane. Without one the shader doesn't read
+    // it, but something has to be bound.
+    D3D12_GPU_DESCRIPTOR_HANDLE alphaSrv = textureSrv;
+    if (source.colorSpace == TextureColorSpace::YCoCg_scaled_alpha) {
+        alphaSrv.ptr += UINT64{DescriptorHeapLayout::VIDEO_ALPHA_BASE -
+                               DescriptorHeapLayout::VIDEO_TEXTURE_BASE} * m_srvDescriptorSize;
+    }
+
     // Ensure the shader-visible heap is bound regardless of which path we take.
     if (tl_currentDescriptorHeap != m_imguiSrvHeap.Get()) {
         ID3D12DescriptorHeap* heaps[] = { m_imguiSrvHeap.Get() };
@@ -3122,6 +3158,7 @@ bool D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
         tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 28, &constants, 0);
         tl_activeCmdList->SetGraphicsRootDescriptorTable(1, textureSrv);            // fg (t0)
         tl_activeCmdList->SetGraphicsRootDescriptorTable(2, target.snapshotSrvHandle); // bg (t1)
+        tl_activeCmdList->SetGraphicsRootDescriptorTable(3, alphaSrv);
 
         tl_activeCmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         tl_activeCmdList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
@@ -3160,6 +3197,7 @@ bool D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     tl_activeCmdList->SetGraphicsRootSignature(m_texturedRootSignature.Get());
     tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 28, &constants, 0);
     tl_activeCmdList->SetGraphicsRootDescriptorTable(1, textureSrv);
+    tl_activeCmdList->SetGraphicsRootDescriptorTable(2, alphaSrv);
 
     // NOTE: Don't override viewport/scissor - caller (beginComposeTarget or beginShowFrame) sets these
     // This allows drawTexturedQuad to work correctly with both main window and offscreen targets
@@ -3653,6 +3691,7 @@ ID3D12PipelineState* D3D12Renderer::getOrBuildEffectPso(std::uint32_t kindIdHash
         std::cerr << "[drawEffectPass] CreateGraphicsPipelineState failed for "
                   << kind->stableId << " (0x" << std::hex << hr << std::dec
                   << ")" << std::endl;
+        m_effectPsoCache.emplace(kindIdHash, nullptr);  // until the effect is edited
         return nullptr;
     }
 
@@ -3815,8 +3854,10 @@ bool D3D12Renderer::drawEffectPass(const TextureRef* inputs,
     // this drives visual drift, not sync); goldens that capture animated
     // generators must use static params or accept nondeterminism.
     {
-        const float t = std::chrono::duration<float>(
-            std::chrono::steady_clock::now() - m_effectTimeStart).count();
+        // From 0 again every day, or the steps of a float get longer than a frame.
+        const float t = static_cast<float>(std::fmod(
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - m_effectTimeStart)
+                .count(), 86400.0));
         std::memcpy(m_effectCbufferRingMapped + slotOffset + 232,
                     &t, sizeof(float));
     }
@@ -4339,7 +4380,7 @@ void* D3D12Renderer::getVideoTextureIDForSlot(uint32_t slot) const {
     // the slot for the rest of this editor frame (see GpuRetire.hpp).
     if (!m_videoSlots.isReadable(slot)) return nullptr;
     if (!m_textureUploader) return nullptr;
-    if (!m_textureUploader->hasTexture(slot)) return nullptr;
+    if (!m_textureUploader->hasPicture(slot)) return nullptr;
     const D3D12_GPU_DESCRIPTOR_HANDLE h = m_textureUploader->gpuHandle(slot);
     return h.ptr ? reinterpret_cast<void*>(h.ptr) : nullptr;
 }
@@ -5672,7 +5713,7 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
     m_ocioManager = mgr;
     m_ocioCompositePsoCache.clear();
     m_ocioMappingSurfacePsoCache.clear();
-    m_meshTriPipelineState.Reset();  // rebuilt lazily with the new display transform
+    m_meshTriPipelineState.Reset();
     m_stageMeshPipelineState.Reset();
     m_stageMeshPipelineStateTransparent.Reset();
     m_pictureKinds = {};
@@ -5715,6 +5756,7 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
             }
         }
     }
+    createMeshTrianglePSO();  // or the first projector would wait for it
 
     // Capture PSO is pinned to the canonical "sRGB output" pair so the
     // golden tests hash a portable image regardless of whether the user
@@ -5749,11 +5791,59 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
     }
 }
 
+class D3D12Renderer::LateBuild {
+public:
+    LateBuild(D3D12Renderer& renderer, std::string what)
+        : m_renderer(renderer), m_what(std::move(what)), m_start(std::chrono::steady_clock::now()) {}
+    ~LateBuild() {
+        if (!tl_activeCmdList || tl_activeCmdList != m_renderer.m_showCmdList.Get()) return;
+        m_renderer.m_pipelinesBuiltWhileDrawing.fetch_add(1, std::memory_order_relaxed);
+        const std::chrono::duration<double, std::milli> took =
+            std::chrono::steady_clock::now() - m_start;
+        std::cout << "[Pipeline] a frame waited " << took.count() << " ms for " << m_what
+                  << std::endl;
+    }
+    LateBuild(const LateBuild&) = delete;
+    LateBuild& operator=(const LateBuild&) = delete;
+
+private:
+    D3D12Renderer&                        m_renderer;
+    std::string                           m_what;
+    std::chrono::steady_clock::time_point m_start;
+};
+
+void D3D12Renderer::prepareInputColorSpace(const std::string& colorSpace) {
+    if (!m_ocioManager || colorSpace.empty()) return;
+    // As drawTexturedQuad picks them: onto a screen, and into a layer target.
+    for (const char* target : {"ACEScg", kLayerColorSpace}) {
+        if (target == kLayerColorSpace && colorSpace == target) continue;
+        if (const auto input = m_ocioManager->buildInputProcessor(colorSpace, target)) {
+            getOrBuildOcioCompositePsoSet(*input);
+        }
+    }
+}
+
+const D3D12Renderer::OcioCompositePsoSet*
+D3D12Renderer::findOcioCompositePsoSet(const std::string& key) {
+    const std::lock_guard lock(m_ocioCompositeMutex);
+    const auto it = m_ocioCompositePsoCache.find(key);
+    return it != m_ocioCompositePsoCache.end() ? &it->second : nullptr;
+}
+
+const D3D12Renderer::OcioCompositePsoSet*
+D3D12Renderer::keepOcioCompositePsoSet(const std::string& key, OcioCompositePsoSet set) {
+    const std::lock_guard lock(m_ocioCompositeMutex);
+    const auto it = m_ocioCompositePsoCache.try_emplace(key, std::move(set)).first;
+    return it->second.psoNormal ? &it->second : nullptr;
+}
+
 const D3D12Renderer::OcioCompositePsoSet*
 D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
     const std::string& key = input.functionName();
-    auto it = m_ocioCompositePsoCache.find(key);
-    if (it != m_ocioCompositePsoCache.end()) return &it->second;
+    if (const auto* built = findOcioCompositePsoSet(key)) return built->psoNormal ? built : nullptr;
+    const LateBuild late(*this, key);
+    const std::lock_guard building(m_ocioCompositeBuildMutex);
+    if (const auto* built = findOcioCompositePsoSet(key)) return built->psoNormal ? built : nullptr;
 
     namespace fs = std::filesystem;
     wchar_t exeBuf[MAX_PATH] = {};
@@ -5776,14 +5866,14 @@ D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
         if (!compositeBlendBlob.success)
             std::cerr << "[OCIO/PSO] composite_blend_ps compile failed for '" << key
                       << "':\n" << compositeBlendBlob.errors << "\n";
-        return nullptr;
+        return keepOcioCompositePsoSet(key, {});  // or every draw would try again
     }
 
     // Re-use the existing offline VS — only the PS changes for OCIO.
     ComPtr<ID3DBlob> vsBlob;
     if (loadCompiledShader(L"shaders/composite_vs.cso", &vsBlob) != Result::Success) {
         std::cerr << "[OCIO/PSO] missing composite_vs.cso\n";
-        return nullptr;
+        return keepOcioCompositePsoSet(key, {});  // or every draw would try again
     }
 
     D3D12_INPUT_ELEMENT_DESC inputLayout[] = {
@@ -5887,11 +5977,10 @@ D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
     ok &= makePsoBase(m_blendRootSignature.Get(),    rtReplace,   compositeBlendBlob.blob.Get(),  set.psoBlend);
     if (!ok) {
         std::cerr << "[OCIO/PSO] partial PSO build failure for '" << key << "'\n";
-        return nullptr;
+        return keepOcioCompositePsoSet(key, {});  // or every draw would try again
     }
 
-    auto [insertedIt, _] = m_ocioCompositePsoCache.try_emplace(key, std::move(set));
-    return &insertedIt->second;
+    return keepOcioCompositePsoSet(key, std::move(set));
 }
 
 ComPtr<ID3D12PipelineState>
@@ -6091,7 +6180,7 @@ bool D3D12Renderer::createCalibrationOverlayPSO() {
 
 bool D3D12Renderer::createMeshTrianglePSO() {
     // Root signature:
-    //  [0] 32-bit constants (b0): 6 × float4 = 24 DWORDs (3 verts + 3 UVs)
+    //  [0] buffer (t1): the ProjectedVertex list
     //  [1] descriptor table for texture SRV (t0)
     //  [2] 32-bit constants (b1): brightness, gamma
     //  static sampler s0
@@ -6101,10 +6190,9 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     rootParams[2].Constants.RegisterSpace  = 0;
     rootParams[2].Constants.Num32BitValues = 2;
     rootParams[2].ShaderVisibility         = D3D12_SHADER_VISIBILITY_PIXEL;
-    rootParams[0].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    rootParams[0].Constants.ShaderRegister = 0;
-    rootParams[0].Constants.RegisterSpace  = 0;
-    rootParams[0].Constants.Num32BitValues = 24;  // 3*4 verts + 3*4 uvs
+    rootParams[0].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    rootParams[0].Descriptor.ShaderRegister = 1;
+    rootParams[0].Descriptor.RegisterSpace  = 0;
     rootParams[0].ShaderVisibility         = D3D12_SHADER_VISIBILITY_VERTEX;
 
     D3D12_DESCRIPTOR_RANGE srvRange = {};
@@ -6178,6 +6266,13 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     psoDesc.SampleDesc.Count                      = 1;
 
     hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_meshTriPipelineState));
+    if (FAILED(hr) && m_activeDisplayProcessor) {  // as in createStageMeshPSO
+        std::cerr << "[MeshTri] no display transform\n";
+        ps = displayPixelShader(nullptr, {}, L"shaders/mesh_triangle_ps.cso");
+        if (!ps) return false;
+        psoDesc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_meshTriPipelineState));
+    }
     if (FAILED(hr)) {
         std::cerr << "[MeshTri] CreateGraphicsPipelineState hr=0x" << std::hex << hr << "\n";
         return false;
@@ -6186,56 +6281,66 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     return true;
 }
 
-void D3D12Renderer::drawMeshTriangle(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
-                                      const glm::vec2 verts[3],
-                                      const glm::vec2 uvs[3],
-                                      float brightness,
-                                      float gamma) {
-    if (!m_initialized || textureSrv.ptr == 0) return;
+void D3D12Renderer::drawMeshTriangles(TextureRef texture, const ProjectedVertex* vertices,
+                                       std::size_t count, float brightness, float gamma) {
     // No active command list on this thread: begin*Frame reported the frame
     // could not be recorded (device lost). Skip instead of dereferencing.
-    if (!tl_activeCmdList) return;
+    if (!m_initialized || count == 0 || !tl_activeCmdList) return;
+    const D3D12_GPU_DESCRIPTOR_HANDLE srv = resolveTextureHandle(texture);
+    if (srv.ptr == 0) return;
     if (!m_meshTriRootSignature || !m_meshTriPipelineState) {
+        const LateBuild late(*this, "the mesh output pipeline");
         if (!createMeshTrianglePSO()) return;
     }
 
-    // Pack constants: 6 × float4 = 24 DWORDs
-    float constants[24];
-    for (int i = 0; i < 3; ++i) {
-        constants[i * 4 + 0] = verts[i].x;
-        constants[i * 4 + 1] = verts[i].y;
-        constants[i * 4 + 2] = 0.0f;
-        constants[i * 4 + 3] = 0.0f;
+    MeshVertexBuffer& vb    = m_meshVertices[m_showRing.slot()];
+    const std::size_t bytes = count * sizeof(ProjectedVertex);
+    if (vb.used + bytes > vb.size) {
+        const std::size_t size = std::max<std::size_t>({64 * 1024, vb.size * 2, bytes * 2});
+        D3D12_HEAP_PROPERTIES heap = {};
+        heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC desc = {};
+        desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width            = size;
+        desc.Height           = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels        = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+        void*             mapped = nullptr;
+        const D3D12_RANGE noRead{0, 0};
+        if (FAILED(m_gpu->device()->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                IID_PPV_ARGS(&buffer))) ||
+            FAILED(buffer->Map(0, &noRead, &mapped))) {
+            std::cerr << "[MeshTri] no memory for " << count << " vertices" << std::endl;
+            return;
+        }
+        buffer->SetName(L"MeshVertices");
+        if (vb.buffer) vb.outgrown.push_back(std::move(vb.buffer));
+        vb.buffer = std::move(buffer);
+        vb.mapped = static_cast<std::uint8_t*>(mapped);
+        vb.size   = size;
+        vb.used   = 0;
     }
-    for (int i = 0; i < 3; ++i) {
-        constants[12 + i * 4 + 0] = uvs[i].x;
-        constants[12 + i * 4 + 1] = uvs[i].y;
-        constants[12 + i * 4 + 2] = 0.0f;
-        constants[12 + i * 4 + 3] = 0.0f;
-    }
+    std::memcpy(vb.mapped + vb.used, vertices, bytes);
 
     tl_activeCmdList->SetPipelineState(m_meshTriPipelineState.Get());
     tl_activeCmdList->SetGraphicsRootSignature(m_meshTriRootSignature.Get());
-    tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 24, constants, 0);
-    const float pixelConstants[2] = { brightness, gamma };
+    tl_activeCmdList->SetGraphicsRootShaderResourceView(
+        0, vb.buffer->GetGPUVirtualAddress() + vb.used);
+    // The next draw's view starts on a whole vertex and on 16 bytes.
+    vb.used += (bytes + 79) / 80 * 80;
+    const float pixelConstants[2] = {brightness, gamma};
     tl_activeCmdList->SetGraphicsRoot32BitConstants(2, 2, pixelConstants, 0);
 
-    ID3D12DescriptorHeap* heaps[] = { m_imguiSrvHeap.Get() };
+    ID3D12DescriptorHeap* heaps[] = {m_imguiSrvHeap.Get()};
     tl_activeCmdList->SetDescriptorHeaps(1, heaps);
-    tl_activeCmdList->SetGraphicsRootDescriptorTable(1, textureSrv);
+    tl_activeCmdList->SetGraphicsRootDescriptorTable(1, srv);
 
     tl_activeCmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    tl_activeCmdList->DrawInstanced(3, 1, 0, 0);
-}
-
-void D3D12Renderer::drawMeshTriangle(TextureRef texture,
-                                      const glm::vec2 verts[3],
-                                      const glm::vec2 uvs[3],
-                                      float brightness,
-                                      float gamma) {
-    const D3D12_GPU_DESCRIPTOR_HANDLE srv = resolveTextureHandle(texture);
-    if (srv.ptr == 0) return;
-    drawMeshTriangle(srv, verts, uvs, brightness, gamma);
+    tl_activeCmdList->DrawInstanced(static_cast<UINT>(count), 1, 0, 0);
 }
 
 // Show-thread overlay draw. Records on tl_activeCmdList, which is the show
@@ -6830,10 +6935,15 @@ void D3D12Renderer::beginPicture(ImDrawList* list, bool layer) {
     if (!kind.pipeline && (kind.failed || !createPicturePSO(kind))) return;  // plain ImGui
     kind.renderer = this;
     list->AddCallback(&D3D12Renderer::bindPicture, &kind);
+    // The shader ignores the texture's alpha, which is what smooths these.
+    list->Flags &= ~ImDrawListFlags_AntiAliasedLinesUseTex;
 }
 
 void D3D12Renderer::endPicture(ImDrawList* list) {
     list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+    if (ImGui::GetStyle().AntiAliasedLinesUseTex) {
+        list->Flags |= ImDrawListFlags_AntiAliasedLinesUseTex;
+    }
 }
 
 // =============================================================================
@@ -6954,6 +7064,15 @@ bool D3D12Renderer::createStageMeshPSO() {
     psoDesc.SampleDesc.Count                 = 1;
 
     hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_stageMeshPipelineState));
+    if (FAILED(hr) && m_activeDisplayProcessor) {
+        // A display transform that needs lookup textures compiles, but they are
+        // not in this root signature. Plain gamma beats an empty stage.
+        std::cerr << "[StageMesh] no display transform\n";
+        ps = displayPixelShader(nullptr, {}, L"shaders/stage_mesh_ps.cso");
+        if (!ps) return false;
+        psoDesc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_stageMeshPipelineState));
+    }
     if (FAILED(hr)) {
         std::cerr << "[StageMesh] CreateGraphicsPipelineState hr=0x" << std::hex << hr << "\n";
         return false;

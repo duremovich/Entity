@@ -24,7 +24,8 @@
  *                                                   headroom for custom .ocio configs.
  *   [COMPOSE_TARGET_TRIPLE_BASE, STAGE_TARGET_BASE): Triple-buffer extra slots for compose
  *                                                   targets (sub-indices 1 and 2).
- *   [STAGE_TARGET_BASE, TOTAL_SLOTS):               Editor stage 3D offscreen color SRVs
+ *   [VIDEO_ALPHA_BASE, TOTAL_SLOTS):                Alpha planes of the video texture slots
+ *   [STAGE_TARGET_BASE, VIDEO_ALPHA_BASE):               Editor stage 3D offscreen color SRVs
  *                                                   (FRAME_COUNT slots, double-buffered).
  */
 
@@ -73,7 +74,9 @@ public:
     // Effect black-fallback texture SRV — bound to any unconnected /
     // absent effect input socket (multi-input DAG, issue #54 Phase 5).
     static constexpr uint32_t EFFECT_FALLBACK_SLOT = STAGE_TARGET_BASE + MAX_STAGE_TARGETS;
-    static constexpr uint32_t TOTAL_SLOTS          = EFFECT_FALLBACK_SLOT + 1;
+    // The alpha plane of video texture N (HAP Q Alpha), or a null descriptor.
+    static constexpr uint32_t VIDEO_ALPHA_BASE     = EFFECT_FALLBACK_SLOT + 1;
+    static constexpr uint32_t TOTAL_SLOTS          = VIDEO_ALPHA_BASE + MAX_VIDEO_TEXTURE_SLOTS;
 
     // Slot-index computation (the "2 + MAX_COMPOSE_TARGETS + slot" math)
     static constexpr uint32_t composeTargetSlot(uint32_t composeIndex) {
@@ -81,6 +84,9 @@ public:
     }
     static constexpr uint32_t videoTextureSlot(uint32_t videoIndex) {
         return VIDEO_TEXTURE_BASE + videoIndex;
+    }
+    static constexpr uint32_t videoAlphaSlot(uint32_t videoIndex) {
+        return VIDEO_ALPHA_BASE + videoIndex;
     }
     // Snapshot SRV that holds a copy of compose target N taken just before each
     // shader-blend draw. Lets the blend pixel shader sample (fg, bg) when D3D12

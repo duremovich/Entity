@@ -433,6 +433,30 @@ void EffectKindRegistry::scanUserEffects(const std::filesystem::path& projectEff
         }
     }
 
+    // A file that is broken for the moment, e.g. half edited: keep what ran, or the
+    // effect disappears from the output. The error shows on the effect. The kind
+    // doesn't count as touched, so its PSO stays too.
+    const auto keepLastGood = [&](const fs::path& manifestPath, std::uint32_t hash,
+                                  const std::string& error) {
+        std::cerr << "[scanUserEffects] " << entity::pathToUtf8(manifestPath) << ": " << error
+                  << std::endl;
+        auto kept = previousUserKinds.find(hash);
+        if (hash == 0) {
+            kept = std::find_if(previousUserKinds.begin(), previousUserKinds.end(),
+                                [&](const auto& kind) {
+                                    return kind.second.manifestPath ==
+                                           entity::pathToUtf8(manifestPath);
+                                });
+        }
+        if (kept != previousUserKinds.end()) hash = kept->first;
+        if (hash != 0) m_compileErrors[hash] = error;
+        if (kept == previousUserKinds.end()) return;
+        liveUserKinds.push_back(hash);
+        std::lock_guard<std::mutex> lk(m_kindsMutex);
+        m_kinds.insert_or_assign(hash, std::move(kept->second));
+        previousUserKinds.erase(kept);
+    };
+
     int scanned = 0;
     int registered = 0;
     for (const auto& entry : fs::directory_iterator(projectEffectsDir, ec)) {
@@ -446,16 +470,12 @@ void EffectKindRegistry::scanUserEffects(const std::filesystem::path& projectEff
             std::ifstream f(entry.path());
             manifest = json::parse(f);
         } catch (const std::exception& e) {
-            std::cerr << "[scanUserEffects] Manifest parse failed: "
-                      << entity::pathToUtf8(entry.path()) << " (" << e.what() << ")"
-                      << std::endl;
+            keepLastGood(entry.path(), 0, std::string("Not valid JSON: ") + e.what());
             continue;
         }
 
         if (!manifest.contains("stableId") || !manifest.contains("shader")) {
-            std::cerr << "[scanUserEffects] Manifest missing required field "
-                         "(stableId / shader): "
-                      << entity::pathToUtf8(entry.path()) << std::endl;
+            keepLastGood(entry.path(), 0, "\"stableId\" or \"shader\" is missing");
             continue;
         }
 
@@ -480,17 +500,25 @@ void EffectKindRegistry::scanUserEffects(const std::filesystem::path& projectEff
                 }
             }
         } catch (const std::exception& e) {
-            std::cerr << "[scanUserEffects] Manifest has an invalid field, skipping: "
-                      << entity::pathToUtf8(entry.path()) << " (" << e.what() << ")"
-                      << std::endl;
+            keepLastGood(entry.path(), 0, std::string("Invalid field: ") + e.what());
             continue;
         }
 
+        const std::uint32_t hash = fnv1a32(stableId);
+        {
+            std::lock_guard<std::mutex> lk(m_kindsMutex);
+            const auto taken = m_kinds.find(hash);
+            if (taken != m_kinds.end() && taken->second.builtin) {
+                std::cerr << "[scanUserEffects] " << entity::pathToUtf8(entry.path())
+                          << ": \"" << stableId << "\" is one of Entity's own effects, choose "
+                          << "another stableId" << std::endl;
+                continue;
+            }
+        }
+
         const fs::path shaderPath = projectEffectsDir / entity::utf8ToPath(shaderRel);
-        if (!fs::exists(shaderPath, ec)) {
-            std::cerr << "[scanUserEffects] Shader not found: "
-                      << entity::pathToUtf8(shaderPath) << " (referenced by "
-                      << entity::pathToUtf8(entry.path()) << ")" << std::endl;
+        if (!entity::staysInside(entity::utf8ToPath(shaderRel)) || !fs::exists(shaderPath, ec)) {
+            keepLastGood(entry.path(), hash, "Shader not found: " + shaderRel);
             continue;
         }
 
@@ -501,30 +529,13 @@ void EffectKindRegistry::scanUserEffects(const std::filesystem::path& projectEff
             ss << f.rdbuf();
             source = ss.str();
         } catch (const std::exception& e) {
-            std::cerr << "[scanUserEffects] Failed to read shader: "
-                      << entity::pathToUtf8(shaderPath) << " (" << e.what() << ")"
-                      << std::endl;
+            keepLastGood(entry.path(), hash, std::string("Can't read the shader: ") + e.what());
             continue;
         }
 
         auto result = compiler.compile(source, entryPoint, "ps_6_0", includeDirs);
         if (!result.success || !result.blob) {
-            std::cerr << "[scanUserEffects] HLSL compile failed for "
-                      << stableId << ":\n" << result.errors << std::endl;
-            // Surface in the UI (red badge on the stack header) and KEEP
-            // the last-good registration + bytecode + PSO: the hash is
-            // deliberately not added to the touched list, so no
-            // InvalidateEffectPso fires and the running effect renders
-            // yesterday's shader until the error is fixed.
-            const std::uint32_t failedHash = fnv1a32(stableId);
-            m_compileErrors[failedHash] = result.errors;
-            auto prevIt = previousUserKinds.find(failedHash);
-            if (prevIt != previousUserKinds.end()) {
-                std::lock_guard<std::mutex> lk(m_kindsMutex);
-                m_kinds.insert_or_assign(failedHash, std::move(prevIt->second));
-                previousUserKinds.erase(prevIt);
-                liveUserKinds.push_back(failedHash);
-            }
+            keepLastGood(entry.path(), hash, result.errors);
             continue;
         }
 
@@ -535,6 +546,7 @@ void EffectKindRegistry::scanUserEffects(const std::filesystem::path& projectEff
         kind.category    = category;
         kind.backend     = EffectKind::Backend::HLSLPixel;
         kind.shaderPath  = entity::pathToUtf8(shaderPath);  // informational
+        kind.manifestPath = entity::pathToUtf8(entry.path());
         kind.passCount   = passCount;
         kind.builtin     = false;
         kind.params = std::move(parsedParams);
@@ -590,6 +602,19 @@ void EffectKindRegistry::scanUserEffects(const std::filesystem::path& projectEff
                   << ": scanned " << scanned << " manifest(s), registered "
                   << registered << " kind(s)" << std::endl;
     }
+}
+
+std::vector<ParamValue> carryOver(const std::vector<ParamValue>&  values,
+                                  const std::vector<ParamSchema>& before,
+                                  const std::vector<ParamSchema>& after) {
+    std::vector<ParamValue> out;
+    for (const ParamSchema& param : after) {
+        out.push_back(param.defaultValue);
+        for (std::size_t i = 0; i < before.size() && i < values.size(); ++i) {
+            if (before[i].name == param.name && before[i].type == param.type) out.back() = values[i];
+        }
+    }
+    return out;
 }
 
 void EffectKindRegistry::hotReload() {

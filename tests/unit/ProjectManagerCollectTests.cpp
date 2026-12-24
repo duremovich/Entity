@@ -63,7 +63,7 @@ TEST(ProjectManagerCollect, LinkedSourceOnlyCopiesToContentUnsorted) {
     pm.setProjectPath(tp.projectFile);
 
     // External source — outside the project root.
-    fs::path externalDir = tp.root.parent_path() / "external_media";
+    fs::path externalDir = fs::path(tp.root).concat("_external");
     fs::create_directories(externalDir);
     fs::path externalFile = externalDir / "intro.mov";
     writeFile(externalFile, "fake source");
@@ -103,7 +103,7 @@ TEST(ProjectManagerCollect, LinkedWithCacheTranscodeArchivesOriginalAndRelocates
     entity::ProjectManager pm;
     pm.setProjectPath(tp.projectFile);
 
-    fs::path externalDir = tp.root.parent_path() / "external_media";
+    fs::path externalDir = fs::path(tp.root).concat("_external");
     fs::create_directories(externalDir);
     fs::path externalSrc = externalDir / "clip.mov";
     writeFile(externalSrc, "ProRes-shaped bytes");
@@ -202,8 +202,8 @@ TEST(ProjectManagerCollect, FilenameCollisionsAreSuffixed) {
     entity::ProjectManager pm;
     pm.setProjectPath(tp.projectFile);
 
-    fs::path dirA = tp.root.parent_path() / "external_a";
-    fs::path dirB = tp.root.parent_path() / "external_b";
+    fs::path dirA = fs::path(tp.root).concat("_a");
+    fs::path dirB = fs::path(tp.root).concat("_b");
     fs::create_directories(dirA);
     fs::create_directories(dirB);
     writeFile(dirA / "clip.mov", "from A");
@@ -231,7 +231,7 @@ TEST(ProjectManagerCollect, CustomSubfolderHonored) {
     entity::ProjectManager pm;
     pm.setProjectPath(tp.projectFile);
 
-    fs::path dir = tp.root.parent_path() / "external_custom";
+    fs::path dir = fs::path(tp.root).concat("_custom");
     fs::create_directories(dir);
     writeFile(dir / "intro.mov", "x");
 

@@ -78,4 +78,8 @@ std::string groupKeyOf(std::string_view storedPath);
  */
 std::string toLogicalPath(std::string_view storedPath);
 
+/** The version tag of a stored media path: `act1/intro_v03.mov` → `03`. Empty
+ *  without one, which for a clip means: always the latest. */
+std::string versionTagOf(std::string_view storedPath);
+
 }  // namespace entity

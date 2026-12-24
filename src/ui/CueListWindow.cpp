@@ -72,6 +72,7 @@ void CueListWindow::render() {
         ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, 100.0f);
         ImGui::TableHeadersRow();
 
+        bool openRowMenu = false;  // opened outside the row's ID, where it is drawn
         for (const auto& cue : cues) {
             ImGui::TableNextRow();
 
@@ -91,7 +92,7 @@ void CueListWindow::render() {
             if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
                 rightClickedNumber = cue.number;
                 rightClickedValid = true;
-                ImGui::OpenPopup("CueRowContextMenu");
+                openRowMenu = true;
             }
 
             ImGui::TableSetColumnIndex(1);
@@ -99,7 +100,7 @@ void CueListWindow::render() {
             if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
                 rightClickedNumber = cue.number;
                 rightClickedValid = true;
-                ImGui::OpenPopup("CueRowContextMenu");
+                openRowMenu = true;
             }
 
             ImGui::TableSetColumnIndex(2);
@@ -108,7 +109,7 @@ void CueListWindow::render() {
             if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
                 rightClickedNumber = cue.number;
                 rightClickedValid = true;
-                ImGui::OpenPopup("CueRowContextMenu");
+                openRowMenu = true;
             }
 
             ImGui::TableSetColumnIndex(3);
@@ -132,6 +133,7 @@ void CueListWindow::render() {
         }
 
         // Row context menu
+        if (openRowMenu) ImGui::OpenPopup("CueRowContextMenu");
         if (ImGui::BeginPopup("CueRowContextMenu")) {
             if (rightClickedValid) {
                 const CueTag* live = timeline->findCueTag(rightClickedNumber);
@@ -186,7 +188,13 @@ void CueListWindow::render() {
 
         ImGui::Separator();
 
-        if (ImGui::Button("OK", ImVec2(120, 0))) {
+        const bool taken = timeline->findCueTag(m_editNumber) &&
+                           !(m_isEditMode && m_editNumber == m_editOldNumber);
+        if (taken) ImGui::TextDisabled("There already is a cue %.2f.", m_editNumber);
+        ImGui::BeginDisabled(taken);
+        const bool ok = ImGui::Button("OK", ImVec2(120, 0));
+        ImGui::EndDisabled();
+        if (ok) {
             if (dispatcher) {
                 if (m_isEditMode) {
                     auto cmd = std::make_unique<EditCueCommand>(

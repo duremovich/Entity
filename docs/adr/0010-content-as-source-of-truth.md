@@ -171,6 +171,41 @@ version delivered in another container needs to be put on the clip by hand.
 Playing the wrong file is worse than not rolling forward. A transcode keeps the
 name and extension of the file it replaces, so it stays in its group.
 
+## Amendment (2026-12): new versions wait until playback stops
+
+Rolling to a new version reopens the clip: the picture can jump and the sound cuts.
+Someone copying files during a show must not cause that. While the timeline plays, or
+waits at a section break, another version of what an unpinned clip plays stays out of
+the library, and a finished transcode of an open file is not installed. Both happen
+once playback has been stopped or paused for a second; a toast says that a version is waiting. Being out of the
+library matters: anything that opens a file in the meantime would find the new one.
+
+*Settings > Advanced > Switch to new file versions during playback* (off by default)
+gives the old behaviour, for installations that never stop.
+
+The same goes for 3D models: another version of a model in the project waits, because it
+would change a mapped surface in the middle of a show.
+
+What the operator does by hand (Replace on import, Restore Original, choosing a
+version) still happens at once. Importing a new version of a file that clips use is not
+that: like one copied into the folder, it is taken into the library, and by those clips,
+once playback stops.
+
+## Amendment (2026-12): files of the open project are locked (#143)
+
+Overwriting a playing file under its own name broke the clip at once: the decoder read
+the new bytes with the old index. While a clip has a file open, and while a model is in
+the project, Entity now holds the file so that others can read but not write, replace,
+rename or delete it (`FileLock`). Whoever tries is told that the file is in use.
+
+This costs the option to replace a file in place from outside while its project is open.
+Deliver a new version (`_vNN`), use Replace on import, or close the project. Entity's own
+swaps (transcode install, Replace, Restore Original) release the lock first. A model's
+lock is taken within a second, a long picture sequence is locked over a few seconds. After Save Project As Bundle, clips hold the files of the
+old folder until the project is loaded again. A file that
+is being written when a clip opens it can't be locked. Effect packs are not locked: they
+are meant to be edited while the project runs.
+
 ## References
 
 - ADR-0009 — Structured projects (the `content/` layout this builds on).

@@ -1,4 +1,5 @@
 #include "entity/ui/ScreensWindow.hpp"
+#include "entity/command/StageEdit.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/components/Screen.hpp"
@@ -103,7 +104,7 @@ void ScreensWindow::render() {
         // Right-click context menu
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem("Delete")) {
-                registry.destroy(entity);
+                deleteStageObject(registry, entity);
                 if (timeline && selectedScreen == entity) {
                     timeline->setSelectedScreen(entt::null);
                 }
@@ -184,7 +185,7 @@ void ScreensWindow::render() {
 
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem("Delete")) {
-                registry.destroy(projEntity);
+                deleteStageObject(registry, projEntity);
                 if (timeline && selectedProjector == projEntity)
                     timeline->setSelectedProjector(entt::null);
             }
@@ -192,6 +193,10 @@ void ScreensWindow::render() {
                 entt::entity newEntity = registry.create();
                 registry.emplace<Projector>(newEntity, proj);
                 Projector& newProj = registry.get<Projector>(newEntity);
+                // The output stays with the original, and so does what was measured on it.
+                newProj.linkedOutput = entt::null;
+                newProj.isCalibrated = false;
+                newProj.calibrationPoints.clear();
                 newProj.name = makeUniqueComponentName<Projector>(registry, proj.name + " Copy");
                 if (timeline) {
                     timeline->setSelectedProjector(newEntity);

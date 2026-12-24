@@ -1,0 +1,29 @@
+{
+    "version": 1,
+    "description": "A new solid layer is routed to one screen (the newest), and says so. Picking another routing in Properties is one undo step that goes back to it, not to all screens; all screens survives an undo and redo too.",
+    "commands": [
+        {"type": "AddScreen", "name": "Side", "width": 1920, "height": 1080},
+        {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 0, "duration": 90},
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Side"},
+        {"type": "UiFocusWindow", "ref": "//Properties"},
+        {"type": "UiClick", "ref": "//Properties/**/Identity"},
+        {"type": "UiClick", "ref": "//Properties/**/Transform"},
+        {"type": "UiClick", "ref": "//Properties/**/Layer"},
+        {"type": "UiDrag", "ref": "//Properties", "from": [180, 226], "to": [180, 226]},
+        {"type": "UiClick", "ref": "//##Combo_00/**/Main Screen"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Main Screen"},
+        {"type": "UiDrag", "ref": "//Properties", "from": [180, 226], "to": [180, 226]},
+        {"type": "UiClick", "ref": "//##Combo_00/**/Default (All visible)"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": ""},
+        {"type": "Undo"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Main Screen"},
+        {"type": "Undo"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Side"},
+        {"type": "Redo"},
+        {"type": "Redo"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": ""},
+        {"type": "Exit"}
+    ]
+}

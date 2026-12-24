@@ -180,3 +180,10 @@ TEST(AudioMixer, MutedAndSoloedOutSourcesAreConsumed) {
     EXPECT_EQ(muted.availableFrames(), 64u);
     EXPECT_EQ(other.availableFrames(), 64u);
 }
+
+TEST(MixSource, GainIsLimited) {
+    EXPECT_FLOAT_EQ(MixSource::safeGain(0.5f), 0.5f);
+    EXPECT_FLOAT_EQ(MixSource::safeGain(100.0f), 2.0f);
+    EXPECT_FLOAT_EQ(MixSource::safeGain(-1.0f), 0.0f);
+    EXPECT_FLOAT_EQ(MixSource::safeGain(std::nanf("")), 0.0f);
+}

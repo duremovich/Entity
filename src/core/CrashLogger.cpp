@@ -15,6 +15,7 @@
  */
 
 #include "entity/core/CrashLogger.hpp"
+#include "entity/core/PathUtf8.hpp"
 #include "entity/core/Settings.hpp"
 #include <entity/BuildInfo.hpp>
 
@@ -38,6 +39,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -510,7 +512,7 @@ void CrashLogger::install() {
     // Compute crash-logs root and store as both UTF-8 and wide.
     std::filesystem::path root = crashLogsRoot();
     {
-        std::string rootStr = root.string();
+        std::string rootStr = entity::pathToUtf8(root);
         strncpy_s(s_crashLogsRootUtf8, sizeof(s_crashLogsRootUtf8), rootStr.c_str(), _TRUNCATE);
     }
     {
@@ -526,17 +528,17 @@ void CrashLogger::install() {
     // SEH filter writes here.
     char tsBuf[64] = {};
     makeUtcIsoNow(tsBuf, sizeof(tsBuf));
-    strncpy_s(s_sessionDirUtf8, sizeof(s_sessionDirUtf8), tsBuf, _TRUNCATE);
+    // Two editors can start in the same second.
+    _snprintf_s(s_sessionDirUtf8, sizeof(s_sessionDirUtf8), _TRUNCATE, "%s-%lu", tsBuf,
+                GetCurrentProcessId());
 
-    char dirUtf8[MAX_PATH * 2] = {};
-    _snprintf_s(dirUtf8, sizeof(dirUtf8), _TRUNCATE, "%s\\%s", s_crashLogsRootUtf8, tsBuf);
-
-    // Convert dir to wide and pre-open handles.
     wchar_t dirW[kMaxPathW] = {};
-    MultiByteToWideChar(CP_UTF8, 0, dirUtf8, -1, dirW, kMaxPathW);
+    _snwprintf_s(dirW, kMaxPathW, _TRUNCATE, L"%s\\%hs", s_crashLogsRootW, s_sessionDirUtf8);
 
-    // Pre-create the dir so the filter's CreateFile succeeds.
-    std::filesystem::create_directories(dirUtf8);
+    // Pre-create the dir so the filter's CreateFile succeeds. Without a place for
+    // the logs the editor still has to start.
+    std::error_code dirError;
+    std::filesystem::create_directories(dirW, dirError);
 
     // Dump path
     _snwprintf_s(s_dumpPathW, kMaxPathW, _TRUNCATE, L"%s\\dump.dmp", dirW);
@@ -552,6 +554,11 @@ void CrashLogger::install() {
     s_jsonHandle = CreateFileW(s_jsonPathW,
         GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
         FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    if (s_dumpHandle == INVALID_HANDLE_VALUE || s_jsonHandle == INVALID_HANDLE_VALUE) {
+        std::cerr << "[CrashLogger] Can't write to " << s_crashLogsRootUtf8
+                  << ": a crash would leave no log" << std::endl;
+    }
 
     if (!s_dumpThread) {
         s_dumpQuit    = false;

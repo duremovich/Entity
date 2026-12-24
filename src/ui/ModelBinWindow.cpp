@@ -2,6 +2,8 @@
 #include "entity/ui/ModelBinWindow.hpp"
 #include "entity/ui/WindowManager.hpp"
 #include "entity/core/Engine.hpp"
+#include "entity/command/CommandDispatcher.hpp"
+#include "entity/command/Commands.hpp"
 #include "entity/components/Model.hpp"
 #include "entity/project/MediaVersioning.hpp"
 #include "entity/project/ProjectManager.hpp"
@@ -83,6 +85,9 @@ void ModelBinWindow::renderPendingImportModal() {
                     "Created on demand. Leave blank to land in objects/ root.");
             }
             ImGui::EndDisabled();
+            const bool badFolder = m_modalChosenMode == 1 && m_modalSubfolderBuf[0] &&
+                                   !entity::staysInside(entity::utf8ToPath(m_modalSubfolderBuf));
+            if (badFolder) ImGui::TextDisabled("Not a folder in objects/, it will go to objects/ itself.");
 
             ImGui::Checkbox("Don't ask Storage again##obj_store", &m_modalDontAskStorage);
             if (ImGui::IsItemHovered()) {
@@ -100,7 +105,8 @@ void ModelBinWindow::renderPendingImportModal() {
         const float btnWidth = 120.0f;
         if (ImGui::Button("Import", ImVec2(btnWidth, 0))) {
             const auto mode = static_cast<Engine::ImportMode>(m_modalChosenMode);
-            const std::string subfolder = m_modalSubfolderBuf;
+            std::string subfolder = m_modalSubfolderBuf;
+            if (!entity::staysInside(entity::utf8ToPath(subfolder))) subfolder.clear();
             m_engine->resolvePendingObjectImport(
                 mode, subfolder,
                 /*rememberStorage*/ askStorage && m_modalDontAskStorage);
@@ -109,17 +115,13 @@ void ModelBinWindow::renderPendingImportModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(btnWidth, 0))) {
-            // Cancel = Link without remember (mirror of media's cancel).
-            m_engine->resolvePendingObjectImport(
-                Engine::ImportMode::Link, /*subfolder*/ "",
-                /*rememberStorage*/ false);
+            m_engine->cancelPendingObjectImport();
             m_modalLastFilepath.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     } else if (pending && m_modalLastFilepath == pending->sourceFilePath) {
-        m_engine->resolvePendingObjectImport(
-            Engine::ImportMode::Link, "", false);
+        m_engine->cancelPendingObjectImport();  // Esc
         m_modalLastFilepath.clear();
     }
 }
@@ -280,6 +282,7 @@ void ModelBinWindow::render() {
                 ? model.name
                 : (model.name + "  [v" + latestTag + "]");
             bool selected = false;
+            ImGui::PushID(static_cast<int>(entity));  // two can have the same name
             ImGui::Selectable(displayName.c_str(), &selected,
                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap);
 
@@ -327,7 +330,6 @@ void ModelBinWindow::render() {
             ImGui::Text("%zu", model.mesh.indices.size() / 3);
 
             ImGui::TableNextColumn();
-            ImGui::PushID(static_cast<int>(entity));
             if (ImGui::SmallButton("X"))
                 toDelete = entity;
             ImGui::PopID();
@@ -337,22 +339,7 @@ void ModelBinWindow::render() {
     }
 
     if (toDelete != entt::null) {
-        // Also drop the object library entries for this group so
-        // ContentScanner doesn't re-ingest the same files on the next
-        // tick. The file on disk is left alone — destructive removal
-        // is a separate UX.
-        if (projectMgr) {
-            const auto& doomed = registry.get<Model>(toDelete);
-            const std::string groupKey = groupKeyOf(doomed.filepath);
-            std::vector<std::string> toRemove;
-            for (const auto& e : projectMgr->loadedObjectFiles()) {
-                if (groupKeyOf(e.originalPath) == groupKey) {
-                    toRemove.push_back(e.originalPath);
-                }
-            }
-            for (const auto& p : toRemove) projectMgr->removeObjectFile(p);
-        }
-        registry.destroy(toDelete);
+        m_engine->getCommandDispatcher()->enqueue(std::make_unique<DeleteModelCommand>(toDelete));
     }
 
     if (view.size() == 0u) {
@@ -377,9 +364,6 @@ void ModelBinWindow::render() {
         }
         ImGui::EndDragDropTarget();
     }
-
-    renderPendingImportModal();
-    renderPendingDuplicateModal();
 }
 
 } // namespace entity

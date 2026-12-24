@@ -69,6 +69,7 @@ struct EffectKind {
     std::vector<SocketSchema>  sockets;
     Backend                    backend{Backend::HLSLPixel};
     std::string                shaderPath;   // .cso (engine) or .hlsl (user)
+    std::string                manifestPath; // user kinds: the .json
     int                        passCount{1}; // >1 for separable passes etc.
     bool                       builtin{true};
 

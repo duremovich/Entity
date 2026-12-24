@@ -25,6 +25,8 @@ struct CalibrationResult {
     float     distortionK1{0.f};
     float     distortionK2{0.f};
     float     rmsErrorPixels{0.f};
+    // Points that fit so badly that they were not used (indices into the input).
+    std::vector<std::size_t> leftOut;
     SolveMethod method{SolveMethod::DLT};
     bool      success{false};
     std::string errorMessage;
@@ -58,13 +60,17 @@ public:
     //
     // Initial guess: pass the projector's current pose. For first-time calibration,
     // place the projector roughly in the right region first via PropertyWindow.
+    //
+    // With 4 or 5 points there is nothing to fit a lens to: it keeps `currentLens`
+    // (k1, k2). lockDistortion solves without distortion.
     static CalibrationResult solveRefine(const std::vector<CorrespondencePair>& pairs,
                                           glm::uvec2 outputSize,
                                           const glm::vec3& initialPos,
                                           const glm::vec3& initialRotEuler,
                                           float initialFovDegrees,
                                           bool lockFov = false,
-                                          bool lockDistortion = false);
+                                          bool lockDistortion = false,
+                                          const glm::vec2& currentLens = glm::vec2(0.0f));
 
     // Per-point reprojection residual in pixels for diagnostic display. For
     // each correspondence, project worldPos through the calibrated pose and

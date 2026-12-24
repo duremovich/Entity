@@ -30,14 +30,14 @@
     { "type": "ImportVideo", "filepath": "test_media/perf/noise_1080p_prores.mov", "trackIndex": 0, "position": 0 },
     { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_hap.mov",  "trackIndex": 1, "position": 0 },
 
-    { "type": "ImportVideo", "filepath": "test_media/perf/noise_1080p_prores.mov", "trackIndex": 2, "position": 900 },
-    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_h264.mp4", "trackIndex": 3, "position": 900 },
+    { "type": "ImportVideo", "filepath": "test_media/perf/noise_1080p_prores.mov", "trackIndex": 2, "position": 15000000 },
+    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_h264.mp4", "trackIndex": 3, "position": 15000000 },
 
-    { "type": "ImportVideo", "filepath": "test_media/perf/noise_1080p_prores.mov", "trackIndex": 4, "position": 1800 },
-    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_hap.mov",  "trackIndex": 5, "position": 1800 },
+    { "type": "ImportVideo", "filepath": "test_media/perf/noise_1080p_prores.mov", "trackIndex": 4, "position": 30000000 },
+    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_hap.mov",  "trackIndex": 5, "position": 30000000 },
 
-    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_hap.mov",  "trackIndex": 6, "position": 2700 },
-    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_h264.mp4", "trackIndex": 7, "position": 2700 },
+    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_hap.mov",  "trackIndex": 6, "position": 45000000 },
+    { "type": "ImportVideo", "filepath": "test_media/perf/testpat_1080p_h264.mp4", "trackIndex": 7, "position": 45000000 },
 
     { "type": "SetClipPlaybackMode", "trackIndex": 0, "clipIndex": 0, "mode": "Loop" },
     { "type": "SetClipPlaybackMode", "trackIndex": 1, "clipIndex": 0, "mode": "Loop" },

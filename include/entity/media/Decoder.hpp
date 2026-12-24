@@ -5,6 +5,7 @@
 #include "entity/media/IDecodeBufferAllocator.hpp"
 #include <string>
 #include <memory>
+#include <vector>
 
 namespace entity {
 
@@ -86,6 +87,12 @@ public:
     virtual bool hasAlpha() const = 0;
 
     /**
+     * What decodeFrame() will deliver. Known once the file is open, so the clip's
+     * texture can be made before the first frame.
+     */
+    virtual TextureFormat getTextureFormat() const { return TextureFormat::RGBA8_UNORM; }
+
+    /**
      * Check if decoder is currently open.
      */
     virtual bool isOpen() const = 0;
@@ -94,6 +101,9 @@ public:
      * Get file path of currently opened media.
      */
     virtual const std::string& getFilePath() const = 0;
+
+    /** Every file the media is made of. */
+    virtual std::vector<std::string> files() const { return {getFilePath()}; }
 
     /**
      * Wire in a buffer allocator so the decoder writes into the correct

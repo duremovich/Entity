@@ -22,10 +22,13 @@ namespace entity {
  * Momentary crossing:
  *   armed = true initially. Re-arms when curFrame < startFrame (rewind).
  *   crossed = playing && !atBreak && prevFrame < startFrame && curFrame >= startFrame.
+ *   Playback that starts, resumes or lands on startFrame counts too: a layer on
+ *   frame 0, on a cue, or on the break a GO leaves.
  *   Fire once when (crossed && armed); then disarm until re-armed.
  *   This is a forward-only, playing-gated detector:
  *     - scrub (playing=false) never fires.
- *     - backward motion (prevFrame > curFrame across start) never fires.
+ *     - backward motion (prevFrame > curFrame across start) never fires, unless it
+ *       lands on startFrame.
  *     - atBreak suppresses without consuming the arm (next forward cross fires).
  *
  * Continuous:
@@ -65,13 +68,15 @@ public:
      * @param playing        True when playbackState == Playing.
      * @param atBreak        True when parked at a section break.
      * @param emitsOut       Output: appended with one SignalEmit per firing layer.
+     * @param landed         curFrame was jumped to (seek, load), not played to.
      */
     void evaluate(const std::vector<bus::SignalLayerSnapshot>& signalLayers,
                   FrameNumber prevFrame,
                   FrameNumber curFrame,
                   bool playing,
                   bool atBreak,
-                  std::vector<bus::SignalEmit>& emitsOut);
+                  std::vector<bus::SignalEmit>& emitsOut,
+                  bool landed = false);
 
     /**
      * Reset all per-entity state. Call on project load, seek, or stop.
@@ -81,7 +86,8 @@ public:
 private:
     // Per-entity momentary state.
     struct MomentaryState {
-        bool armed{true};   // true = will fire on next qualifying crossing
+        bool        armed{true};     // true = will fire on next qualifying crossing
+        FrameNumber firedAt{-1};     // where the playhead has been since it fired; -1: gone
     };
 
     // Per-entity last-emitted frame for continuous rate limiting.
@@ -90,6 +96,7 @@ private:
     };
 
     // Keyed by entity uint64_t (== entt::entity cast).
+    bool m_wasRunning{false};  // playing and not at a break, last tick
     std::unordered_map<std::uint64_t, MomentaryState>  m_momentary;
     std::unordered_map<std::uint64_t, ContinuousState> m_continuous;
 

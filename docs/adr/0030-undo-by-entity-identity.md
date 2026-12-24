@@ -50,5 +50,21 @@ of components to copy, and each list had forgotten different ones.
 - Widgets that write straight into a component become `EditPropertiesCommand`: one
   step per drag, holding only the fields that changed. A new field that the
   Properties window edits belongs in `EntityEdit.hpp`.
-- Not on the undo stack: adding and removing screens, props and projectors, and
-  calibration.
+- Not on the undo stack: calibration (screens, props and projectors: see the addendum).
+
+## Addendum: stage objects (#141)
+
+Screens, props, projectors, outputs, surfaces and routings are parked too when
+their windows delete them. Those windows still write to the registry directly;
+`WindowManager` compares the stage before and after each of them and makes one
+`EditStageCommand` per click, drag or typed text. Undo and redo each record what
+they changed, so that a screen's automatic routing goes and comes back with it.
+
+A parked object is `valid()`. Code that holds the id of a stage object has to ask
+for the component.
+
+Ctrl+Z must not light or darken a projector or move its picture to another display.
+So these are not undoable: the Enabled tick of an output or projector, and an
+output's display, resolution and window. An output that comes back is switched off.
+Undoing the creation of an output does remove it, also when it is lit by then.
+Deleting a model parks it the same way. Not undoable: calibration.

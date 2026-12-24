@@ -8,6 +8,7 @@
 
 #include "entity/core/PathUtf8.hpp"
 #include "entity/timeline/TimelineWidget.hpp"
+#include "entity/ui/VersionMenu.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/timeline/CueTag.hpp"
 #include "entity/command/CommandDispatcher.hpp"
@@ -553,7 +554,7 @@ void TimelineWidget::handleRulerInteraction() {
             // Release. Commit only if the frame actually moved.
             const FrameNumber origF = m_timeline->timeToFrame(m_dragOriginalCueTime);
             const FrameNumber newF  = m_timeline->timeToFrame(m_dragCurrentCueTime);
-            if (std::llabs(static_cast<long long>(newF - origF)) > 1 && m_commandDispatcher) {
+            if (newF != origF && m_commandDispatcher) {
                 std::string existingLabel;
                 if (const CueTag* live = m_timeline->findCueTag(m_draggedCueNumber)) {
                     existingLabel = live->label;
@@ -1478,6 +1479,16 @@ void TimelineWidget::handleTracksInteraction() {
                 m_timeline->moveClipToTrack(m_selectedClip, finalTrackIndex);
                 m_selectedClipTrackIndex = finalTrackIndex;
             }
+            // While dragging it was kept clear of the track under the mouse. That
+            // isn't always the one it ends up on.
+            if (m_gestureMoved && !m_isGroupDragging && registry.valid(m_selectedClip)) {
+                if (const TimelinePlacement at = readPlacement(registry, m_selectedClip); at.valid) {
+                    writeStartFrame(registry, m_selectedClip,
+                                    m_timeline->timeToFrame(checkClipCollision(
+                                        m_selectedClip, m_timeline->frameToTime(at.startFrame),
+                                        m_selectedClipTrackIndex)));
+                }
+            }
 
             commitPlacementGesture();
 
@@ -1851,6 +1862,22 @@ void TimelineWidget::handleContextMenus() {
                 m_changeMediaFilterBuf[0] = '\0';
             }
 
+            const Clip* const menuClip = registry.try_get<Clip>(m_rightClickedClip);
+            const ProjectManager* const library =
+                m_engine ? m_engine->getProjectManager() : nullptr;
+            if (menuClip && hasIdx && library) {
+                const auto versions = library->versionsOf(menuClip->filepath);
+                const bool pinned   = !versionTagOf(menuClip->filepath).empty();
+                if ((versions.size() > 1 || pinned) && ImGui::BeginMenu("Version")) {
+                    if (const auto path = versionMenuItems(versions, menuClip->filepath);
+                        path && m_commandDispatcher) {
+                        m_commandDispatcher->enqueue(std::make_unique<SetClipMediaCommand>(
+                            idx->first, idx->second, *path));
+                    }
+                    ImGui::EndMenu();
+                }
+            }
+
             // Route to... submenu — all routing kinds (Direct / Tiled /
             // FeedMap). Auto-direct entries first (one per Screen), then
             // user-created. ASCII kind badges per ImGui font constraint.
@@ -1900,8 +1927,7 @@ void TimelineWidget::handleContextMenus() {
                     if (!m_commandDispatcher) return;
                     const auto* asset = registry.try_get<ContentRoutingAsset>(p.asset);
                     // Direct with single target → SetClipTargetScreenCommand (matches
-                    // existing PropertyWindow dispatch + lets undo capture the
-                    // previous screen name as a string).
+                    // existing PropertyWindow dispatch).
                     if (asset && asset->kind == RouteMode::Direct &&
                         asset->targets.size() == 1) {
                         std::string screenName = "All Screens";

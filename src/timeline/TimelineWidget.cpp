@@ -11,6 +11,7 @@
  */
 
 #include "entity/timeline/TimelineWidget.hpp"
+#include "entity/timeline/FreeSpot.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/components/Clip.hpp"
 #include "entity/components/Layer.hpp"
@@ -291,6 +292,7 @@ void TimelineWidget::render() {
 
     // Save tracks position for playhead rendering
     m_tracksScreenPos = ImGui::GetCursorScreenPos();
+    m_tracksPane      = currentPane();
 
     ImGui::SetCursorPos(ImVec2(0, 0));
     ImGui::InvisibleButton("##tracksArea", ImVec2(timelineWidth, tracksContentExtentY));
@@ -395,6 +397,7 @@ void TimelineWidget::render() {
     // the cue-lane top — playhead/section-break rendering reads it.
     ImGui::SetCursorPos(ImVec2(0, m_cueLaneHeight));
     m_rulerScreenPos = ImGui::GetCursorScreenPos();
+    m_rulerPane      = currentPane();
 
     ImGui::InvisibleButton("##rulerArea", ImVec2(timelineWidth, RULER_HEIGHT));
     ImGui::SetCursorPos(ImVec2(0, m_cueLaneHeight));
@@ -679,99 +682,20 @@ Timecode TimelineWidget::checkClipCollision(entt::entity clipEntity, Timecode ne
 
     auto& registry = m_timeline->getRegistry();
 
-    // Read placement for both Clip-backed entities (source of truth: Clip)
-    // and Layer-only entities (ObjectAnimation / Generative). Durations
-    // throughout are in timeline frames, so the timeline frame rate is
-    // the correct denominator regardless of source media frame rate.
-    auto readDuration = [&](entt::entity e) -> std::pair<FrameNumber, bool> {
-        if (const auto* clip = registry.try_get<Clip>(e)) {
-            return {clip->duration, true};
-        }
-        if (const auto* lay = registry.try_get<Layer>(e);
-            lay && (registry.all_of<ObjectAnimationLayer>(e) ||
-                    registry.all_of<GenerativeLayer>(e)       ||
-                    registry.all_of<SignalLayer>(e))) {
-            return {lay->duration, true};
-        }
-        return {0, false};
-    };
-    auto readStartAndDuration = [&](entt::entity e) -> std::tuple<FrameNumber, FrameNumber, bool> {
-        if (const auto* clip = registry.try_get<Clip>(e)) {
-            return {clip->startFrame, clip->duration, true};
-        }
-        if (const auto* lay = registry.try_get<Layer>(e);
-            lay && (registry.all_of<ObjectAnimationLayer>(e) ||
-                    registry.all_of<GenerativeLayer>(e)       ||
-                    registry.all_of<SignalLayer>(e))) {
-            return {lay->startFrame, lay->duration, true};
-        }
-        return {0, 0, false};
-    };
-
-    auto [movingDur, movingValid] = readDuration(clipEntity);
-    if (!movingValid) return newStartTime;
-
-    const double timelineFps = m_timeline->getFrameRate();
-    if (timelineFps <= 0.0) return newStartTime;
-
-    // Calculate moving clip's time range at new position
-    float durationSeconds = movingDur / static_cast<float>(timelineFps);
-    Timecode newEndTime = newStartTime + static_cast<Timecode>(durationSeconds * 1000000.0f);
-
-    // Get the track
     const auto& tracks = m_timeline->getTracks();
-    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) {
-        return newStartTime;
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) return newStartTime;
+    const auto* track = registry.try_get<TimelineTrack>(tracks[trackIndex]);
+    const auto  moving = layerSpan(registry, clipEntity);
+    if (!track || !moving) return newStartTime;
+
+    std::vector<std::pair<FrameNumber, FrameNumber>> taken;
+    for (entt::entity other : track->layers) {
+        if (other == clipEntity) continue;
+        if (const auto span = layerSpan(registry, other)) taken.push_back(*span);
     }
-
-    entt::entity trackEntity = tracks[trackIndex];
-    const auto* track = registry.try_get<TimelineTrack>(trackEntity);
-    if (!track) return newStartTime;
-
-    // Check for collisions with other clips on the same track
-    Timecode snapPosition = newStartTime;
-    float minDistance = std::numeric_limits<float>::max();
-
-    for (entt::entity otherClipEntity : track->layers) {
-        // Skip the clip we're moving
-        if (otherClipEntity == clipEntity) continue;
-
-        auto [otherStart, otherDur, otherValid] = readStartAndDuration(otherClipEntity);
-        if (!otherValid) continue;
-
-        // Calculate other clip's time range (timeline frames -> seconds)
-        float otherStartSeconds = otherStart / static_cast<float>(timelineFps);
-        float otherDurationSeconds = otherDur / static_cast<float>(timelineFps);
-        Timecode otherStartTime = static_cast<Timecode>(otherStartSeconds * 1000000.0f);
-        Timecode otherEndTime = otherStartTime + static_cast<Timecode>(otherDurationSeconds * 1000000.0f);
-
-        // Check for overlap
-        bool overlaps = (newStartTime < otherEndTime && newEndTime > otherStartTime);
-
-        if (overlaps) {
-            // Calculate snap positions (before or after the other clip)
-            Timecode snapBefore = otherStartTime - static_cast<Timecode>(durationSeconds * 1000000.0f);
-            Timecode snapAfter = otherEndTime;
-
-            // Choose the snap position closest to the desired position
-            float distBefore = std::abs(static_cast<float>(snapBefore - newStartTime));
-            float distAfter = std::abs(static_cast<float>(snapAfter - newStartTime));
-
-            Timecode candidateSnap = (distBefore < distAfter) ? snapBefore : snapAfter;
-            float candidateDistance = std::min(distBefore, distAfter);
-
-            // Keep track of the closest valid position
-            if (candidateDistance < minDistance) {
-                minDistance = candidateDistance;
-                snapPosition = candidateSnap;
-            }
-        }
-    }
-
-    // Clamp snap position to valid range (>= 0)
-    if (snapPosition < 0) snapPosition = 0;
-
-    return snapPosition;
+    const FrameNumber wanted = m_timeline->timeToFrame(newStartTime);
+    const FrameNumber free   = nearestFreeStart(wanted, moving->second - moving->first, taken);
+    return free == wanted ? newStartTime : m_timeline->frameToTime(free);
 }
 
 Timecode TimelineWidget::snapTimeToTickGrid(Timecode t) const {

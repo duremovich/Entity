@@ -24,11 +24,9 @@ bool UniverseTable::apply(std::uint16_t                          universe,
     // Phase 4 (Enttec takeover) don't have to retrofit it.
     const bool empty = (slot.source == SourceTag::Unknown);
     if (!empty) {
-        if (priority < slot.priority) return false;
-        if (priority == slot.priority && source != slot.source) {
-            const auto age = now - slot.lastUpdate;
-            if (age < kDataLossTimeout) return false;
-        }
+        const bool takeover = priority < slot.priority ||
+                              (priority == slot.priority && source != slot.source);
+        if (takeover && now - slot.lastUpdate < kDataLossTimeout) return false;
     }
 
     // Snapshot the previous channels so the callback can detect edges
@@ -51,12 +49,7 @@ bool UniverseTable::apply(std::uint16_t                          universe,
     if (m_callback && wasPrimed) {
         m_callback(universe, before.data(), slot.channels.data());
     } else if (m_callback) {
-        // First-ever frame for this universe: still invoke the callback
-        // so mappings can fire from boot if the user happens to start
-        // sending at a non-zero value. Treat the "before" as all-zero
-        // so threshold-edge rules see the rising edge from 0 -> v.
-        std::array<std::uint8_t, kChannelsPerUniverse> zero{};
-        m_callback(universe, zero.data(), slot.channels.data());
+        m_callback(universe, nullptr, slot.channels.data());
     }
     return true;
 }

@@ -78,6 +78,12 @@ AudioSpan audioSpan(const Clip& clip, int rate) {
             toSample(clip.mediaStartFrame + effectivePlaybackLength(clip))};
 }
 
+// Not the last frame when the source is over: Play would sound it once more.
+WrapResult audioPosition(const MappedMediaFrame& m, const Clip& clip) {
+    if (m.sourceEnded) return {effectivePlaybackLength(clip), false};
+    return {m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
+}
+
 } // namespace
 
 void AudioSystem::createWorker(entt::entity e, entt::registry& registry) {
@@ -180,6 +186,12 @@ void AudioSystem::reapRetiredWorkers() {
     }
 }
 
+// The playhead is elsewhere: seek when it comes back, wherever it lands.
+static void forgetSteerPoint(AudioDecodeWorker& w) {
+    const std::lock_guard lock(w.steerMutex);
+    w.lastExpectedSample.store(AudioDecodeWorker::kNoExpectedSample, std::memory_order_relaxed);
+}
+
 void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
     ZoneScopedN("AudioSystem");
     if (!m_timeline || !m_audioEngine) return;
@@ -195,9 +207,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
     // now exited (join returns immediately).
     reapRetiredWorkers();
 
-    // One reading for both, or a tick in between would look like a jump.
-    const Timecode    currentTime    = m_timeline->getCurrentTime();
-    const int64_t     playedUs       = currentTime - m_timeline->getJumpedTime();
+    const auto [currentTime, playedUs] = m_timeline->getPlayhead();
     const FrameNumber currentTLFrame = m_timeline->timeToFrame(currentTime);
     const double tlFPS = m_timeline->getFrameRate() > 0.0
         ? m_timeline->getFrameRate() : 30.0;
@@ -316,12 +326,15 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         worker->mixSource.active.store(
             shouldOutput && !m_timeline->isSeekSyncGated());
 
-        if (!shouldSteer) continue;
+        if (!shouldSteer) {
+            forgetSteerPoint(*worker);
+            continue;
+        }
 
         if (effectivePlaybackLength(clip) <= 0) continue;
         const MappedMediaFrame m = mapClipToMediaFrame(clip, phase, window.realEnd,
                                                        currentTLFrame, tlFPS);
-        const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
+        const WrapResult wrapped = audioPosition(m, clip);
 
         steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput,
                          m_audioEngine->deviceReopens(), playedUs);
@@ -365,7 +378,9 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
     const int64_t expectedSample =
         std::max<int64_t>(static_cast<int64_t>(std::round(loopFrame / fps * rate)), 0);
 
-    const std::lock_guard lock(w.steerMutex);
+    // The other thread is at it: it does the same, now.
+    const std::unique_lock lock(w.steerMutex, std::try_to_lock);
+    if (!lock) return;
     const AudioSpan span = audioSpan(clip, rate);
     const bool inMoved  = w.inPointSample.exchange(span.in) != span.in;
     const bool outMoved = w.outPointSample.exchange(span.out) != span.out;
@@ -411,9 +426,7 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
     ZoneScopedN("AudioSystem::tickFromSnapshot");
     if (!m_timeline || !m_audioEngine) return;
 
-    // One reading for both, or a tick in between would look like a jump.
-    const Timecode    currentTime    = m_timeline->getCurrentTime();
-    const int64_t     playedUs       = currentTime - m_timeline->getJumpedTime();
+    const auto [currentTime, playedUs] = m_timeline->getPlayhead();
     const FrameNumber currentTLFrame = m_timeline->timeToFrame(currentTime);
     const double tlFPS = m_timeline->getFrameRate() > 0.0
         ? m_timeline->getFrameRate() : 30.0;
@@ -454,13 +467,16 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         const bool shouldOutput = (inWindow && playing) || inContinuation;
         worker->mixSource.active.store(shouldOutput && !seekSyncGated);
 
-        if (!inWindow && !inContinuation) continue;
+        if (!inWindow && !inContinuation) {
+            forgetSteerPoint(*worker);
+            continue;
+        }
 
         // Media-frame mapping via the shared catalog math (identical to what
         // buildRenderFrame displays).
         const MappedMediaFrame m = mapToMediaFrameFromCatalogEx(
             ce, currentTLFrame, tlFPS, rateNowNs);
-        const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
+        const WrapResult wrapped = audioPosition(m, clip);
         steerAudioWorker(*worker, clip, wrapped, nowNs, rate, tlFPS, shouldOutput,
                          m_audioEngine->deviceReopens(), playedUs);
     }
@@ -500,6 +516,11 @@ bool AudioSystem::isWorkerSeekReady(entt::entity clipEntity) const {
     return w.initialized.load(std::memory_order_acquire)
         && !w.seekPending.load(std::memory_order_acquire)
         && w.ring.availableFrames() >= kAudioPrerollFrames;
+}
+
+std::size_t AudioSystem::workerCount() const {
+    std::lock_guard<LockableBase(std::mutex)> lk(m_workersMutex);
+    return m_workers.size();
 }
 
 void AudioSystem::shutdown(entt::registry& registry) {

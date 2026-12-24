@@ -85,6 +85,14 @@ struct QuadSource {
     Target            target{Target::Screen};
 };
 
+/** For IRenderer::drawMeshTriangles; the vertex shader reads this layout. */
+struct ProjectedVertex {
+    glm::vec2 ndc;
+    float     w;  // clip-space w: the texture is mapped with perspective
+    glm::vec2 uv;
+};
+static_assert(sizeof(ProjectedVertex) == 20);
+
 class IRenderer {
 public:
     // Limits callers need to know about. Must match backend implementation.
@@ -176,6 +184,17 @@ public:
     // Separate counter so tests can prove the draw guard fired independently of
     // the upload guard. Default 0.
     virtual uint64_t   videoTextureStaleGenerationDrawSkips() const { return 0; }
+    // How often a frame didn't fit its texture and the output had to wait for the GPU.
+    virtual uint64_t   videoTextureRebuilds() const { return 0; }
+
+    /**
+     * Builds what drawing a source in this colour space needs, which takes
+     * tens of milliseconds the first time. From any thread but the show thread,
+     * before that thread gets to see a frame in this colour space.
+     */
+    virtual void       prepareInputColorSpace(const std::string& /*colorSpace*/) {}
+    /** Colour space sets and mesh pipelines a show frame had to wait for. */
+    virtual uint64_t   pipelinesBuiltWhileDrawing() const { return 0; }
     // 2026-05-23 — Proactively create the slot's GPU texture + upload buffer
     // so the first uploadVideoFrameToSlot doesn't pay two CreateCommittedResource
     // calls (~33MB each for 4K) on the show thread. Closes the section-break
@@ -340,13 +359,11 @@ public:
                                      float gamma,
                                      float opacity) = 0;
 
-    // Draws one textured triangle (3 NDC verts + 3 UVs) with proper hardware
-    // barycentric UV interpolation. Use for mesh rendering where bilinear
-    // approximation in drawOutputSurface causes texture seams. Must be called
-    // between beginOutputFrame / endOutputFrame.
-    virtual void drawMeshTriangle(TextureRef texture,
-                                   const glm::vec2 verts[3],
-                                   const glm::vec2 uvs[3],
+    // Draws textured triangles (three vertices each) with one draw call. Must be
+    // called between beginOutputFrame / endOutputFrame.
+    virtual void drawMeshTriangles(TextureRef texture,
+                                   const ProjectedVertex* vertices,
+                                   std::size_t count,
                                    float brightness,
                                    float gamma) = 0;
 
