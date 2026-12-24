@@ -129,6 +129,7 @@ public:
     uint32_t   allocateVideoTextureSlot() override;
     void       scheduleVideoTextureSlotFree(uint32_t slot) override;
     void       holdVideoTextureSlotFrees(bool hold) override;
+    void       freeVideoTextureSlotDuringHold(uint32_t slot) override { m_videoSlots.schedule(slot); }
     uint32_t   getVideoTextureSlotsAllocated() const override;
     uint32_t   videoTextureSlotGeneration(uint32_t slot) const override;
     uint64_t   videoTextureStaleGenerationSkips() const override;

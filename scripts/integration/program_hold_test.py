@@ -185,6 +185,31 @@ def part_preview() -> None:
     check(shown("clip") == shown("clip_taken"), "also for a new clip")
     check(shown("moves_1") != shown("moves_2") and shown("clip") != shown("moves_1"),
           "while the held one plays on")
+    # A clip that plays and was changed needs two pictures at once.
+    run([*looping(MOVING), {"type": "SeekToFrame", "frame": 10}, wait(1.0), picture("plain"),
+               on("AddEffect", kindStableId="core.gaussian_blur"),
+               on("SetEffectFloatParam", effectIndex=0, paramName="radius", value=8.0),
+               wait(1.0), picture("whole"),
+               HOLD, {"type": "ShowPreview"}, wait(0.5),
+               on("SetClipMediaStartFrame", mediaStartFrame=25), wait(2.0),
+               preview("trimmed"), picture("still_whole"),
+               on("SetClipMedia", filepath=STILL), wait(2.0),
+               preview("other"), picture("still_whole_2"),
+               *TAKE, wait(0.5), picture("other_taken"),
+               wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 1},
+               {"type": "Undo"}, wait(1.5), picture("trimmed_taken")])
+    check(shown("plain") != shown("whole"), "the clip has an effect")
+    check(shown("whole") == shown("still_whole") == shown("still_whole_2"),
+          "the outputs keep the clip as it was")
+    check(shown("trimmed") != shown("whole"), "the preview shows it trimmed")
+    check(shown("trimmed") == shown("trimmed_taken"), "with the right frame")
+    check(shown("other") == shown("other_taken") != shown("trimmed"), "and with another file")
+    # The same for a clip that is new, and gets a file of another size.
+    run([*looping(STILL, 1), HOLD, {"type": "ShowPreview"},
+         {"type": "ImportVideo", "filepath": MOVING, "trackIndex": 0, "position": 0}, wait(1.5),
+         preview("new"), on("SetClipMedia", filepath=OTHER_STILL), wait(1.5), preview("new_other"),
+         {"type": "AssertVideoTextureSlotsAllocated", "count": 2}, *TAKE, picture("new_taken")])
+    check(shown("new") != shown("new_other") == shown("new_taken"), "also in a new clip")
     # More screens than there are targets for twice: those that have one go on.
     run([*({"type": "AddScreen", "name": f"X{i}", "width": 16, "height": 16} for i in range(30)),
          *looping(STILL, 1), wait(0.3), HOLD, {"type": "ShowPreview"}, wait(3.0), preview("many"),

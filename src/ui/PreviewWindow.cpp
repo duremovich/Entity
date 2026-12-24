@@ -15,8 +15,8 @@ void PreviewWindow::render() {
         return;
     }
     if (const int clips = m_engine->clipsNotPreviewed(); clips > 0) {
-        ImGui::TextWrapped("%d changed clip%s not right here: the picture that is on the "
-                           "outputs, or none. Take shows the right one.",
+        ImGui::TextWrapped("%d changed clip%s not right here (yet): the picture that is on "
+                           "the outputs, or none. Take shows the right one.",
                            clips, clips == 1 ? " is" : "s are");
     }
     if (!m_engine->previewHasRoom()) {

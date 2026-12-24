@@ -63,6 +63,7 @@ add_executable(EntityMediaTests
     unit/PrecompMathTests.cpp
     unit/PrecompInstancingTests.cpp
     unit/HeldProgramTests.cpp
+    unit/PreviewDoublesTests.cpp
     unit/OAShowSideReevalTests.cpp
     unit/DirectorRendererRoundtripTests.cpp
     unit/AssetIdTests.cpp

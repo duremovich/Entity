@@ -35,6 +35,7 @@ public:
         return m_registry.valid(e) && m_registry.all_of<Clip>(e);
     }
     bool playsFile(const std::string& path) const;
+    bool usesSlot(uint32_t videoTextureSlot) const;
 
     /** Text textures it shows. The document must not draw into them. */
     const std::unordered_set<int>& textSlots() const { return m_textSlots; }

@@ -352,6 +352,7 @@ target_sources(EntityMediaCore
         src/director/PlaybackTimeAuthority.cpp
         src/director/SectionScheduler.cpp
         src/director/HeldProgram.cpp
+        src/director/PreviewDoubles.cpp
         src/director/CaptureBroker.cpp
         src/director/SystemRateSource.cpp
         src/director/ShowMeshProvisioning.cpp

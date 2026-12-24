@@ -138,6 +138,13 @@ bool HeldProgram::playsFile(const std::string& path) const {
     return false;
 }
 
+bool HeldProgram::usesSlot(uint32_t videoTextureSlot) const {
+    for (auto [e, texture] : m_registry.view<VideoTexture>().each()) {
+        if (texture.descriptorSlot == videoTextureSlot) return true;
+    }
+    return false;
+}
+
 void HeldProgram::giveSlot(entt::entity e, uint32_t slot, uint32_t generation) {
     auto* texture = m_registry.valid(e) ? m_registry.try_get<VideoTexture>(e) : nullptr;
     if (!texture || texture->isAllocated()) return;

@@ -136,11 +136,18 @@ Where this differs from the text above, this holds.
   GPU does them again at half rate, and an effect used for the first time builds its
   pipeline while the held show plays, not at the take.
   The Stage window still shows the program.
+- **Doubles.** A trimmed, moved or replaced clip needs two pictures at once, and its
+  decoder and texture belong to the outputs. In the preview a hidden copy plays for it
+  (`PreviewDoubles`): on no track, silent, never saved, gone with the hold. At most 4,
+  which count among the 4 decoders of the preview, after the show's own. For another file
+  a new one is made: a texture that changes its size makes the show thread wait for the
+  GPU, and never gets there at half rate. Slots that the held show doesn't use are free
+  again at once.
 
 Not there yet:
 
-- The preview shows a trimmed, moved or replaced clip with the picture it has on the
-  outputs, and one that was deleted and brought back not at all. The window says so.
+- Clips inside a precomp that changed: the preview shows them as they are on the outputs,
+  and the window says so. Their doubles would have to run on the clock of the precomp.
 - A playing clip that was trimmed, moved or given another file keeps its last picture
   after the take until its decoder has caught up (step 2).
 - The sound of a new clip starts a moment after the take: only its picture is waited for.

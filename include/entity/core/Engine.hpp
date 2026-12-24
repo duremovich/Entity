@@ -32,6 +32,7 @@ struct GLFWwindow;
 // Included for bus::SceneSnapshot cached in Engine (show thread).
 #include "entity/bus/Message.hpp"
 #include "entity/core/PreviewBrake.hpp"
+#include "entity/director/PreviewDoubles.hpp"
 #include "entity/profile/Tracy.hpp"
 
 // Included for entity::plugin::SignalEmitPod used in postSignalEmit().
@@ -266,8 +267,8 @@ public:
     std::uint32_t previewSlot(entt::entity screen);
     /** False: the show leaves too few render targets for all of it. */
     bool previewHasRoom() const;
-    /** Clips the preview gets wrong: they have one texture, and it is the program's. */
-    int clipsNotPreviewed() const;
+    /** Clips with another picture than the program's that the preview can't show (yet). */
+    int clipsNotPreviewed() const { return m_notPreviewed; }
     void showPreviewWindow(bool visible);
 
     /**
@@ -1269,6 +1270,7 @@ private:
         std::unordered_set<std::uint64_t> newClips;  // not in the held program
     };
     void publishPreview();                        // editor
+    std::vector<entt::entity> clipsWithOtherPicture() const;
     void drawPreview(std::chrono::nanoseconds work);  // show; `work` of this frame so far, no waiting
     TracyLockable(std::mutex, m_previewMutex);
     std::shared_ptr<const PreviewScene> m_previewScene;  // guarded by it
@@ -1279,6 +1281,8 @@ private:
     std::optional<std::chrono::steady_clock::time_point> m_previewAskedAt;
     bool m_previewing{false};
     bool m_previewSkip{false};
+    std::unique_ptr<PreviewDoubles> m_previewDoubles;
+    int  m_notPreviewed{0};
 
     void playFrom(HeldProgram* held);  // nullptr = the document
     void endHold();

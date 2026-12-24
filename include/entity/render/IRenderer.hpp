@@ -170,6 +170,8 @@ public:
     // While on, scheduled frees wait: a held program still shows those textures
     // (ADR-0031). Editor thread, like the frees themselves.
     virtual void       holdVideoTextureSlotFrees(bool /*hold*/) {}
+    // For a slot that the held program doesn't use.
+    virtual void       freeVideoTextureSlotDuringHold(uint32_t /*slot*/) {}
     // Returns the number of currently allocated video texture slots (including
     // pre-allocated but not yet freed). Useful for integration tests that
     // verify slot leak detection (AssertVideoTextureSlotsAllocated command).
