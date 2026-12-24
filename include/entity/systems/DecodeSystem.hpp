@@ -24,8 +24,6 @@ namespace bus { struct SceneSnapshot; }
 // Forward declarations
 class Timeline;
 class FrameCache;
-class DecodeBufferPool; // retained for backward-compat; callers that use
-                        // setBufferPool(DecodeBufferPool*) still compile
 
 /**
  * DecodeWorker - per-clip decode thread state.

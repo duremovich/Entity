@@ -140,8 +140,8 @@ bool WasapiDevice::renderUntilLost(Impl& impl) {
         // stop sending them.
         UINT32 padding = 0;
         HRESULT hr = impl.client->GetCurrentPadding(&padding);
-        if (hr == AUDCLNT_E_DEVICE_INVALIDATED) return true;
-        if (FAILED(hr) || waitResult != WAIT_OBJECT_0) continue;
+        if (FAILED(hr)) return true;  // invalidated, or the audio service is gone
+        if (waitResult != WAIT_OBJECT_0) continue;
 
         const UINT32 available = impl.bufferFrameCount - padding;
         if (available == 0) continue;
@@ -192,18 +192,23 @@ void WasapiDevice::run(std::promise<bool> initPromise) {
             std::cerr << "[WasapiDevice] Audio device lost; waiting for one to open"
                       << std::endl;
             publish(nullptr);
-            while (m_wanted.load() && !(impl = open(/*logFailure=*/false))) {
+            current = nullptr;
+            while (m_wanted.load() &&
+                   (m_noDevice.load() || !(impl = open(/*logFailure=*/false)))) {
                 WaitForSingleObject(static_cast<HANDLE>(m_renderEvent), 500);
             }
             if (!impl) break;
             current = impl.get();
             publish(std::move(impl));
+            m_reopens.fetch_add(1);
             std::cout << "[WasapiDevice] Audio device open again" << std::endl;
         }
 
         if (mmcssHandle) AvRevertMmThreadCharacteristics(mmcssHandle);
-        current->client->Stop();
-        publish(nullptr);
+        if (current) {
+            current->client->Stop();
+            publish(nullptr);
+        }
     }
 
     // RPC_E_CHANGED_MODE means somebody else initialised COM on this thread.

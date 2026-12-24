@@ -29,12 +29,14 @@ void LoopbackDevice::run() {
         double(kBlock) / m_sampleRate);
     auto next = std::chrono::steady_clock::now();
     while (m_running.load()) {
-        if (m_fill) m_fill(block.data(), kBlock);
-        {
-            std::lock_guard<std::mutex> lk(m_captureMutex);
-            m_capture.insert(m_capture.end(), block.begin(), block.end());
+        if (m_present.load()) {
+            if (m_fill) m_fill(block.data(), kBlock);
+            {
+                std::lock_guard<std::mutex> lk(m_captureMutex);
+                m_capture.insert(m_capture.end(), block.begin(), block.end());
+            }
+            m_framesPlayed.fetch_add(kBlock);
         }
-        m_framesPlayed.fetch_add(kBlock);
         next += std::chrono::duration_cast<
             std::chrono::steady_clock::duration>(period);
         std::this_thread::sleep_until(next);

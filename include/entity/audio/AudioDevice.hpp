@@ -28,6 +28,10 @@ public:
     // Total audio frames the device has presented since start(). This is
     // the master clock AudioRateSource reads. Monotonic while running.
     virtual uint64_t framesPlayed() const = 0;
+
+    // How often the device came back after going away. Nothing was played in
+    // between, so what was buffered for it is late.
+    virtual uint32_t reopens() const { return 0; }
 };
 
 } // namespace entity

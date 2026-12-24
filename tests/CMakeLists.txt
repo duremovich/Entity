@@ -446,6 +446,9 @@ entity_add_integration_test(compose_slot_reuse compose_slot_reuse.json)
 # #78, #130: loops play through, paused steps are followed.
 entity_add_integration_test(audio_loop_no_reseek audio_loop_no_reseek.json)
 
+# Sound is in step with the picture again after the audio device was gone.
+entity_add_integration_test(audio_device_returns audio_device_returns.json)
+
 # #130: replacing the media replaces the audio.
 entity_add_integration_test(audio_follows_media_swap audio_follows_media_swap.json)
 

@@ -26,6 +26,7 @@ void AudioEngine::stop() {
 }
 
 bool AudioEngine::running() const { return m_device && m_device->running(); }
+uint32_t AudioEngine::deviceReopens() const { return m_device ? m_device->reopens() : 0; }
 int  AudioEngine::sampleRate() const { return m_device ? m_device->sampleRate() : 48000; }
 
 void AudioEngine::fill(float* out, uint32_t frames) {

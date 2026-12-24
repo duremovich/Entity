@@ -774,7 +774,7 @@ private:
  *   UiCheck             {ref, checked=true}   set a checkbox state
  *   UiInputValue        {ref, value}          type into item; value is JSON
  *                                             number (int/float) or string
- *   UiMenuClick         {ref}                 e.g. "//MainMenuBar/File/Open"
+ *   UiMenuClick         {ref}                 e.g. "//DockSpace Window/File/Open"
  *   UiFocusWindow       {ref}                 raise window (pair with
  *                                             CaptureScreenshot fullWindow)
  *   UiAssertItemExists  {ref}                 fail if item path unresolvable
@@ -4900,6 +4900,24 @@ public:
     // the editor's wait deadline expires, producing 0 samples at the assert.
     Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
+};
+
+/**
+ * The LoopbackDevice goes away or comes back, like an unplugged interface.
+ * JSON: {"type":"SetAudioDevicePresent","present":false}
+ */
+class SetAudioDevicePresentCommand : public Command {
+public:
+    explicit SetAudioDevicePresentCommand(bool present) : m_present(present) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "SetAudioDevicePresent"; }
+    nlohmann::json toJson() const override {
+        return {{"type", "SetAudioDevicePresent"}, {"present", m_present}};
+    }
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    bool m_present;
 };
 
 /**

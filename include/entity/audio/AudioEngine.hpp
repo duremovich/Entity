@@ -24,6 +24,7 @@ public:
     AudioRateSource* rateSource() { return m_rateSource.get(); }
     AudioDevice*     device()     { return m_device.get(); }
     int sampleRate() const;
+    uint32_t deviceReopens() const;
 
     void  setMasterGain(float g) { m_masterGain.store(g); }
     float masterGain() const     { return m_masterGain.load(); }

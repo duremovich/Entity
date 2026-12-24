@@ -319,7 +319,8 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
                                                        currentTLFrame, tlFPS);
         const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
 
-        steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput);
+        steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput,
+                         m_audioEngine->deviceReopens());
     }
 
 
@@ -353,7 +354,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
 
 void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
                                    const WrapResult& at, int64_t nowNs, int rate,
-                                   double tlFPS, bool running) {
+                                   double tlFPS, bool running, uint32_t deviceReopens) {
     const FrameNumber loopFrame = loopPosition(at, effectivePlaybackLength(clip));
     const double fps = clip.framerate > 0.0 ? clip.framerate : 30.0;
     const int64_t expectedSample =
@@ -375,7 +376,8 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
     // small ones must not add up to an offset (#130).
     const bool stepped = !running && !w.lastRunning.load(std::memory_order_relaxed) &&
                          expectedSample != last;
-    if (first || trimmed || stepped ||
+    const bool reopened = w.deviceReopens.exchange(deviceReopens) != deviceReopens;
+    if (first || trimmed || stepped || reopened ||
         isAudioReposition(from, expectedSample, nowNs, rate, tlFPS,
                           audioLoopPeriod(clip.playbackMode, span.out - span.in))) {
         // Even if the previous seek is still pending: this one replaces it.
@@ -443,7 +445,8 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         const MappedMediaFrame m = mapToMediaFrameFromCatalogEx(
             ce, currentTLFrame, tlFPS, rateNowNs);
         const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
-        steerAudioWorker(*worker, clip, wrapped, nowNs, rate, tlFPS, shouldOutput);
+        steerAudioWorker(*worker, clip, wrapped, nowNs, rate, tlFPS, shouldOutput,
+                         m_audioEngine->deviceReopens());
     }
 }
 

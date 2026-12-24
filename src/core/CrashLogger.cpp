@@ -217,7 +217,7 @@ static struct {
     DWORD               threadId;
 } s_dumpJob = {};
 
-static bool runDumpHelper() {
+static bool spawnDumpHelper() {
     static wchar_t cmd[kMaxPathW + 160];
     _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
                  L"\"%s\" --write-crash-dump %lu %lu %llu %llu", s_exePathW,
@@ -244,7 +244,7 @@ static DWORD WINAPI dumpThreadMain(LPVOID) {
     for (;;) {
         WaitForSingleObject(s_dumpRequest, INFINITE);
         if (s_dumpQuit) return 0;
-        runDumpHelper();
+        spawnDumpHelper();
         CloseHandle(s_dumpJob.file);
         SetEvent(s_dumpDone);
     }

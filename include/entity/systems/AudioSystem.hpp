@@ -111,11 +111,13 @@ private:
     std::shared_ptr<AudioDecodeWorker> findWorker(entt::entity e) const;
 
     // Tell the worker where the picture is (`at`: source-local, wrapped); it
-    // seeks if that isn't where ordinary playback would have got to. `running`:
+    // seeks if that isn't where ordinary playback would have got to, or if the
+    // audio device was gone and the ring stood still. `running`:
     // the clip is playing. Touches only worker atomics, so the editor's update()
     // and the show thread's tickFromSnapshot can both call it, even overlapping.
     static void steerAudioWorker(AudioDecodeWorker& w, const Clip& clip, const WrapResult& at,
-                                 int64_t nowNs, int rate, double tlFPS, bool running);
+                                 int64_t nowNs, int rate, double tlFPS, bool running,
+                                 uint32_t deviceReopens);
 
     Timeline*              m_timeline{nullptr};
     AudioEngine*           m_audioEngine{nullptr};

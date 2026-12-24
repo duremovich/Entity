@@ -31,9 +31,13 @@ public:
     int  sampleRate() const override { return m_sampleRate; }
     int  channelCount() const override { return m_channels; }
     uint64_t framesPlayed() const override;
+    uint32_t reopens() const override { return m_reopens.load(); }
 
-    // Tests: act as if the device had gone away.
-    void loseDeviceForTest() { m_loseDevice.store(true); }
+    // Tests: act as if the device had gone away. `forGood`: and there is no other.
+    void loseDeviceForTest(bool forGood = false) {
+        m_noDevice.store(forGood);
+        m_loseDevice.store(true);
+    }
 
 private:
     struct Impl;
@@ -50,6 +54,8 @@ private:
     std::atomic<bool> m_wanted{false};  // between start() and stop()
     std::atomic<bool> m_open{false};    // there is a device right now
     std::atomic<bool> m_loseDevice{false};
+    std::atomic<bool> m_noDevice{false};
+    std::atomic<uint32_t> m_reopens{0};
     std::thread       m_thread;
     void*             m_renderEvent{nullptr};  // HANDLE; outlives m_thread
 

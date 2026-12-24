@@ -1,0 +1,19 @@
+{
+    "version": 1,
+    "description": "The audio device goes away for 2 s while a clip plays. The timeline goes on, so when the device is back the audio has to skip to where the picture is: the worker is sent to about frame 75 (0.5 s played + 2 s gone). It used to go on from where it stopped, 2 s late.",
+    "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/audio/tone_1khz.mov", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Play"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SetAudioDevicePresent", "present": false},
+        {"type": "WaitSeconds", "count": 2.0},
+        {"type": "ClearAudioCapture"},
+        {"type": "SetAudioDevicePresent", "present": true},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AssertAudioWorkerSeekFrame", "trackIndex": 0, "clipIndex": 0, "expected": 75, "tolerance": 15},
+        {"type": "AssertAudioCaptureRms", "minRms": 0.005},
+        {"type": "Exit"}
+    ]
+}

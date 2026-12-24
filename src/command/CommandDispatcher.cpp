@@ -481,6 +481,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("SetMasterMute",      SetMasterMuteCommand::fromJson);
 
     // Audio capture commands (integration tests)
+    registerFactory("SetAudioDevicePresent",       SetAudioDevicePresentCommand::fromJson);
     registerFactory("ClearAudioCapture",           ClearAudioCaptureCommand::fromJson);
     registerFactory("AssertAudioCaptureRms",       AssertAudioCaptureRmsCommand::fromJson);
     registerFactory("AssertAudioCaptureGoertzel",  AssertAudioCaptureGoertzelCommand::fromJson);

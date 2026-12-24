@@ -50,6 +50,7 @@ struct AudioDecodeWorker {
     std::atomic<int64_t>  lastMovedNs{0};  // see AudioSteerPoint::movedNs
     std::atomic<bool>     lastRunning{false};
     std::atomic<uint32_t> seekCount{0};
+    std::atomic<uint32_t> deviceReopens{0};  // AudioDevice::reopens() at the last steer
 
     // Cross-thread control.
     std::atomic<bool>    running{false};

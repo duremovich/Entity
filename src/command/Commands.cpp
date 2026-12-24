@@ -9193,6 +9193,16 @@ CommandPtr ClearAudioCaptureCommand::fromJson(const nlohmann::json&) {
     return std::make_unique<ClearAudioCaptureCommand>();
 }
 
+bool SetAudioDevicePresentCommand::execute(Engine& engine) {
+    auto* lb = getLoopback(engine);
+    if (lb) lb->setPresent(m_present);
+    return lb != nullptr;
+}
+
+CommandPtr SetAudioDevicePresentCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetAudioDevicePresentCommand>(j.value("present", true));
+}
+
 bool AssertAudioCaptureRmsCommand::execute(Engine& engine) {
     auto* lb = getLoopback(engine);
     if (!lb) {

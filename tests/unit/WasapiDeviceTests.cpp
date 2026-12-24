@@ -62,3 +62,15 @@ TEST(WasapiDevice, ClockSurvivesALostDeviceAndStop) {
     for (auto& t : readers) t.join();
     EXPECT_EQ(backwards, 0);
 }
+
+// Quitting while there is no device used the freed one.
+TEST(WasapiDevice, StopsWhileThereIsNoDevice) {
+    WasapiDevice device;
+    if (!device.start(48000, 2, {})) GTEST_SKIP() << "no audio output";
+    EXPECT_TRUE(waitFor([&] { return device.framesPlayed() > 2400; }));
+    device.loseDeviceForTest(/*forGood=*/true);
+    EXPECT_TRUE(waitFor([&] { return !device.running(); }));
+    device.stop();
+    EXPECT_FALSE(device.running());
+    EXPECT_EQ(device.reopens(), 0u);
+}
