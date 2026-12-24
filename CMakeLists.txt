@@ -330,6 +330,7 @@ target_sources(EntityMediaCore
         src/project/ProjectManager.cpp
         src/project/MediaVersioning.cpp
         src/project/ContentScanner.cpp
+        src/project/DirectoryWatcher.cpp
         src/project/RecentProjects.cpp
 
         # Command System

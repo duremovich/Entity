@@ -277,3 +277,92 @@ TEST_F(ContentScannerTest, StartStopLifecycle) {
     s.stop();
     EXPECT_FALSE(s.isRunning());
 }
+
+// #30: with the real thread. Changes are reported, not polled for.
+class ContentScannerWatchTest : public ContentScannerTest {
+protected:
+    void SetUp() override {
+        ContentScannerTest::SetUp();
+        scanner.start(m_root);
+        if (!scanner.isWatching()) GTEST_SKIP() << "no change reports for the temp folder";
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));  // nothing left to settle
+        scanner.drain();
+    }
+
+    /** Waits for the next delta; how long it took. */
+    std::chrono::milliseconds waitForDelta(ContentScanner::ScanDelta& out,
+                                           std::chrono::seconds timeout = std::chrono::seconds(10)) {
+        const auto start = std::chrono::steady_clock::now();
+        for (;;) {
+            const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start);
+            if (auto deltas = scanner.drain(); !deltas.empty()) {
+                out = deltas.front();
+                return took;
+            }
+            if (took > timeout) return took;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+
+    ContentScanner scanner;
+};
+
+TEST_F(ContentScannerWatchTest, ANewFileIsThereWithinASecond) {
+    writeFile("unsorted/dropped.mov", 1 << 20);
+    ContentScanner::ScanDelta d{};
+    const auto added = waitForDelta(d);
+    EXPECT_EQ(d.kind, ContentScanner::DeltaKind::Added);
+    EXPECT_EQ(d.relativePath, "content/unsorted/dropped.mov");
+    // About 250 ms on an idle machine. Polling needs 2 s at the very least.
+    EXPECT_LT(added.count(), 1500);
+
+    deleteFile("unsorted/dropped.mov");
+    const auto removed = waitForDelta(d);
+    EXPECT_EQ(d.kind, ContentScanner::DeltaKind::Removed);
+    EXPECT_LT(removed.count(), 1500);
+    RecordProperty("addedMs", static_cast<int>(added.count()));
+    std::cout << "added after " << added.count() << " ms, removed after " << removed.count()
+              << " ms" << std::endl;
+}
+
+TEST_F(ContentScannerWatchTest, AFileIsNotReportedWhileItIsBeingWritten) {
+    const fs::path p = m_root / "content" / "copying.mov";
+    {
+        std::ofstream f(p, std::ios::binary);
+        const std::string chunk(64 * 1024, 'x');
+        for (int i = 0; i < 12; ++i) {  // about 1.2 s
+            f << chunk << std::flush;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            EXPECT_TRUE(scanner.drain().empty()) << "after chunk " << i;
+        }
+    }
+    ContentScanner::ScanDelta d{};
+    waitForDelta(d);
+    EXPECT_EQ(d.relativePath, "content/copying.mov");
+}
+
+// A subfolder that didn't exist when the watch began.
+TEST_F(ContentScannerWatchTest, FoldersMadeLaterAreWatched) {
+    fs::create_directories(m_root / "objects" / "new");
+    std::ofstream(m_root / "objects" / "new" / "cube.obj") << "v 0 0 0\n";
+    ContentScanner::ScanDelta d{};
+    EXPECT_LT(waitForDelta(d).count(), 1500);
+    EXPECT_EQ(d.relativePath, "objects/new/cube.obj");
+    EXPECT_EQ(d.source, ContentScanner::DeltaSource::Object);
+}
+
+TEST(DirectoryWatcher, KnowsNetworkDrives) {
+    EXPECT_FALSE(entity::DirectoryWatcher::isOnNetworkDrive(fs::temp_directory_path()));
+#ifdef _WIN32
+    EXPECT_TRUE(entity::DirectoryWatcher::isOnNetworkDrive("//server.invalid/share/show"));
+#endif
+}
+
+TEST(DirectoryWatcher, AnInterruptBeforeTheWaitCounts) {
+    entity::DirectoryWatcher w;
+    w.interrupt();
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(w.wait(std::chrono::seconds(5)));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+}

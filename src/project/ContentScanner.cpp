@@ -66,13 +66,6 @@ std::string toRelativeForward(const fs::path& abs, const fs::path& projectRoot) 
     return s;
 }
 
-std::int64_t toUnix(fs::file_time_type ftt) {
-    using namespace std::chrono;
-    auto sys = time_point_cast<system_clock::duration>(
-        ftt - fs::file_time_type::clock::now() + system_clock::now());
-    return duration_cast<seconds>(sys.time_since_epoch()).count();
-}
-
 bool extInSet(const std::string& lowerWithDot,
               const std::unordered_set<std::string>& set) {
     return set.find(lowerWithDot) != set.end();
@@ -113,14 +106,20 @@ void ContentScanner::start(const fs::path& projectRoot) {
         m_queue.clear();
     }
     m_stop.store(false, std::memory_order_release);
+    m_watching = m_watcher.open(projectRoot, {L"content", L"objects", L"effects"});
+    if (!m_watching) {
+        std::cout << "[ContentScanner] No change reports for this folder; polling every "
+                  << m_pollInterval.count() << " ms" << std::endl;
+    }
     m_thread = std::thread([this]() { runLoop(); });
 }
 
 void ContentScanner::stop() {
     if (!m_thread.joinable()) return;
     m_stop.store(true, std::memory_order_release);
-    m_cv.notify_one();
+    m_watcher.interrupt();
     m_thread.join();
+    m_watcher.close();
 }
 
 void ContentScanner::setPollIntervalForTesting(std::chrono::milliseconds interval) {
@@ -145,16 +144,35 @@ void ContentScanner::enqueue(ScanDelta d) {
 
 void ContentScanner::runLoop() {
     tracy::SetThreadName("ContentScanner");
+    using namespace std::chrono;
+    // A file is settled when two scans at least this far apart find the same
+    // (size, mtime).
+    constexpr milliseconds kSettle{200};
+    constexpr milliseconds kLostReport{seconds(30)};
+    milliseconds             retry = kSettle;
+    milliseconds             scanTime{0};
+    steady_clock::time_point lastScan;
     while (!m_stop.load(std::memory_order_acquire)) {
-        // Sleep first so callers that just want a single scan can use
-        // tickForTesting + start/stop without racing.
-        {
-            std::unique_lock<std::mutex> lk(m_cvMutex);
-            m_cv.wait_for(lk, m_pollInterval, [this]() {
-                return m_stop.load(std::memory_order_acquire);
-            });
+        if (!m_watching) {
+            m_watcher.wait(m_pollInterval);
+        } else if (lastScan != steady_clock::time_point{}) {
+            const bool unsettled = hasUnsettledFiles();
+            if (m_watcher.wait(unsettled ? retry : kLostReport)) {
+                retry = kSettle;
+                // A long copy reports changes all the time. Don't scan all the
+                // time: in a huge folder, a tenth of it at most.
+                const auto next = lastScan + std::max(kSettle, scanTime * 10);
+                while (steady_clock::now() < next && !m_stop.load(std::memory_order_acquire)) {
+                    m_watcher.wait(ceil<milliseconds>(next - steady_clock::now()));
+                }
+            } else {
+                // Some files never settle: one that is playing can't be opened
+                // exclusively.
+                retry = std::min(retry * 2, m_pollInterval);
+            }
         }
         if (m_stop.load(std::memory_order_acquire)) break;
+        const auto scanStart = steady_clock::now();
         // Exception barrier: an uncaught throw on this thread would call
         // std::terminate. Log and try again on the next poll.
         try {
@@ -166,7 +184,14 @@ void ContentScanner::runLoop() {
             std::cerr << "[ContentScanner] scan failed (unknown exception), "
                          "will retry next poll" << std::endl;
         }
+        lastScan = steady_clock::now();
+        scanTime = duration_cast<milliseconds>(lastScan - scanStart);
     }
+}
+
+bool ContentScanner::hasUnsettledFiles() const {
+    return std::any_of(m_files.begin(), m_files.end(),
+                       [](const auto& file) { return !file.second.reported; });
 }
 
 bool ContentScanner::shouldSkipDir(const fs::path& dirname) const {
@@ -276,7 +301,7 @@ void ContentScanner::scanRoot(const WatchRoot& root,
             if (statEc) continue;
             auto ftt = fs::last_write_time(entry.path(), statEc);
             if (statEc) continue;
-            st.mtimeUnix = toUnix(ftt);
+            st.mtime = ftt.time_since_epoch().count();
             seen.emplace(rel, st);
         } catch (const std::exception& e) {
             std::cerr << "[ContentScanner] skipping entry: " << e.what() << std::endl;
@@ -308,7 +333,7 @@ void ContentScanner::doScan() {
         }
         FileState& known = knownIt->second;
         if (known.sizeBytes == currentStat.sizeBytes &&
-            known.mtimeUnix == currentStat.mtimeUnix) {
+            known.mtime == currentStat.mtime) {
             // Stable for another tick.
             known.stableTicks = std::min(known.stableTicks + 1, 1000);
             if (!known.reported && known.stableTicks >= 2) {
@@ -325,7 +350,7 @@ void ContentScanner::doScan() {
         } else {
             // Size or mtime changed — file is being rewritten. Reset.
             known.sizeBytes  = currentStat.sizeBytes;
-            known.mtimeUnix  = currentStat.mtimeUnix;
+            known.mtime      = currentStat.mtime;
             known.stableTicks = 1;
             // Media/Object: if we'd previously reported Added, don't
             // re-emit; the existing entry will pick up the new content

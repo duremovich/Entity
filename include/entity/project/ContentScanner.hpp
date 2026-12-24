@@ -1,13 +1,15 @@
 #pragma once
 
 /**
- * ContentScanner — periodic poll of a project's `content/` and
+ * ContentScanner — watches a project's `content/` and
  * `objects/` folders for files added/removed by external tools
  * (FreeFileSync, rsync, robocopy, plain Explorer drag-drop).
  *
  * Design choices (#27):
- *   - Single persistent worker thread on a CV-based 2s wait_for. No
- *     per-task threading, no std::async churn.
+ *   - Single persistent worker thread. It scans when Windows reports a
+ *     change (#30, DirectoryWatcher), shortly after that again until every
+ *     file is settled, and every 30 s in case a report got lost. On a network
+ *     drive, where the reports can't be relied on, it scans every 2 s.
  *   - Walks two roots under the project: `content/` (media files —
  *     .mov, .mp4, .png, …) and `objects/` (3D models — currently
  *     `.obj` only). Each walk uses its own extension whitelist; deltas
@@ -17,10 +19,8 @@
  *   - Whitelist of relevant extensions per root; non-whitelisted files
  *     are ignored entirely (no point surfacing .json sidecars in the
  *     MediaBin or .mtl files in the ModelBin).
- *   - Three-signal stable-write gate: a discovered file must have
- *     unchanged `(size, mtime)` for two consecutive ticks AND open for
- *     read with no sharing AND live in a directory whose own mtime
- *     hasn't changed this tick.
+ *   - Stable-write gate: a discovered file must have unchanged
+ *     `(size, mtime)` for two consecutive scans, 200 ms or more apart, AND open for read with no sharing.
  *   - Worker emits `ScanDelta`s into a mutex-protected queue. ALL
  *     library mutation happens on the main thread by draining the
  *     queue from `Engine::update`.
@@ -30,8 +30,10 @@
  * against existing entries before calling `addMediaFile` / `addObjectFile`.
  */
 
+#include "entity/project/DirectoryWatcher.hpp"
+
 #include <atomic>
-#include <condition_variable>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -79,7 +81,7 @@ public:
     ContentScanner& operator=(const ContentScanner&) = delete;
 
     /**
-     * Start the worker thread polling `<projectRoot>/content/` (media)
+     * Start the worker thread watching `<projectRoot>/content/` (media)
      * and `<projectRoot>/objects/` (3D models). If the scanner is
      * already running, it is stopped first. Calling with an empty path
      * is equivalent to `stop()`.
@@ -100,9 +102,12 @@ public:
     /**
      * Run one scan synchronously on the *calling* thread. Used by tests
      * to drive the scanner deterministically without relying on the
-     * 2-second timer. Production code should not call this.
+     * timer. Production code should not call this.
      */
     void tickForTesting();
+
+    /** Whether changes are reported, or found by polling. Valid after start(). */
+    bool isWatching() const noexcept { return m_watching; }
 
     /** Configure the polling interval (default 2s). For tests. */
     void setPollIntervalForTesting(std::chrono::milliseconds interval);
@@ -123,7 +128,7 @@ private:
     struct FileState {
         DeltaSource  source{DeltaSource::Media};
         std::int64_t sizeBytes{0};
-        std::int64_t mtimeUnix{0};
+        std::int64_t mtime{0};        // file clock ticks
         int          stableTicks{0};  // increments while (size, mtime) unchanged; gate at 2
         bool         reported{false}; // true once Added has been emitted
     };
@@ -136,6 +141,8 @@ private:
 
     void runLoop();
     void doScan();
+    /** Files that wait at the stable-write gate. */
+    bool hasUnsettledFiles() const;
     void scanRoot(const WatchRoot& root,
                   std::unordered_map<std::string, FileState>& seen);
 
@@ -150,8 +157,8 @@ private:
 
     std::thread             m_thread;
     std::atomic<bool>       m_stop{false};
-    std::condition_variable m_cv;
-    std::mutex              m_cvMutex;
+    bool                    m_watching{false};
+    DirectoryWatcher        m_watcher;
     std::chrono::milliseconds m_pollInterval{std::chrono::seconds(2)};
 
     // Worker-thread-only state. Keyed by project-relative path (which
