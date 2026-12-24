@@ -11,7 +11,6 @@
 #include "entity/ui/NoticeCenter.hpp"
 #include <entt/entt.hpp>
 #include <atomic>
-#include <deque>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -639,8 +638,6 @@ public:
                                bool transcode,
                                bool rememberStorage,
                                bool rememberTranscode);
-    /** Don't import this one after all. */
-    void cancelPendingImport();
 
     // --- Pending media duplicate (file-already-exists prompt) -----------
     //
@@ -698,7 +695,6 @@ public:
     void resolvePendingObjectImport(ImportMode mode,
                                     const std::string& subfolder,
                                     bool rememberStorage);
-    void cancelPendingObjectImport();
 
     // --- Pending object duplicate (file-already-exists prompt) ----------
     //
@@ -1625,9 +1621,7 @@ private:
 
     // Set when onVideoFileSelected runs into a non-HAP source with policy =
     // Ask. MediaBinWindow renders a modal; resolvePendingImport() clears it.
-    // The files after the first wait for their turn.
-    std::deque<PendingImport> m_pendingImports;
-    void clearPendingImports();
+    std::optional<PendingImport> m_pendingImport;
 
     // Set when resolvePendingImport notices the chosen Copy target
     // collides with an existing file. MediaBinWindow renders the
@@ -1637,8 +1631,10 @@ private:
 
     // Set when onModelFileSelected sees Settings::importStoragePolicy = Ask.
     // ModelBinWindow renders the unified Copy/Link modal;
-    // resolvePendingObjectImport() clears it.
-    std::deque<PendingObjectImport> m_pendingObjectImports;
+    // resolvePendingObjectImport() clears it. Same single-pending-decision
+    // pattern as PendingImport — additional drops while one is pending are
+    // dropped with a log line.
+    std::optional<PendingObjectImport> m_pendingObjectImport;
 
     // Set when resolvePendingObjectImport notices the chosen Copy target
     // collides with an existing file. ModelBinWindow renders the second

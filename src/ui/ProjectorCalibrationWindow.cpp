@@ -522,7 +522,7 @@ void ProjectorCalibrationWindow::renderScenePane(ImVec2 panePos, ImVec2 paneSize
     // Hint text
     dl->AddText(ImVec2(panePos.x + 6, panePos.y + 6),
                 IM_COL32(180, 180, 180, 200),
-                "3D Scene — click mesh to pick point");
+                "3D Scene - click mesh to pick point");
 
     // Orbit camera — buttons gated by IsItemActive (drag started in this pane).
     ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -744,7 +744,7 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
 
     dl->AddText(ImVec2(panePos.x + 6, panePos.y + 6),
                 IM_COL32(180,180,180,200),
-                "Projector Output — drag crosshairs to align");
+                "Projector Output - drag crosshairs to align");
 
     // Interaction: drag active crosshair (mouse gated by InvisibleButton state).
     // Drags use viewSize (projector UV space), not paneSize, so 1 UV unit = 1
@@ -866,7 +866,7 @@ void ProjectorCalibrationWindow::renderPointsTable() {
 
             ImGui::TableSetColumnIndex(1);
             if (pt.sourceScreen == entt::null) {
-                ImGui::TextDisabled("—");
+                ImGui::TextDisabled("-");
             } else if (reg.valid(pt.sourceScreen) &&
                        reg.all_of<Screen>(pt.sourceScreen)) {
                 const auto& sname = reg.get<Screen>(pt.sourceScreen).name;
@@ -920,7 +920,7 @@ void ProjectorCalibrationWindow::renderPointsTable() {
     // that referenced it are now stale; one click drops them.
     if (orphanCount > 0) {
         ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.4f, 1.0f),
-                           "%d orphan point%s — source screen no longer targeted.",
+                           "%d orphan point%s - source screen no longer targeted.",
                            orphanCount, orphanCount == 1 ? "" : "s");
         ImGui::SameLine();
         char btn[48];
@@ -974,7 +974,7 @@ void ProjectorCalibrationWindow::renderSolveBar() {
     ImGui::SameLine();
     ImGui::Checkbox("Lock FOV", &m_lockFov);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Don't optimize the projector FOV — use the value\n"
+        ImGui::SetTooltip("Don't optimize the projector FOV - use the value\n"
                           "currently set on the Projector component (set it from\n"
                           "the manufacturer spec before solving).");
     }
@@ -982,7 +982,7 @@ void ProjectorCalibrationWindow::renderSolveBar() {
     ImGui::Checkbox("Lock Distortion", &m_lockDistortion);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Don't fit lens distortion (k1, k2). Useful when the projector\n"
-                          "lens is a clean pinhole, or when you have few points (≤7) and\n"
+                          "lens is a clean pinhole, or when you have few points (<=7) and\n"
                           "the per-point error column shows distortion is fitting noise\n"
                           "instead of real lens behavior.");
     }
@@ -1299,7 +1299,7 @@ void ProjectorCalibrationWindow::applyResult() {
         !std::isfinite(r.rotationEuler.x) || !std::isfinite(r.rotationEuler.y) || !std::isfinite(r.rotationEuler.z) ||
         !std::isfinite(r.fovDegrees) ||
         !std::isfinite(r.distortionK1) || !std::isfinite(r.distortionK2)) {
-        std::cout << "[Calibration] Apply REJECTED — solver returned non-finite values\n";
+        std::cout << "[Calibration] Apply REJECTED - solver returned non-finite values\n";
         return;
     }
 
@@ -1325,15 +1325,15 @@ void ProjectorCalibrationWindow::applyResult() {
               << "  rot=(" << r.rotationEuler.x << ", " << r.rotationEuler.y << ", " << r.rotationEuler.z << ")"
               << "  fov=" << proj.fovDegrees
               << "  k1=" << r.distortionK1 << "  k2=" << r.distortionK2
-              << "  | Δpos=(" << (r.position.x - oldPos.x)
+              << "  | dpos=(" << (r.position.x - oldPos.x)
               << ", " << (r.position.y - oldPos.y)
               << ", " << (r.position.z - oldPos.z) << ")"
-              << "  Δrot=(" << (r.rotationEuler.x - oldRot.x)
+              << "  drot=(" << (r.rotationEuler.x - oldRot.x)
               << ", " << (r.rotationEuler.y - oldRot.y)
               << ", " << (r.rotationEuler.z - oldRot.z) << ")"
-              << "  Δfov=" << (proj.fovDegrees - oldFov)
-              << "  Δk1=" << (r.distortionK1 - oldK1)
-              << "  Δk2=" << (r.distortionK2 - oldK2)
+              << "  dfov=" << (proj.fovDegrees - oldFov)
+              << "  dk1=" << (r.distortionK1 - oldK1)
+              << "  dk2=" << (r.distortionK2 - oldK2)
               << "  RMS=" << r.rmsErrorPixels << "px\n";
 }
 

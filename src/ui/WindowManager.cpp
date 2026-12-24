@@ -247,6 +247,9 @@ void WindowManager::render() {
         }
     }
 
+    // Also of hidden windows: an import waits for its answer.
+    for (auto& window : m_windows) window->renderModals();
+
     // Preferences modal — rendered last so it draws over the dockspace + windows.
     // No-op when not open; cheap to call every frame.
     m_settingsWindow.render();
@@ -329,7 +332,7 @@ void WindowManager::renderSaveBundleModal() {
         if (ImGui::InputText("##bundle-name", nameBuf, sizeof(nameBuf))) {
             m_saveBundleName = nameBuf;
         }
-        ImGui::TextDisabled("Letters, numbers, dashes — no path separators.");
+        ImGui::TextDisabled("Letters, numbers, dashes - no path separators.");
         ImGui::Spacing();
 
         ImGui::Text("Parent Directory");
@@ -692,7 +695,7 @@ void WindowManager::activateWorkspace(const std::string& name) {
     Workspace* target = findWorkspace(name);
     if (!target) {
         std::cerr << "[Workspaces] Unknown workspace '" << name
-                  << "' — falling back to Default" << std::endl;
+                  << "' - falling back to Default" << std::endl;
         target = findWorkspace("Default");
         if (!target) return;  // WorkspaceStore guarantees Default; defensive
     }
@@ -812,7 +815,10 @@ void WindowManager::resetActiveWorkspace() {
         m_floatingWindows.clear();
         m_pendingUndock.clear();
         m_pendingDock.clear();
-        for (auto& window : m_windows) window->setVisible(true);
+        for (auto& window : m_windows) {
+            const auto it = m_defaultVisibility.find(window->getName());
+            window->setVisible(it == m_defaultVisibility.end() || it->second);
+        }
     } else {
         // User-created: re-load from disk to discard any unsaved tweaks.
         auto fresh = WorkspaceStore::loadAll();
@@ -925,7 +931,7 @@ void WindowManager::renderWorkspaceDeleteModal() {
                                ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped(
             "Delete workspace '%s'? This cannot be undone. The current "
-            "window arrangement is unaffected — only the saved layout "
+            "window arrangement is unaffected - only the saved layout "
             "is removed.",
             m_workspaceDeleteTarget.c_str());
 
@@ -1059,7 +1065,7 @@ void WindowManager::renderMenuBar() {
                 ImGui::SetTooltip(
                     "Creates any missing canonical project subdirectories\n"
                     "(content/unsorted/, presets/, objects/, exports/,\n"
-                    " snapshots/, .cache/thumbnails/). Idempotent — safe\n"
+                    " snapshots/, .cache/thumbnails/). Idempotent - safe\n"
                     "to run on a fully-formed project.");
             }
 
@@ -1144,6 +1150,7 @@ void WindowManager::renderMenuBar() {
                 bool visible = window->isVisible();
                 if (ImGui::MenuItem(window->getName(), nullptr, &visible)) {
                     window->setVisible(visible);
+                    ImGui::GetIO().WantSaveIniSettings = true;
                 }
             }
 
@@ -1179,6 +1186,7 @@ void WindowManager::renderMenuBar() {
             // Layout lock toggle
             if (ImGui::MenuItem(m_layoutLocked ? "Unlock Layout" : "Lock Layout", "Ctrl+L")) {
                 m_layoutLocked = !m_layoutLocked;
+                ImGui::GetIO().WantSaveIniSettings = true;
                 std::cout << "Layout " << (m_layoutLocked ? "locked" : "unlocked") << std::endl;
             }
             if (ImGui::IsItemHovered()) {

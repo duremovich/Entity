@@ -119,6 +119,7 @@ private:
     // ensures we frame on first render once the engine has any Screens.
     bool m_pendingAutoFrame{false};
     bool m_didInitialFrame{false};
+    std::uint32_t m_framedProject{0};  // Engine::projectsClosed() then
 
     static constexpr float MIN_2D_ZOOM = 0.1f;
     static constexpr float MAX_2D_ZOOM = 16.0f;

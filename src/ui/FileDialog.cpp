@@ -197,7 +197,7 @@ FileDialogTask::~FileDialogTask() {
             // std::terminate, and let the OS reclaim the thread on
             // process exit.
             std::cerr << "[FileDialog] Worker thread still running at task "
-                         "shutdown — detaching" << std::endl;
+                         "shutdown - detaching" << std::endl;
             m_thread.detach();
         } else {
             m_thread.join();

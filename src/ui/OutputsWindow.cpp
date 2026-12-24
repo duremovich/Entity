@@ -390,6 +390,11 @@ void OutputsWindow::handleInteraction(const ImVec2& canvasPos, const ImVec2& can
     bool inCanvas = mousePos.x >= canvasPos.x && mousePos.x < canvasPos.x + canvasSize.x &&
                     mousePos.y >= canvasPos.y && mousePos.y < canvasPos.y + canvasSize.y;
 
+    // Also when released outside, or the next click would go on with the drag.
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        m_draggingCorner = -1;
+        m_isDraggingSurface = false;
+    }
     if (!inCanvas) {
         return;
     }
@@ -419,14 +424,8 @@ void OutputsWindow::handleInteraction(const ImVec2& canvasPos, const ImVec2& can
         }
     }
 
-    // Handle mouse release
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        m_draggingCorner = -1;
-        m_isDraggingSurface = false;
-    }
-
-    // Handle mouse click
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    // Handle mouse click, unless another window lies on top
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered()) {
         bool foundCorner = false;
 
         // First check if clicking a corner handle of selected surface
@@ -519,7 +518,7 @@ entt::entity OutputsWindow::createSurface(const std::string& name) {
         }
     } else {
         std::cout << "[OutputsWindow] Surface '" << name
-                  << "' has no selected output — defaulting to output 0" << std::endl;
+                  << "' has no selected output - defaulting to output 0" << std::endl;
     }
 
     std::cout << "[OutputsWindow] Created surface: " << name << " (entity=" << static_cast<uint32_t>(entity) << ")" << std::endl;
@@ -902,7 +901,7 @@ void OutputsWindow::renderOutputsPanel() {
                 if (ImGui::InputText("View##out", viewBuf, sizeof(viewBuf))) {
                     output->ocioView = viewBuf;
                 }
-                ImGui::TextDisabled("OCIO config not loaded — dropdowns disabled.");
+                ImGui::TextDisabled("OCIO config not loaded - dropdowns disabled.");
             }
 
             entity::ui::SliderFloat("Gamma trim##out", &output->gamma, 0.5f, 2.5f);

@@ -128,3 +128,28 @@ TEST(ProjectorProjection, TheWarpPutsPointsWhereTheyWereMeasured) {
     EXPECT_TRUE(ResidualWarp().empty());
     expectNear(ResidualWarp().apply({0.3f, 0.4f}), {0.3f, 0.4f}, 0.0f);
 }
+
+// A click on the stage takes what is in front, not what was made last.
+TEST(StageHitTest, TellsHowFarAway) {
+    Stage3DRenderer stage;
+    Camera camera;
+    camera.position = {0.0f, 0.0f, 10.0f};
+    camera.target   = {0.0f, 0.0f, 0.0f};
+    stage.setCamera(camera);
+    const ImVec2 at(800, 450), size(1600, 900);
+    const auto hit = [&](ImVec2 mouse, float z) {
+        return stage.hitTest(mouse, ImVec2(0, 0), size, {0, 0, z}, {0, 0, 0}, {1, 1, 1}, nullptr);
+    };
+    ASSERT_TRUE(hit(at, 0.0f) && hit(at, 4.0f));
+    EXPECT_NEAR(*hit(at, 0.0f), 10.0f, 0.01f);
+    EXPECT_NEAR(*hit(at, 4.0f), 6.0f, 0.01f);
+    EXPECT_FALSE(hit(ImVec2(5, 5), 0.0f));
+    EXPECT_FALSE(hit(at, 20.0f)) << "behind the camera";
+    // Turned: the left edge is farther away than the middle.
+    const auto turned = [&](float x) {
+        return stage.hitTest(ImVec2(x, 450), ImVec2(0, 0), size, {0, 0, 0}, {0, 45, 0}, {1, 1, 1},
+                             nullptr);
+    };
+    ASSERT_TRUE(turned(780) && turned(820));
+    EXPECT_GT(std::abs(*turned(780) - *turned(820)), 0.05f);
+}

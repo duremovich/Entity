@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 namespace entity {
 
@@ -107,6 +108,12 @@ private:
     // affordance later — currently unused but reserved so right-click
     // context menus in v2 don't churn the API).
     int m_hoveredRecent{-1};
+
+    // Whether each recent project still exists. Asked on another thread: for a
+    // network drive that is gone the answer takes many seconds.
+    struct Existence;
+    std::unordered_map<std::string, std::shared_ptr<Existence>> m_existence;
+    bool isMissing(const std::string& path);
 
     std::unique_ptr<ui::FileDialogTask>            m_pendingDialog;
     std::function<void(std::filesystem::path)>     m_pendingDialogCallback;

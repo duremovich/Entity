@@ -77,7 +77,7 @@ std::vector<Workspace> loadAll(const std::filesystem::path& path) {
     std::ifstream in(path);
     if (!in.is_open()) {
         std::cerr << "[Workspaces] Could not open " << path
-                  << " — falling back to Default" << std::endl;
+                  << " - falling back to Default" << std::endl;
         result.push_back(defaultWorkspace());
         return result;
     }
@@ -86,8 +86,13 @@ std::vector<Workspace> loadAll(const std::filesystem::path& path) {
     try {
         in >> j;
     } catch (const std::exception& e) {
+        // The next save overwrites it: keep what was in there.
+        in.close();
+        std::filesystem::path kept = path;
+        kept += ".bad";
+        std::filesystem::copy_file(path, kept, std::filesystem::copy_options::overwrite_existing, ec);
         std::cerr << "[Workspaces] Corrupt JSON at " << path
-                  << " (" << e.what() << ") — falling back to Default" << std::endl;
+                  << " (" << e.what() << ") - falling back to Default" << std::endl;
         result.push_back(defaultWorkspace());
         return result;
     }

@@ -192,6 +192,10 @@ void ScreensWindow::render() {
                 entt::entity newEntity = registry.create();
                 registry.emplace<Projector>(newEntity, proj);
                 Projector& newProj = registry.get<Projector>(newEntity);
+                // The output stays with the original, and so does what was measured on it.
+                newProj.linkedOutput = entt::null;
+                newProj.isCalibrated = false;
+                newProj.calibrationPoints.clear();
                 newProj.name = makeUniqueComponentName<Projector>(registry, proj.name + " Copy");
                 if (timeline) {
                     timeline->setSelectedProjector(newEntity);

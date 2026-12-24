@@ -596,65 +596,57 @@ void Stage3DRenderer::handleInput(ImVec2 mousePos, ImVec2 screenPos, ImVec2 scre
     }
 }
 
-bool Stage3DRenderer::hitTestScreen(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
-                                     const glm::vec3& position, const glm::vec3& rotation,
-                                     const glm::vec3& scale, const MeshData* mesh) const {
-    glm::mat4 transform = glm::mat4(1.0f);
-    transform = glm::translate(transform, glm::vec3(position.x, position.y, position.z));
+std::optional<float> Stage3DRenderer::hitTest(ImVec2 mousePos, ImVec2 renderPos,
+                                               ImVec2 renderSize, const glm::vec3& position,
+                                               const glm::vec3& rotation, const glm::vec3& scale,
+                                               const MeshData* mesh) const {
+    glm::mat4 transform = glm::translate(glm::mat4(1.0f), position);
     transform = glm::rotate(transform, glm::radians(rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
     transform = glm::rotate(transform, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
     transform = glm::rotate(transform, glm::radians(rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+    transform = glm::scale(transform, scale);
 
-    auto cross2D = [](ImVec2 o, ImVec2 a, ImVec2 p) {
-        return (a.x - o.x) * (p.y - o.y) - (a.y - o.y) * (p.x - o.x);
+    const glm::mat4 view = m_camera.getViewMatrix();
+    struct Corner {
+        ImVec2 at;
+        float  distance;  // along the view direction
+    };
+    const auto project = [&](const glm::vec3& p) {
+        const glm::vec3 world(transform * glm::vec4(p, 1.0f));
+        return Corner{projectPoint(world, renderPos, renderSize),
+                      -(view * glm::vec4(world, 1.0f)).z};
+    };
+    std::optional<float> nearest;
+    const auto test = [&](const Corner& a, const Corner& b, const Corner& c) {
+        if (a.distance <= 0.001f || b.distance <= 0.001f || c.distance <= 0.001f) return;
+        const auto cross = [&](ImVec2 o, ImVec2 p) {
+            return (p.x - o.x) * (mousePos.y - o.y) - (p.y - o.y) * (mousePos.x - o.x);
+        };
+        const float ab = cross(a.at, b.at), bc = cross(b.at, c.at), ca = cross(c.at, a.at);
+        const float sum = ab + bc + ca;
+        if (sum == 0.0f || ab / sum < 0.0f || bc / sum < 0.0f || ca / sum < 0.0f) return;
+        // 1/distance is what is linear on the screen.
+        const float distance =
+            sum / (bc / a.distance + ca / b.distance + ab / c.distance);
+        if (!nearest || distance < *nearest) nearest = distance;
     };
 
     if (mesh && mesh->isValid()) {
-        glm::mat4 meshTransform = glm::scale(transform, scale);
-        for (size_t i = 0; i + 2 < mesh->indices.size(); i += 3) {
-            ImVec2 pts[3];
-            bool valid = true;
-            for (int j = 0; j < 3; ++j) {
-                const auto& v = mesh->vertices[mesh->indices[i + j]];
-                glm::vec4 world = meshTransform * glm::vec4(v.position[0], v.position[1], v.position[2], 1.0f);
-                pts[j] = projectPoint(glm::vec3(world), renderPos, renderSize);
-                if (pts[j].x < 0.0f && pts[j].y < 0.0f) { valid = false; break; }
-            }
-            if (!valid) continue;
-            float d0 = cross2D(pts[0], pts[1], mousePos);
-            float d1 = cross2D(pts[1], pts[2], mousePos);
-            float d2 = cross2D(pts[2], pts[0], mousePos);
-            if ((d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0))
-                return true;
+        for (std::size_t i = 0; i + 2 < mesh->indices.size(); i += 3) {
+            const auto corner = [&](std::size_t k) {
+                const auto& p = mesh->vertices[mesh->indices[i + k]].position;
+                return project({p[0], p[1], p[2]});
+            };
+            test(corner(0), corner(1), corner(2));
         }
-        return false;
+        return nearest;
     }
-
-    // Flat quad path
-    float hw = screenWidth * 0.5f * scale.x;
-    float hh = screenHeight * 0.5f * scale.y;
-
-    auto tp = [&](const glm::vec3& p) {
-        return glm::vec3(transform * glm::vec4(p, 1.0f));
-    };
-
-    ImVec2 sc[4] = {
-        projectPoint(tp(glm::vec3(-hw,  hh, 0)), renderPos, renderSize),
-        projectPoint(tp(glm::vec3( hw,  hh, 0)), renderPos, renderSize),
-        projectPoint(tp(glm::vec3( hw, -hh, 0)), renderPos, renderSize),
-        projectPoint(tp(glm::vec3(-hw, -hh, 0)), renderPos, renderSize),
-    };
-
-    for (int i = 0; i < 4; ++i) {
-        if (sc[i].x < 0 && sc[i].y < 0) return false;
-    }
-
-    float c0 = cross2D(sc[0], sc[1], mousePos);
-    float c1 = cross2D(sc[1], sc[2], mousePos);
-    float c2 = cross2D(sc[2], sc[3], mousePos);
-    float c3 = cross2D(sc[3], sc[0], mousePos);
-    return (c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) ||
-           (c0 <= 0 && c1 <= 0 && c2 <= 0 && c3 <= 0);
+    const float  hw = screenWidth * 0.5f, hh = screenHeight * 0.5f;
+    const Corner c0 = project({-hw, hh, 0}), c1 = project({hw, hh, 0});
+    const Corner c2 = project({hw, -hh, 0}), c3 = project({-hw, -hh, 0});
+    test(c0, c1, c2);
+    test(c0, c2, c3);
+    return nearest;
 }
 
 void Stage3DRenderer::drawProp(ImDrawList* drawList, ImVec2 screenPos, ImVec2 screenSize,
@@ -692,42 +684,6 @@ void Stage3DRenderer::drawProp(ImDrawList* drawList, ImVec2 screenPos, ImVec2 sc
         drawList->AddText(ImVec2(origin.x - ts.x * 0.5f, origin.y + r + 2.0f),
                           IM_COL32(150, 150, 150, fadeAlpha(200)), txt);
     }
-}
-
-bool Stage3DRenderer::hitTestProp(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
-                                   const glm::vec3& position, const glm::vec3& rotation,
-                                   const glm::vec3& scale, const MeshData* mesh) const {
-    if (!mesh || !mesh->isValid()) return false;
-
-    // Same transform chain as drawProp.
-    glm::mat4 transform = glm::mat4(1.0f);
-    transform = glm::translate(transform, position);
-    transform = glm::rotate(transform, glm::radians(rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
-    transform = glm::rotate(transform, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
-    transform = glm::rotate(transform, glm::radians(rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
-    transform = glm::scale(transform, scale);
-
-    auto cross2D = [](ImVec2 o, ImVec2 a, ImVec2 p) {
-        return (a.x - o.x) * (p.y - o.y) - (a.y - o.y) * (p.x - o.x);
-    };
-
-    for (size_t i = 0; i + 2 < mesh->indices.size(); i += 3) {
-        ImVec2 pts[3];
-        bool valid = true;
-        for (int j = 0; j < 3; ++j) {
-            const auto& v = mesh->vertices[mesh->indices[i + j]];
-            glm::vec4 world = transform * glm::vec4(v.position[0], v.position[1], v.position[2], 1.0f);
-            pts[j] = projectPoint(glm::vec3(world), renderPos, renderSize);
-            if (pts[j].x < 0.0f && pts[j].y < 0.0f) { valid = false; break; }
-        }
-        if (!valid) continue;
-        float d0 = cross2D(pts[0], pts[1], mousePos);
-        float d1 = cross2D(pts[1], pts[2], mousePos);
-        float d2 = cross2D(pts[2], pts[0], mousePos);
-        if ((d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0))
-            return true;
-    }
-    return false;
 }
 
 void Stage3DRenderer::drawProjector(ImDrawList* drawList, ImVec2 renderPos, ImVec2 renderSize,

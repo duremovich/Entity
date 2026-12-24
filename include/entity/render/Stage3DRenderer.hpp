@@ -5,6 +5,7 @@
 #include "../media/ObjLoader.hpp"
 #include <imgui.h>
 #include <glm/glm.hpp>
+#include <optional>
 #include <vector>
 
 namespace entity {
@@ -177,24 +178,15 @@ public:
                      bool shiftDown, float scrollDelta);
 
     /**
-     * Test whether a 2D mouse position falls within a projected screen.
-     * Uses the same transform logic as drawScreen(); call after beginRender().
-     * @param mesh If non-null, tests against the projected mesh triangles.
+     * How far from the camera the mouse hits a mesh, or the flat 16:9 screen if
+     * there is none. Nothing if it misses. Same transform as the GPU pass.
      */
-    bool hitTestScreen(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
-                       const glm::vec3& position, const glm::vec3& rotation,
-                       const glm::vec3& scale,
-                       const MeshData* mesh = nullptr) const;
+    std::optional<float> hitTest(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
+                                 const glm::vec3& position, const glm::vec3& rotation,
+                                 const glm::vec3& scale, const MeshData* mesh) const;
 
-    /**
-     * Test whether a 2D mouse position falls within a projected prop mesh.
-     * Same semantics as hitTestScreen(). A null/invalid mesh always misses
-     * — props without geometry can't be clicked.
-     */
-    bool hitTestProp(ImVec2 mousePos, ImVec2 renderPos, ImVec2 renderSize,
-                     const glm::vec3& position, const glm::vec3& rotation,
-                     const glm::vec3& scale,
-                     const MeshData* mesh) const;
+    /** The button was released where handleInput didn't see it. */
+    void endDrag() { m_isDragging = false; }
 
     /**
      * Get the camera for external manipulation.

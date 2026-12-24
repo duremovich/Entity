@@ -2835,7 +2835,7 @@ void PropertyWindow::renderOALayerProperties(entt::entity entity) {
     if (oal->target == entt::null) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.20f, 1.0f));
         ImGui::TextWrapped("WARNING: No target assigned. Pick a Screen or Prop "
-                           "in the Target section below — keyframes have no "
+                           "in the Target section below - keyframes have no "
                            "visible effect until a target is set.");
         ImGui::PopStyleColor();
         ImGui::Separator();
@@ -2982,7 +2982,7 @@ void PropertyWindow::renderOALayerProperties(entt::entity entity) {
 
         if (oal->target == entt::null) {
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
-                               "No target — animation has no effect until a target is chosen.");
+                               "No target - animation has no effect until a target is chosen.");
         }
     }
 

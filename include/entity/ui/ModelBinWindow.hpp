@@ -26,6 +26,10 @@ public:
     ~ModelBinWindow() override = default;
 
     void render() override;
+    void renderModals() override {
+        renderPendingImportModal();
+        renderPendingDuplicateModal();
+    }
     const char* getName() const override { return "Model Bin"; }
 
 private:

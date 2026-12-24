@@ -111,6 +111,8 @@ void FeedMapEditorWindow::render() {
     }
     if (currentIdx < 0 && !choices.empty()) {
         m_selectedAsset = choices[0].e;
+        m_drag = {};
+        m_view = {};
         currentIdx = 0;
     }
 
@@ -129,7 +131,7 @@ void FeedMapEditorWindow::render() {
         }
     } else {
         ImGui::SameLine();
-        ImGui::TextDisabled("(no Feed Map assets — create one in Content Routing)");
+        ImGui::TextDisabled("(no Feed Map assets - create one in Content Routing)");
         ImGui::Separator();
         ImGui::TextDisabled("Once a Feed Map exists, pick it above to start editing.");
         return;

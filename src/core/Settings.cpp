@@ -78,6 +78,11 @@ Settings loadSettings(const std::filesystem::path& path) {
     try {
         in >> j;
     } catch (const std::exception& e) {
+        // The next save overwrites it: keep what was in there.
+        in.close();
+        std::filesystem::path kept = path;
+        kept += ".bad";
+        std::filesystem::copy_file(path, kept, std::filesystem::copy_options::overwrite_existing, ec);
         std::cerr << "[Settings] Corrupt JSON at " << path
                   << " (" << e.what() << ") — falling back to defaults" << std::endl;
         return settings;

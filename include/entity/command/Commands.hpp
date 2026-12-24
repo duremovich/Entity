@@ -2799,6 +2799,25 @@ private:
     bool        m_previousCaptured{false};
 };
 
+/** The same for the OSC In or OSC Out tab. JSON: {"type":"SetOscMappingsJson","out":false,"json":""} */
+class SetOscMappingsJsonCommand : public UndoableCommand {
+public:
+    SetOscMappingsJsonCommand(bool out, std::string newJson)
+        : m_out(out), m_newJson(std::move(newJson)) {}
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "SetOscMappingsJson"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Edit OSC mappings"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    bool                       m_out;
+    std::string                m_newJson;
+    std::optional<std::string> m_previousJson;
+};
+
 /**
  * Add a cue tag at the given integer timeline frame. Fails if a cue with
  * the same number already exists. Undo removes the cue.

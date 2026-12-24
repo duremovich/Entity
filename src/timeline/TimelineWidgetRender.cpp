@@ -1380,11 +1380,24 @@ float TimelineWidget::renderPropertyTracks(entt::entity clipEntity, int trackInd
     return numProperties * PROPERTY_ROW_HEIGHT;
 }
 
+TimelineWidget::Pane TimelineWidget::currentPane() {
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    return {drawList, drawList->GetClipRectMin(), drawList->GetClipRectMax()};
+}
+
 void TimelineWidget::renderPlayhead() {
     if (!m_timeline) return;
+    // On both children themselves, each clipped to its own area: on top of the
+    // clips, but under whatever window covers the timeline.
+    for (const Pane& pane : {m_tracksPane, m_rulerPane}) {
+        if (!pane.drawList) continue;
+        pane.drawList->PushClipRect(pane.clipMin, pane.clipMax);
+        renderPlayheadOn(pane.drawList);
+        pane.drawList->PopClipRect();
+    }
+}
 
-    // Use foreground draw list to render on top of child windows
-    ImDrawList* drawList = ImGui::GetForegroundDrawList();
+void TimelineWidget::renderPlayheadOn(ImDrawList* drawList) {
 
     // Playhead X in content pixels. m_rulerScreenPos / m_tracksScreenPos are
     // captured via GetCursorScreenPos() INSIDE the scrolled child windows, so

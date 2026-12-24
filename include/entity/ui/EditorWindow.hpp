@@ -22,6 +22,12 @@ public:
     virtual void render() = 0;
 
     /**
+     * Render modal dialogs. Called every frame, outside the window, also while
+     * the window is hidden.
+     */
+    virtual void renderModals() {}
+
+    /**
      * Get the unique name of this window.
      * Used for ImGui window identification and docking.
      */

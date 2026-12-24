@@ -1,7 +1,4 @@
 #include "entity/core/Engine.hpp"
-#include "entity/core/ScopeExit.hpp"
-#include "entity/components/EffectParameters.hpp"
-#include "entity/components/Effect.hpp"
 #include "entity/core/FramePacer.hpp"
 #include "entity/core/EnginePluginContext.hpp"
 #include "entity/core/ExecutableDir.hpp"
@@ -2286,9 +2283,7 @@ std::string Engine::inputColorSpaceOverride(const std::string& originalPath) con
 }
 
 const Engine::PendingImport* Engine::pendingImport() const {
-    // One question at a time.
-    if (m_pendingMediaDuplicate || m_pendingImports.empty()) return nullptr;
-    return &m_pendingImports.front();
+    return m_pendingImport ? &*m_pendingImport : nullptr;
 }
 
 void Engine::resolvePendingImport(ImportMode mode,
@@ -2298,16 +2293,9 @@ void Engine::resolvePendingImport(ImportMode mode,
                                    bool rememberTranscode) {
     namespace fs = std::filesystem;
 
-    if (m_pendingImports.empty()) return;
-    const PendingImport p = std::move(m_pendingImports.front());
-    m_pendingImports.pop_front();
-    // "Don't ask again" also goes for the files already waiting.
-    const ScopeExit askAgain([&] {
-        if (!rememberStorage && !rememberTranscode) return;
-        for (const PendingImport& next : std::exchange(m_pendingImports, {})) {
-            onVideoFileSelected(next.sourceFilePath);
-        }
-    });
+    if (!m_pendingImport) return;
+    PendingImport p = *m_pendingImport;   // copy before clearing
+    m_pendingImport.reset();
 
     // Persist user preferences before doing the work — even if the
     // import itself fails, the "don't ask again" choice should stick.
@@ -2385,20 +2373,6 @@ void Engine::resolvePendingImport(ImportMode mode,
     } else {
         ingestVideoClip(canonicalPath, p.mediaType);
     }
-}
-
-void Engine::cancelPendingImport() {
-    if (m_pendingImports.empty()) return;
-    std::cout << "[Engine] Media import cancelled: " << m_pendingImports.front().sourceFilePath
-              << std::endl;
-    m_pendingImports.pop_front();
-}
-
-void Engine::clearPendingImports() {
-    m_pendingImports.clear();
-    m_pendingMediaDuplicate.reset();
-    m_pendingObjectImports.clear();
-    m_pendingObjectDuplicate.reset();
 }
 
 const Engine::PendingMediaDuplicate* Engine::pendingMediaDuplicate() const {
@@ -2995,7 +2969,6 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
 
             case GLFW_KEY_L:
                 // L = Step forward one frame at the timeline's frame rate.
-                if (ctrlPressed) break;  // the layout lock, below
                 if (!m_openPrecomp.empty()) {
                     openTimeline()->seekToFrame(openTimeline()->getCurrentFrame() + 1);
                 } else if (m_commandDispatcher) {
@@ -3122,11 +3095,14 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // Phase 12: a multi-selection (>1) goes through the group
                 // DeleteClipsCommand (single undo step); a single clip keeps
                 // the original DeleteClipCommand path.
-                // Ctrl+Shift+Delete removes the selected time, below.
-                if (!(ctrlPressed && shiftPressed)) {
+                {
                     // A keyframe selection wins over the clip selection: the
                     // keyframes live *inside* the selected clip, so deleting the
                     // clip out from under them is never what Delete meant.
+                    //
+                    // Plain Delete only. Ctrl+Shift+Delete is the ripple-delete-time
+                    // shortcut, handled by the second switch in this same function —
+                    // it must not also eat the keyframe selection on its way past.
                     if (!ctrlPressed && !shiftPressed &&
                         m_timelineWidget && m_timelineWidget->hasKeyframeSelection()) {
                         m_timelineWidget->deleteSelectedKeyframes();
@@ -3865,8 +3841,7 @@ std::string Engine::applyObjectImportMode(const std::string& sourceAbsolutePath,
 }
 
 const Engine::PendingObjectImport* Engine::pendingObjectImport() const {
-    if (m_pendingObjectDuplicate || m_pendingObjectImports.empty()) return nullptr;
-    return &m_pendingObjectImports.front();
+    return m_pendingObjectImport ? &*m_pendingObjectImport : nullptr;
 }
 
 const Engine::PendingObjectDuplicate* Engine::pendingObjectDuplicate() const {
@@ -3878,15 +3853,9 @@ void Engine::resolvePendingObjectImport(ImportMode mode,
                                         bool rememberStorage) {
     namespace fs = std::filesystem;
 
-    if (m_pendingObjectImports.empty()) return;
-    const PendingObjectImport p = std::move(m_pendingObjectImports.front());
-    m_pendingObjectImports.pop_front();
-    const ScopeExit askAgain([&] {
-        if (!rememberStorage) return;
-        for (const PendingObjectImport& next : std::exchange(m_pendingObjectImports, {})) {
-            onModelFileSelected(next.sourceFilePath);
-        }
-    });
+    if (!m_pendingObjectImport) return;
+    PendingObjectImport p = *m_pendingObjectImport;
+    m_pendingObjectImport.reset();
 
     if (rememberStorage) {
         m_settings.importStoragePolicy =
@@ -3945,13 +3914,6 @@ void Engine::resolvePendingObjectImport(ImportMode mode,
     ingestObjectFile(canonicalPath, importedKind);
 }
 
-void Engine::cancelPendingObjectImport() {
-    if (m_pendingObjectImports.empty()) return;
-    std::cout << "[Engine] Object import cancelled: "
-              << m_pendingObjectImports.front().sourceFilePath << std::endl;
-    m_pendingObjectImports.pop_front();
-}
-
 void Engine::resolvePendingObjectDuplicate(DuplicateResolution resolution) {
     if (!m_pendingObjectDuplicate) return;
     PendingObjectDuplicate p = *m_pendingObjectDuplicate;
@@ -3998,11 +3960,17 @@ void Engine::onModelFileSelected(const std::string& filePath) {
     }
 
     if (!storageDecided) {
+        if (m_pendingObjectImport) {
+            std::cerr << "[Engine] Object import already awaiting user decision ("
+                      << m_pendingObjectImport->sourceFilePath
+                      << "); dropping " << filePath << std::endl;
+            return;
+        }
         PendingObjectImport p;
         p.sourceFilePath = filePath;
         p.storageDecided = false;
         p.resolvedMode   = resolvedMode;
-        m_pendingObjectImports.push_back(std::move(p));
+        m_pendingObjectImport = std::move(p);
         std::cout << "[Engine] Awaiting user storage decision for object: "
                   << filePath << std::endl;
         return;
@@ -4172,6 +4140,12 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
 
     // If anything is undecided, defer to the unified modal.
     if (!storageDecided || !transcodeDecided) {
+        if (m_pendingImport) {
+            std::cerr << "[Engine] Import already awaiting user decision ("
+                      << m_pendingImport->sourceFilePath
+                      << "); dropping " << filePath << std::endl;
+            return;
+        }
         PendingImport p;
         p.sourceFilePath    = filePath;
         p.mediaType         = mediaType;
@@ -4180,7 +4154,7 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
         p.resolvedMode      = resolvedMode;
         p.transcodeDecided  = transcodeDecided;
         p.resolvedTranscode = resolvedTranscode;
-        m_pendingImports.push_back(std::move(p));
+        m_pendingImport = std::move(p);
         std::cout << "[Engine] Awaiting user decision on import: " << filePath << std::endl;
         std::cout << "========================================\n" << std::endl;
         return;
@@ -5230,7 +5204,6 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
 
     // Reset signal arm/rate-limit state on load so cues don't mis-fire.
     requestSignalReset();
-    clearPendingImports();
 
     // Output windows: no pre-load teardown needed since issue #76 — window
     // slots live in OutputManager's show-owned map (not the registry), so
@@ -5554,7 +5527,6 @@ void Engine::closeProject() {
 
     // Reset signal arm/rate-limit state on close.
     requestSignalReset();
-    clearPendingImports();
 
     // 1. Output windows: no explicit teardown needed since issue #76 —
     //    window slots live in OutputManager's show-owned map, so destroying
@@ -5762,17 +5734,7 @@ void Engine::drainContentScannerDeltas() {
         }
     }
     if (effectsChanged && m_effectKindRegistry) {
-        const auto before = m_effectKindRegistry->all();
         m_effectKindRegistry->hotReload();
-        for (auto&& [e, fx, params] : m_registry.view<Effect, EffectParameters>().each()) {
-            const auto old = std::find_if(before.begin(), before.end(), [&](const auto& kind) {
-                return kind.kindIdHash == fx.kindId;
-            });
-            const effects::EffectKind* now = m_effectKindRegistry->find(fx.kindId);
-            if (old != before.end() && now) {
-                params.values = effects::carryOver(params.values, old->params, now->params);
-            }
-        }
         broadcastEffectPsoInvalidations();
     }
 

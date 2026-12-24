@@ -417,13 +417,23 @@ void MediaBinWindow::renderPendingImportModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(btnWidth, 0))) {
-            m_engine->cancelPendingImport();
+            // Cancel = behave as "Use source as-is + Link" with no
+            // remember. Nothing gets copied or transcoded; if the source
+            // is reachable the clip still lands on the timeline. If the
+            // user wanted to truly cancel we'd need to drop the import
+            // entirely — leave that as a follow-up.
+            m_engine->resolvePendingImport(
+                Engine::ImportMode::Link, /*subfolder*/ "",
+                /*transcode*/ false,
+                /*rememberStorage*/ false, /*rememberTranscode*/ false);
             m_modalLastFilepath.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     } else if (pending && m_modalLastFilepath == pending->sourceFilePath) {
-        m_engine->cancelPendingImport();  // Esc
+        // Popup dismissed externally (e.g. ESC). Match Cancel behavior.
+        m_engine->resolvePendingImport(
+            Engine::ImportMode::Link, "", false, false, false);
         m_modalLastFilepath.clear();
     }
 }

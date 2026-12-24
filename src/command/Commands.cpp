@@ -9793,8 +9793,8 @@ bool AssignScreenToDisplayCommand::execute(Engine& engine) {
         createdNow = true;
     }
 
-    // Before changing it. On redo too: the output may be a new one.
-    {
+    // Capture undo state before mutating (only on first execute).
+    if (!m_executed) {
         m_outputEntity  = outputEntity;
         m_createdOutput = createdNow;
         if (!createdNow) {
