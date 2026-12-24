@@ -981,6 +981,7 @@ bool MediaActionCommand::execute(Engine& engine) {
             10.0);
         return true;
     }
+    if (!m_wait) return true;
     // The job is removed once the result is in use; a failed one stays.
     dispatcher->setWaitPredicate(
         "transcode of " + m_path + " in place",
@@ -994,11 +995,12 @@ bool MediaActionCommand::execute(Engine& engine) {
 }
 
 nlohmann::json MediaActionCommand::toJson() const {
-    return {{"type", m_action}, {"path", m_path}};
+    return {{"type", m_action}, {"path", m_path}, {"wait", m_wait}};
 }
 
 CommandPtr MediaActionCommand::fromJson(const nlohmann::json& j) {
-    return std::make_unique<MediaActionCommand>(j.value("type", ""), j.value("path", ""));
+    return std::make_unique<MediaActionCommand>(j.value("type", ""), j.value("path", ""),
+                                                j.value("wait", true));
 }
 
 // ============================================================================

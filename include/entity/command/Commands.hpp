@@ -624,6 +624,7 @@ private:
  * Script counterparts of the media bin and File menu media actions.
  * JSON: { "type": "TranscodeMedia", "path": "content/a.mov" }
  *         Waits until the job is finished and in place; fails if it failed.
+ *         With "wait": false it only starts the job.
  *       { "type": "CancelTranscodeMedia", "path": "content/a.mov" }
  *         Starts a transcode, cancels it at once and waits for it to stop.
  *       { "type": "RestoreOriginalMedia", "path": "content/a.mov" }
@@ -631,8 +632,8 @@ private:
  */
 class MediaActionCommand : public Command {
 public:
-    MediaActionCommand(std::string action, std::string path)
-        : m_action(std::move(action)), m_path(std::move(path)) {}
+    MediaActionCommand(std::string action, std::string path, bool wait = true)
+        : m_action(std::move(action)), m_path(std::move(path)), m_wait(wait) {}
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return m_action.c_str(); }
     nlohmann::json toJson() const override;
@@ -641,6 +642,7 @@ public:
 private:
     std::string m_action;
     std::string m_path;
+    bool        m_wait;
 };
 
 // ============================================================================

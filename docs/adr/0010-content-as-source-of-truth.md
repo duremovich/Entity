@@ -171,6 +171,21 @@ version delivered in another container needs to be put on the clip by hand.
 Playing the wrong file is worse than not rolling forward. A transcode keeps the
 name and extension of the file it replaces, so it stays in its group.
 
+## Amendment (2026-12): new versions wait until playback stops
+
+Rolling to a new version reopens the clip: the picture can jump and the sound cuts.
+Someone copying files during a show must not cause that. While the timeline plays, or
+waits at a section break, another version of what an unpinned clip plays stays out of
+the library, and a finished transcode of an open file is not installed. Both happen
+once playback has been stopped or paused for a second; a toast says that a version is waiting. Being out of the
+library matters: anything that opens a file in the meantime would find the new one.
+
+*Settings > Advanced > Switch to new file versions during playback* (off by default)
+gives the old behaviour, for installations that never stop.
+
+What the operator does by hand (Replace on import, Restore Original, choosing a
+version) still happens at once.
+
 ## References
 
 - ADR-0009 — Structured projects (the `content/` layout this builds on).

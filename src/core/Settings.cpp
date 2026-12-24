@@ -120,6 +120,9 @@ Settings loadSettings(const std::filesystem::path& path) {
     readString("defaultDisplay",      settings.defaultDisplay);
     readString("defaultView",         settings.defaultView);
 
+    if (j.contains("swapMediaWhilePlaying") && j["swapMediaWhilePlaying"].is_boolean()) {
+        settings.swapMediaWhilePlaying = j["swapMediaWhilePlaying"].get<bool>();
+    }
     if (j.contains("importStoragePolicy") && j["importStoragePolicy"].is_number_integer()) {
         const int raw = j["importStoragePolicy"].get<int>();
         if (raw >= 0 && raw <= 2) {
@@ -199,6 +202,7 @@ bool saveSettings(const Settings& settings, const std::filesystem::path& path) {
     j["defaultDisplay"]       = settings.defaultDisplay;
     j["defaultView"]          = settings.defaultView;
     j["importStoragePolicy"]  = static_cast<int>(settings.importStoragePolicy);
+    j["swapMediaWhilePlaying"] = settings.swapMediaWhilePlaying;
     j["oscReceiverEnabled"]         = settings.oscReceiverEnabled;
     j["oscReceiverPort"]            = settings.oscReceiverPort;
     j["oscSenderEnabled"]           = settings.oscSenderEnabled;

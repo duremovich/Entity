@@ -591,6 +591,18 @@ void SettingsWindow::render() {
         }
     }
 
+    // ----- Advanced ---------------------------------------------------------
+    if (ImGui::CollapsingHeader("Advanced")) {
+        ImGui::Checkbox("Switch to new file versions during playback",
+                        &m_staged.swapMediaWhilePlaying);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                           "Warning: a file copied into the project during a show then makes the "
+                           "picture jump and cuts the sound. When this is off, new versions and "
+                           "finished transcodes wait until playback stops.");
+        ImGui::PopTextWrapPos();
+    }
+
     // ----- Color (Phase C.12 #7) -------------------------------------------
     if (ImGui::CollapsingHeader("Color", ImGuiTreeNodeFlags_DefaultOpen)) {
         renderColorSection(m_staged, m_ocioManager, m_browseOcio);

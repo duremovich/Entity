@@ -1200,6 +1200,18 @@ private:
         std::chrono::steady_clock::time_point nextTry{};
     };
     std::unordered_map<std::string, TranscodeInstall> m_transcodeInstalls;
+    // Files must not change under the clips now: the show plays, waits at a break
+    // where clips may loop, or did so a moment ago. A seek pauses, and arriving at
+    // a break looks like a pause for an instant.
+    bool keepMediaAsItIs() const;
+    // Stamped by the show thread, so an editor that hung isn't behind.
+    std::atomic<std::int64_t> m_lastPlayingNs{0};
+    bool fileIsOpenInClip(const std::string& storedPath) const;
+    // Another version of what one of the open clips plays.
+    bool wouldReplacePlayingFile(const std::string& storedPath) const;
+    // New versions that wait for the end of playback. Not in the library until
+    // then, so nothing that opens a file in the meantime finds them.
+    std::vector<std::string> m_heldVersions;
     // True when the job is finished with, whether it worked or was given up.
     bool installManagedTranscode(const std::string& canonicalPath,
                                  const std::string& transcodedPath);

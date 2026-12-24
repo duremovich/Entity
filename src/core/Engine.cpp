@@ -1693,6 +1693,12 @@ void Engine::showThreadMain() {
         // so it's safe to call unconditionally.
         if (m_timeline && m_timeAuthority) {
             m_timeline->update(m_timeAuthority->getDeltaTime());
+            if (m_timeline->getPlaybackState() == PlaybackState::Playing ||
+                m_timeline->sectionAtBreak()) {
+                m_lastPlayingNs.store(
+                    std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+            }
         }
 
         // NEW-08 — section-break crossing detection. Runs here, on the show
@@ -2187,6 +2193,13 @@ void Engine::pollTranscodes() {
         if (!st || st->state != TranscodeState::Done) continue;
 
         if (m_projectManager->findEntry(path)->pathKind == ProjectManager::PathKind::Managed) {
+            auto& install  = m_transcodeInstalls[path];
+            const auto now = std::chrono::steady_clock::now();
+            if (now < install.nextTry) continue;
+            if (keepMediaAsItIs() && fileIsOpenInClip(path)) {
+                install.nextTry = now + std::chrono::seconds(1);
+                continue;
+            }
             if (!installManagedTranscode(path, st->outputPath)) continue;  // try again later
         } else {
             m_projectManager->setTranscodedPath(path, st->outputPath, st->variant);
@@ -5257,6 +5270,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     bool ok = m_projectManager->load(filepath, [this] {
         closePrecompTabs();
         clearPendingImports();
+        m_heldVersions.clear();  // files of the project that was open
     });
     if (!ok) {
         const std::string fileName = entity::pathToUtf8(filepath.filename());
@@ -5646,6 +5660,7 @@ void Engine::closeProject() {
     if (m_contentScanner) {
         m_contentScanner->stop();
     }
+    m_heldVersions.clear();
 
     // 7. Clear PM state (m_projectPath, mediaLibrary, policy).
     if (m_projectManager) {
@@ -5762,10 +5777,52 @@ void Engine::broadcastEffectPsoInvalidations() {
     }
 }
 
+bool Engine::keepMediaAsItIs() const {
+    if (m_settings.swapMediaWhilePlaying || !m_timeline) return false;
+    if (m_timeline->getPlaybackState() == PlaybackState::Playing ||
+        m_timeline->isParkedAtBreak()) {
+        return true;
+    }
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return now - std::chrono::nanoseconds(m_lastPlayingNs.load()) < std::chrono::seconds(1);
+}
+
+bool Engine::fileIsOpenInClip(const std::string& storedPath) const {
+    // By what the clip refers to, as closeMediaFile() does: after Save As the
+    // decoder still has the path in the old folder.
+    const std::string path = resolveMediaPath(storedPath);
+    for (auto [e, clip, state] : m_registry.view<Clip, ClipDecodeState>().each()) {
+        if (state.decoder && resolveMediaPath(clip.filepath) == path) return true;
+    }
+    return false;
+}
+
+bool Engine::wouldReplacePlayingFile(const std::string& storedPath) const {
+    const std::string group = groupKeyOf(storedPath);
+    const std::string tag   = versionTagOf(storedPath);
+    for (auto [e, clip, state] : m_registry.view<Clip, ClipDecodeState>().each()) {
+        if (state.decoder && versionTagOf(clip.filepath).empty() &&
+            groupKeyOf(clip.filepath) == group &&
+            compareVersionTags(versionTagOf(state.decoder->getFilePath()), tag) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Engine::drainContentScannerDeltas() {
     ZoneScopedN("ContentScanner::drainDeltas");
     if (!m_contentScanner || !m_projectManager) return;
-    auto deltas = m_contentScanner->drain();
+    const bool hold = keepMediaAsItIs();
+    std::vector<ContentScanner::ScanDelta> deltas;
+    if (!hold) {
+        for (auto& path : std::exchange(m_heldVersions, {})) {
+            deltas.push_back({ContentScanner::DeltaKind::Added, ContentScanner::DeltaSource::Media,
+                              std::move(path)});
+        }
+    }
+    // After the held ones: one of them may have been deleted again.
+    for (auto& d : m_contentScanner->drain()) deltas.push_back(std::move(d));
     if (deltas.empty()) return;
 
     // User effect pack hot reload (issue #54 Phase 6): any Added delta
@@ -5831,6 +5888,21 @@ void Engine::drainContentScannerDeltas() {
                               << d.relativePath << std::endl;
                     break;
                 }
+                const auto* known = m_projectManager->findEntry(d.relativePath);
+                if (hold && (!known || known->missingOnDisk) &&
+                    wouldReplacePlayingFile(d.relativePath)) {
+                    if (std::find(m_heldVersions.begin(), m_heldVersions.end(),
+                                  d.relativePath) == m_heldVersions.end()) {
+                        m_heldVersions.push_back(d.relativePath);
+                    }
+                    std::cout << "[ContentScanner] " << d.relativePath
+                              << " waits until playback stops" << std::endl;
+                    m_notices.post(NoticeCenter::Severity::Info, NoticeCenter::Presentation::Toast,
+                                   "New version waiting",
+                                   "\"" + d.relativePath + "\" is used once playback stops.",
+                                   "version-held");
+                    continue;
+                }
                 // Discovered files are Managed by definition (they live
                 // under the project's content/ tree). addMediaFile is
                 // idempotent so it's safe even if a Linked entry happens
@@ -5863,6 +5935,7 @@ void Engine::drainContentScannerDeltas() {
                     }
                     break;
                 }
+                std::erase(m_heldVersions, d.relativePath);
                 if (auto* e = m_projectManager->findEntry(d.relativePath); e) {
                     e->missingOnDisk = true;
                     std::cout << "[ContentScanner] missing " << d.relativePath << std::endl;

@@ -104,6 +104,10 @@ struct Settings {
     };
     ImportStoragePolicy importStoragePolicy{ImportStoragePolicy::Ask};
 
+    // Put new file versions and finished transcodes under clips while the show
+    // plays. Off: they wait until playback stops (ADR-0010).
+    bool swapMediaWhilePlaying{false};
+
     // -----------------------------------------------------------------
     // OSC receiver plugin. Read once at plugin register time
     // (Engine::initialize loads + publishes settings before

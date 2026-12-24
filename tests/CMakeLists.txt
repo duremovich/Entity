@@ -951,18 +951,20 @@ if(Python3_FOUND)
         ENVIRONMENT "ENTITY_FORCE_WARP=1"
     )
 
-    # Transcode, Restore Original and Find Missing Media under a playing clip.
-    add_test(
-        NAME integration_managed_media_swap
-        COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_SOURCE_DIR}/scripts/integration/managed_media_swap_test.py
-                $<TARGET_FILE:EntityMediaEditor>
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    )
-    set_tests_properties(integration_managed_media_swap PROPERTIES
-        LABELS "integration"
-        TIMEOUT 240
-    )
+    # Files that change under a clip: transcode, restore and find; new versions.
+    foreach(part files versions)
+        add_test(
+            NAME integration_managed_media_${part}
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/scripts/integration/managed_media_swap_test.py
+                    $<TARGET_FILE:EntityMediaEditor> ${part}
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_managed_media_${part} PROPERTIES
+            LABELS "integration"
+            TIMEOUT 240
+        )
+    endforeach()
 endif()
 
 # ============================================================================
