@@ -110,6 +110,9 @@ public:
     void seek(Timecode time);
 
     // Time getters
+    // How far everything but playback has moved the playhead, all told. Two
+    // positions, each less this, differ by what was played in between.
+    Timecode getJumpedTime() const { return m_jumped.load(std::memory_order_relaxed); }
     Timecode getCurrentTime() const { return m_currentTime.load(std::memory_order_relaxed); }
     Timecode getDuration() const { return m_duration; }
     PlaybackState getPlaybackState() const { return m_playbackState.load(); }
@@ -124,7 +127,7 @@ public:
     // released by SeekSyncController once all workers are primed. Cleared
     // automatically by pause(), stop(), seek(), and clear() so a stale gate
     // never locks the timeline.
-    void setSeekSyncGate(bool v) { m_seekSyncGate.store(v, std::memory_order_release); }
+    void setSeekSyncGate(bool v);
     bool isSeekSyncGated() const { return m_seekSyncGate.load(std::memory_order_acquire); }
     // Wall-clock nanoseconds (steady_clock) when the gate was last set by play().
     // SeekSyncController reads this to compute preroll elapsed time so the timeout
@@ -686,6 +689,10 @@ private:
     std::atomic<bool> m_isScrubbing{false};  // True during drag-scrubbing (prevents decoder seeks)
     std::atomic<bool>    m_seekSyncGate{false};         // Set by play() (Phase 4); released by SeekSyncController when all audio workers are primed
     std::atomic<int64_t> m_seekSyncEngageTimeNs{0};    // Steady-clock ns at last gate engage (for controller timeout)
+    std::atomic<int64_t> m_startedNs{0};   // Play, or the gate opening after it
+    std::atomic<Timecode> m_jumped{0};
+    // Every move of the playhead that is not playback.
+    void jumpTo(Timecode time);
     double m_frameRate{30.0};
 
     // Track entities (stored in ECS)

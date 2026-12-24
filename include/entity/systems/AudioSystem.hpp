@@ -117,7 +117,7 @@ private:
     // and the show thread's tickFromSnapshot can both call it, even overlapping.
     static void steerAudioWorker(AudioDecodeWorker& w, const Clip& clip, const WrapResult& at,
                                  int64_t nowNs, int rate, double tlFPS, bool running,
-                                 uint32_t deviceReopens);
+                                 uint32_t deviceReopens, int64_t playedUs);
 
     Timeline*              m_timeline{nullptr};
     AudioEngine*           m_audioEngine{nullptr};

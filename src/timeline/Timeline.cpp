@@ -31,10 +31,29 @@ Timeline::Timeline(entt::registry& registry)
     std::cout << "[Timeline] Created" << std::endl;
 }
 
+static int64_t steadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void Timeline::setSeekSyncGate(bool v) {
+    if (!v && isSeekSyncGated()) m_startedNs.store(steadyNowNs(), std::memory_order_release);
+    m_seekSyncGate.store(v, std::memory_order_release);
+}
+
+void Timeline::jumpTo(Timecode time) {
+    const Timecode from = m_currentTime.exchange(time, std::memory_order_relaxed);
+    m_jumped.fetch_add(time - from, std::memory_order_relaxed);
+}
+
 void Timeline::update(double deltaTime) {
     ZoneScopedN("Timeline::update");
     if (m_playbackState.load() == PlaybackState::Playing &&
         !m_seekSyncGate.load(std::memory_order_acquire)) {
+        // A tick can begin before Play was pressed, or before the gate opened.
+        // That part must not count: it would skip the start of the show.
+        deltaTime = std::min(deltaTime, static_cast<double>(
+            steadyNowNs() - m_startedNs.load(std::memory_order_acquire)) * 1e-9);
         // Advance current time based on deltaTime
         const Timecode deltaTimecode = static_cast<Timecode>(deltaTime * 1000000.0);
         const Timecode newTime = m_currentTime.fetch_add(deltaTimecode,
@@ -45,7 +64,7 @@ void Timeline::update(double deltaTime) {
         // clamp store: a concurrent seek() can land here and get overwritten,
         // but seek pauses playback so we won't be advancing the next tick.
         if (newTime > m_duration) {
-            m_currentTime.store(m_duration, std::memory_order_relaxed);
+            jumpTo(m_duration);
             m_playbackState.store(PlaybackState::Stopped); // Stop at end
             std::cout << "[Timeline] Reached end, stopping playback" << std::endl;
         }
@@ -59,10 +78,9 @@ void Timeline::play() {
         // SeekSyncController confirms all active decoders are prerolled.
         // pause(), stop(), seek(), and clear() clear the gate on any
         // non-play transition so a stale gate can never lock the timeline.
-        m_seekSyncEngageTimeNs.store(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count(),
-            std::memory_order_release);
+        const int64_t now = steadyNowNs();
+        m_seekSyncEngageTimeNs.store(now, std::memory_order_release);
+        m_startedNs.store(now, std::memory_order_release);
         m_seekSyncGate.store(true, std::memory_order_release);
         m_playbackState.store(PlaybackState::Playing);
         std::cout << "[Timeline] Playing from " << getCurrentTime() << std::endl;
@@ -78,7 +96,7 @@ void Timeline::pause() {
         // keyframe diamonds and the playhead line sit at the same pixel.
         const Timecode now = m_currentTime.load(std::memory_order_relaxed);
         const Timecode snapped = frameToTime(timeToFrame(now));
-        m_currentTime.store(snapped, std::memory_order_relaxed);
+        jumpTo(snapped);
         std::cout << "[Timeline] Paused at " << getCurrentTime() << std::endl;
     }
 }
@@ -86,7 +104,7 @@ void Timeline::pause() {
 void Timeline::stop() {
     m_seekSyncGate.store(false, std::memory_order_release);
     m_playbackState.store(PlaybackState::Stopped);
-    m_currentTime.store(0, std::memory_order_relaxed);
+    jumpTo(0);
     std::cout << "[Timeline] Stopped, reset to 0" << std::endl;
 }
 
@@ -123,7 +141,7 @@ void Timeline::seek(Timecode time) {
     // for smooth motion; only user-driven rests are quantized.
     const Timecode snapped = frameToTime(timeToFrame(time));
     const Timecode clamped = std::max<Timecode>(0, std::min(snapped, m_duration));
-    m_currentTime.store(clamped, std::memory_order_relaxed);
+    jumpTo(clamped);
 
     // At-break state is owned by SectionScheduler's park flow, not by manual
     // seeks. Any user-driven seek (UI scrub, script SeekToFrame, command
@@ -296,7 +314,7 @@ void Timeline::clear() {
 
     // Reset timeline state
     m_seekSyncGate.store(false, std::memory_order_release);
-    m_currentTime.store(0, std::memory_order_relaxed);
+    jumpTo(0);
     m_playbackState.store(PlaybackState::Stopped);
     m_atSectionBreak.store(false);
 

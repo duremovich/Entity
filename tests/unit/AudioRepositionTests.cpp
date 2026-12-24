@@ -33,6 +33,13 @@ TEST(AudioReposition, CatchingUpAfterAShowHitchIsNotAJump) {
     EXPECT_FALSE(jumps(400, 16, 400));
 }
 
+// The same, but the editor was late too: it saw the old position only 54 ms ago.
+TEST(AudioReposition, CatchingUpSeenLateIsNotAJump) {
+    const AudioSteerPoint last{samples(200), kNow - 54 * kMs, kNow - 54 * kMs, 7'000'000};
+    EXPECT_FALSE(isAudioReposition(last, samples(400), kNow, kRate, kFps, 0, 7'200'000));
+    EXPECT_TRUE(isAudioReposition(last, samples(800), kNow, kRate, kFps, 0, 7'200'000));
+}
+
 TEST(AudioReposition, ScrubsAreJumps) {
     EXPECT_TRUE(jumps(500, 16, 16));
     EXPECT_TRUE(jumps(-500, 16, 16));

@@ -52,6 +52,7 @@ struct AudioDecodeWorker {
     std::atomic<int64_t>  lastExpectedSample{kNoExpectedSample};
     std::atomic<int64_t>  lastExpectedSampleNs{0};
     std::atomic<int64_t>  lastMovedNs{0};  // see AudioSteerPoint::movedNs
+    std::atomic<int64_t>  lastPlayedUs{0};  // see AudioSteerPoint::playedUs
     std::atomic<bool>     lastRunning{false};
     std::atomic<uint32_t> seekCount{0};
     std::atomic<uint32_t> deviceReopens{0};  // AudioDevice::reopens() at the last steer

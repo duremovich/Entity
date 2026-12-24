@@ -6,6 +6,8 @@
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/components/AnimatedProperties.hpp"
 #include <entt/entt.hpp>
+#include <chrono>
+#include <thread>
 
 using namespace entity;
 
@@ -373,4 +375,34 @@ TEST_F(RippleTimeTest, DeleteAndUndoContainedSignalLayer) {
     EXPECT_EQ(clipOf(clip).startFrame, 300);
     ASSERT_TRUE(registry.all_of<SignalLayer>(sig));
     EXPECT_EQ(layerOf(sig).startFrame, 60);
+}
+
+// A show tick can last longer than Play has been on. The start of the show must
+// not be skipped for it.
+TEST(TimelinePlay, TimeBeforePlayDoesNotCount) {
+    entt::registry registry;
+    Timeline       timeline(registry);
+    timeline.play();
+    timeline.update(0.4);
+    EXPECT_EQ(timeline.getCurrentTime(), 0) << "waiting for the decoders";
+    timeline.setSeekSyncGate(false);
+    timeline.update(0.4);
+    EXPECT_LT(timeline.getCurrentTime(), 200'000);
+}
+
+// The audio follows a jump, and must not take playback for one.
+TEST(TimelinePlay, JumpsAreToldFromPlayback) {
+    entt::registry registry;
+    Timeline       timeline(registry);
+    const auto played = [&] { return timeline.getCurrentTime() - timeline.getJumpedTime(); };
+    timeline.seek(2'000'000);
+    EXPECT_EQ(played(), 0);
+    timeline.play();
+    timeline.setSeekSyncGate(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    timeline.update(0.01);
+    EXPECT_EQ(played(), 10'000);
+    timeline.seek(5'000'000);
+    timeline.stop();
+    EXPECT_EQ(played(), 10'000);
 }

@@ -17,6 +17,7 @@
 #include "entity/core/Settings.hpp"
 #include "entity/profile/Tracy.hpp"
 
+#include <iostream>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -194,7 +195,10 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
     // now exited (join returns immediately).
     reapRetiredWorkers();
 
-    const FrameNumber currentTLFrame = m_timeline->getCurrentFrame();
+    // One reading for both, or a tick in between would look like a jump.
+    const Timecode    currentTime    = m_timeline->getCurrentTime();
+    const int64_t     playedUs       = currentTime - m_timeline->getJumpedTime();
+    const FrameNumber currentTLFrame = m_timeline->timeToFrame(currentTime);
     const double tlFPS = m_timeline->getFrameRate() > 0.0
         ? m_timeline->getFrameRate() : 30.0;
     const int rate = m_audioEngine->sampleRate();
@@ -320,7 +324,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
 
         steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput,
-                         m_audioEngine->deviceReopens());
+                         m_audioEngine->deviceReopens(), playedUs);
     }
 
 
@@ -354,7 +358,8 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
 
 void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
                                    const WrapResult& at, int64_t nowNs, int rate,
-                                   double tlFPS, bool running, uint32_t deviceReopens) {
+                                   double tlFPS, bool running, uint32_t deviceReopens,
+                                   int64_t playedUs) {
     const FrameNumber loopFrame = loopPosition(at, effectivePlaybackLength(clip));
     const double fps = clip.framerate > 0.0 ? clip.framerate : 30.0;
     const int64_t expectedSample =
@@ -372,7 +377,8 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
     const bool    first = (last == AudioDecodeWorker::kNoExpectedSample);
     const AudioSteerPoint from{last,
                                w.lastExpectedSampleNs.load(std::memory_order_relaxed),
-                               w.lastMovedNs.load(std::memory_order_relaxed)};
+                               w.lastMovedNs.load(std::memory_order_relaxed),
+                               w.lastPlayedUs.load(std::memory_order_relaxed)};
     // While nothing plays, any move is the user's, however small, and a run of
     // small ones must not add up to an offset (#130).
     const bool stepped = !running && !w.lastRunning.load(std::memory_order_relaxed) &&
@@ -380,7 +386,12 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
     const bool reopened = w.deviceReopens.exchange(deviceReopens) != deviceReopens;
     if (first || trimmed || stepped || reopened ||
         isAudioReposition(from, expectedSample, nowNs, rate, tlFPS,
-                          audioLoopPeriod(clip.playbackMode, span.out - span.in))) {
+                          audioLoopPeriod(clip.playbackMode, span.out - span.in), playedUs)) {
+        if (running && !first && !trimmed && !reopened) {
+            // Heard as a dropout, so worth a line if nobody moved the playhead.
+            std::cout << "[Audio] Playhead jumped " << (expectedSample - last) * 1000 / rate
+                      << " ms in " << (nowNs - from.steeredNs) / 1000000 << " ms" << std::endl;
+        }
         // Even if the previous seek is still pending: this one replaces it.
         w.seekTarget.store(expectedSample);
         w.seekPending.store(true);
@@ -389,6 +400,7 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
     if (first || !running || expectedSample != last) {
         w.lastMovedNs.store(nowNs, std::memory_order_relaxed);
     }
+    w.lastPlayedUs.store(playedUs, std::memory_order_relaxed);
     w.lastRunning.store(running, std::memory_order_relaxed);
     w.lastExpectedSample.store(expectedSample, std::memory_order_relaxed);
     w.lastExpectedSampleNs.store(nowNs, std::memory_order_relaxed);
@@ -399,7 +411,10 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
     ZoneScopedN("AudioSystem::tickFromSnapshot");
     if (!m_timeline || !m_audioEngine) return;
 
-    const FrameNumber currentTLFrame = m_timeline->getCurrentFrame();
+    // One reading for both, or a tick in between would look like a jump.
+    const Timecode    currentTime    = m_timeline->getCurrentTime();
+    const int64_t     playedUs       = currentTime - m_timeline->getJumpedTime();
+    const FrameNumber currentTLFrame = m_timeline->timeToFrame(currentTime);
     const double tlFPS = m_timeline->getFrameRate() > 0.0
         ? m_timeline->getFrameRate() : 30.0;
     const int rate = m_audioEngine->sampleRate();
@@ -447,7 +462,7 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
             ce, currentTLFrame, tlFPS, rateNowNs);
         const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
         steerAudioWorker(*worker, clip, wrapped, nowNs, rate, tlFPS, shouldOutput,
-                         m_audioEngine->deviceReopens());
+                         m_audioEngine->deviceReopens(), playedUs);
     }
 }
 
