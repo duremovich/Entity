@@ -602,6 +602,25 @@ TEST_F(PlaybackTimeAuthorityTest, HandleBreakAt_IgnoresAnEarlierBreak) {
     EXPECT_TRUE(sched.atBreak());
 }
 
+// The operator presses GO just as the playhead stops: the show thread has parked,
+// the editor hasn't read its message yet. The GO used to be dropped.
+TEST_F(PlaybackTimeAuthorityTest, GoRightAfterThePark_Counts) {
+    timeline.setFrameRate(30.0);
+    SectionScheduler sched(registry, &timeline);
+    sched.setTimeAuthority(&auth);
+    timeline.play();
+    timeline.parkAtBreak(60);
+    EXPECT_TRUE(timeline.isParkedAtBreak());
+
+    sched.go();
+    EXPECT_EQ(timeline.getPlaybackState(), PlaybackState::Playing);
+    EXPECT_EQ(timeline.getCurrentFrame(), 61);
+
+    sched.handleBreakAt(60);  // the message arrives late
+    EXPECT_FALSE(sched.atBreak());
+    EXPECT_EQ(timeline.getPlaybackState(), PlaybackState::Playing);
+}
+
 // MediaLayer::visible (#116): a hidden layer is left out of the draw list, but
 // a hidden clip stays active so its decode and audio carry on.
 TEST_F(PlaybackTimeAuthorityTest, HiddenLayers_AreNotDrawn) {

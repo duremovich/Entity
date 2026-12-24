@@ -1659,8 +1659,7 @@ void Engine::showThreadMain() {
                             // projector parks this very frame and the spacebar
                             // gate dispatches SectionGo during the window
                             // before the editor drains the message.
-                            m_timeline->seekToFrame(hitFrame);
-                            m_timeline->setSectionAtBreak(true);
+                            m_timeline->parkAtBreak(hitFrame);
                             m_transport->send(bus::Direction::R2D,
                                 bus::serialize(bus::Message{
                                     bus::SectionBreakDetected{hitFrame}}));
@@ -2866,7 +2865,7 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // toggle. Both paths route through CommandDispatcher for
                 // recording / scriptability.
                 if (m_commandDispatcher) {
-                    if (m_timeline && m_timeline->sectionAtBreak()) {
+                    if (m_timeline && m_timeline->isParkedAtBreak()) {
                         m_commandDispatcher->enqueue(std::make_unique<SectionGoCommand>());
                     } else {
                         m_commandDispatcher->enqueue(std::make_unique<TogglePlayPauseCommand>());

@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <shared_mutex>
 
 namespace entity {
@@ -433,6 +434,16 @@ public:
     bool sectionAtBreak() const { return m_atSectionBreak.load(); }
     void setSectionAtBreak(bool v) { m_atSectionBreak.store(v); }
 
+    /** Show thread: pause on `breakFrame` and raise sectionAtBreak(). */
+    void parkAtBreak(FrameNumber breakFrame);
+
+    /**
+     * sectionAtBreak(), but never in the middle of parkAtBreak(), where the
+     * playhead already stands still and the flag isn't up yet. For deciding what
+     * a GO means.
+     */
+    bool isParkedAtBreak() const;
+
     // Section-break selection — mutually exclusive with clip/screen/projector/cue
     // (mirrors the cue-selection slot from Phase A). Setting a break clears the
     // others; setting any of the others clears this. Selection is stored by
@@ -678,6 +689,7 @@ private:
     // worker threads (e.g. osc-sender). Editor thread takes exclusive lock
     // on all writes; plugin threads take shared lock via snapshotSectionsAndRate().
     mutable std::shared_mutex m_sectionsMutex;
+    mutable std::mutex m_parkMutex;
 
     // Named time-range sections, persisted in project files.
     std::vector<Section> m_sections;

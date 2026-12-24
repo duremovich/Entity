@@ -90,6 +90,17 @@ void Timeline::stop() {
     std::cout << "[Timeline] Stopped, reset to 0" << std::endl;
 }
 
+void Timeline::parkAtBreak(FrameNumber breakFrame) {
+    std::lock_guard<std::mutex> lock(m_parkMutex);
+    seekToFrame(breakFrame);
+    setSectionAtBreak(true);
+}
+
+bool Timeline::isParkedAtBreak() const {
+    std::lock_guard<std::mutex> lock(m_parkMutex);
+    return sectionAtBreak();
+}
+
 void Timeline::seek(Timecode time) {
     m_seekSyncGate.store(false, std::memory_order_release);
     // Pause playback when seeking to prevent freezes

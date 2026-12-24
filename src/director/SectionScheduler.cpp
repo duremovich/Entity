@@ -171,7 +171,11 @@ void SectionScheduler::handleBreakAt(FrameNumber breakFrame) {
 
 void SectionScheduler::go() {
     ZoneScopedN("SectionScheduler::go");
-    if (!m_timeline || !m_atBreak) return;
+    if (!m_timeline) return;
+    // The show thread may have parked a moment ago, with its message still on the
+    // way here. That GO counts; the message is stale by the time it arrives.
+    if (m_timeline->isParkedAtBreak()) handleBreakAt(m_timeline->getCurrentFrame());
+    if (!m_atBreak) return;
 
     const int64_t nowNs = m_timeAuthority
         ? static_cast<int64_t>(m_timeAuthority->rateNow() * 1e9)
