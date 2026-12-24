@@ -5970,7 +5970,7 @@ void Engine::publishPreview() {
         m_previewScene.reset();
     }
     m_previewSkip = !m_previewSkip;  // half the frames will do
-    if (!m_previewing || m_previewSkip || m_takeDeadline) return;
+    if (!m_previewing || m_previewSkip) return;
 
     ZoneScopedN("Engine::publishPreview");
     // The breaks that the held show has passed, as at the take.
@@ -5987,7 +5987,9 @@ void Engine::publishPreview() {
     std::vector<entt::entity> onTimeline;
     std::copy_if(changed.begin(), changed.end(), std::back_inserter(onTimeline),
                  [this](entt::entity e) { return !m_registry.all_of<PrecompShadow>(e); });
-    m_previewDoubles->update(onTimeline);
+    // None while a take waits: takeProgram() has cleared them. The preview goes on, or its
+    // targets would go to somebody else while the window still shows them.
+    if (!m_takeDeadline) m_previewDoubles->update(onTimeline);
     m_notPreviewed     = static_cast<int>(changed.size());
     const bool playing = m_timeline->getPlaybackState() == PlaybackState::Playing;
     for (entt::entity e : onTimeline) {

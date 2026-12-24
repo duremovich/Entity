@@ -8563,9 +8563,10 @@ bool SetClipMediaCommand::execute(Engine& engine) {
         vt->height       = clip->height;
         vt->currentFrame = nullptr;
         vt->needsUpload  = false;
-        // Keep the existing descriptor slot — the renderer's video pool
-        // entry continues to back this clip; the upload path resizes the
-        // GPU texture on the first frame from the new decoder.
+        // Keep the existing descriptor slot (unless only the preview of a hold
+        // shows the clip, see below) — the renderer's video pool entry continues
+        // to back this clip; the upload path resizes the GPU texture on the first
+        // frame from the new decoder.
     }
     engine.renewPreviewTexture(clipEnt);
 

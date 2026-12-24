@@ -241,7 +241,9 @@ def part_changed() -> None:
                *PLAY, HOLD, {"type": "ShowPreview"},
                {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 10},
                wait(1.0), {"type": "SectionGo"}, wait(1.0), *TAKE])
-    check("createWorker" not in log[log.index("[Program] held"):log.index("[Program] taken")],
+    held = log.index("[Program] held")
+    check("createWorker" in log[:held] and
+          "createWorker" not in log[held:log.index("[Program] taken")],
           "a clip that only passed a break has no double")
 
 
