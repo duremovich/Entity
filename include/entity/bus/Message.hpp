@@ -86,6 +86,7 @@ struct CalibrationPointSnapshot {
 // One-frame snapshot of a Projector entity.
 struct ProjectorSnapshot {
     std::uint64_t entity{0};
+    bool enabled{true};  // off: its output is black
     std::array<float, 3> position{0.0f, 3.0f, 5.0f};
     std::array<float, 3> rotation{-20.0f, 0.0f, 0.0f};
     float fovDegrees{50.0f};

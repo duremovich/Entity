@@ -553,7 +553,7 @@ void TimelineWidget::handleRulerInteraction() {
             // Release. Commit only if the frame actually moved.
             const FrameNumber origF = m_timeline->timeToFrame(m_dragOriginalCueTime);
             const FrameNumber newF  = m_timeline->timeToFrame(m_dragCurrentCueTime);
-            if (std::llabs(static_cast<long long>(newF - origF)) > 1 && m_commandDispatcher) {
+            if (newF != origF && m_commandDispatcher) {
                 std::string existingLabel;
                 if (const CueTag* live = m_timeline->findCueTag(m_draggedCueNumber)) {
                     existingLabel = live->label;
@@ -1477,6 +1477,16 @@ void TimelineWidget::handleTracksInteraction() {
                 // Move clip to new track
                 m_timeline->moveClipToTrack(m_selectedClip, finalTrackIndex);
                 m_selectedClipTrackIndex = finalTrackIndex;
+            }
+            // While dragging it was kept clear of the track under the mouse. That
+            // isn't always the one it ends up on.
+            if (m_gestureMoved && !m_isGroupDragging && registry.valid(m_selectedClip)) {
+                if (const TimelinePlacement at = readPlacement(registry, m_selectedClip); at.valid) {
+                    writeStartFrame(registry, m_selectedClip,
+                                    m_timeline->timeToFrame(checkClipCollision(
+                                        m_selectedClip, m_timeline->frameToTime(at.startFrame),
+                                        m_selectedClipTrackIndex)));
+                }
             }
 
             commitPlacementGesture();

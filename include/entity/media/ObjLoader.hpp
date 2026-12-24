@@ -64,8 +64,8 @@ private:
         int normIndex{-1};
     };
 
-    static FaceVertex parseFaceVertex(const std::string& str);
-    static std::vector<std::string> split(const std::string& str, char delimiter);
+    static FaceVertex parseFaceVertex(const std::string& str, size_t positions, size_t texCoords,
+                                      size_t normals);
 };
 
 /**

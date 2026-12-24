@@ -179,3 +179,53 @@ TEST(EffectKindRegistry, ScanPreservesBuiltinsAcrossUserScan) {
     EXPECT_EQ(survivingBuiltins, builtinCount);
     EXPECT_NE(reg.find(entity::effects::fnv1a32("user.test_passthrough")), nullptr);
 }
+
+// A comma too many while editing must not take the effect off the output.
+TEST(EffectKindRegistry, ABrokenManifestKeepsTheEffectThatRan) {
+    TempEffectsDir tmp("half_edited");
+    writeFile(tmp.path / "passthrough.hlsl", kPassthroughHlsl);
+    writeFile(tmp.path / "passthrough.json", kManifestTemplate);
+    entity::effects::EffectKindRegistry reg;
+    entity::RuntimeShaderCompiler       compiler;
+    const auto id = entity::effects::fnv1a32("user.test_passthrough");
+    reg.scanUserEffects(tmp.path, compiler);
+    ASSERT_NE(reg.find(id), nullptr);
+
+    writeFile(tmp.path / "passthrough.json", "{ \"stableId\": \"user.test_passthrough\", }");
+    reg.scanUserEffects(tmp.path, compiler);
+    EXPECT_NE(reg.find(id), nullptr);
+    EXPECT_TRUE(reg.lastScanTouchedKinds().empty());
+
+    std::error_code ec;
+    fs::remove(tmp.path / "passthrough.json", ec);
+    reg.scanUserEffects(tmp.path, compiler);
+    EXPECT_EQ(reg.find(id), nullptr) << "deleted is deleted";
+}
+
+TEST(EffectKindRegistry, APackCantReplaceAnEffectOfEntity) {
+    TempEffectsDir tmp("impostor");
+    std::string    manifest = kManifestTemplate;
+    const std::string mine = "user.test_passthrough";
+    manifest.replace(manifest.find(mine), mine.size(), "core.invert");
+    writeFile(tmp.path / "passthrough.hlsl", kPassthroughHlsl);
+    writeFile(tmp.path / "passthrough.json", manifest.c_str());
+    entity::effects::EffectKindRegistry reg;
+    entity::RuntimeShaderCompiler       compiler;
+    reg.registerBuiltins();
+    reg.scanUserEffects(tmp.path, compiler);
+    ASSERT_NE(reg.find(entity::effects::fnv1a32("core.invert")), nullptr);
+    EXPECT_TRUE(reg.find(entity::effects::fnv1a32("core.invert"))->builtin);
+}
+
+TEST(EffectKindRegistry, ValuesFollowTheirParameterByName) {
+    using namespace entity;
+    effects::ParamSchema a, b, added;
+    a.name = "amount"; b.name = "size"; added.name = "new";
+    a.defaultValue = b.defaultValue = added.defaultValue = ParamValue::makeFloat(9.0f);
+    const auto values = effects::carryOver({ParamValue::makeFloat(0.0f), ParamValue::makeFloat(2.0f)},
+                                           {a, b}, {added, b, a});
+    ASSERT_EQ(values.size(), 3u);
+    EXPECT_EQ(values[0].f4[0], 9.0f);
+    EXPECT_EQ(values[1].f4[0], 2.0f);
+    EXPECT_EQ(values[2].f4[0], 0.0f);
+}

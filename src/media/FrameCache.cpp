@@ -23,6 +23,7 @@ void FrameCache::put(entt::entity clip, FrameNumber frame, DecodedFrame&& data) 
     // upload empty buffers.
     if (bytes == 0) return;
 
+    std::list<Entry> gone;  // freed after unlocking: the show thread waits for it
     std::lock_guard<LockableBase(std::mutex)> lock(m_mutex);
 
     // Move into a heap allocation so the cache can hand out shared_ptr<const>
@@ -57,7 +58,7 @@ void FrameCache::put(entt::entity clip, FrameNumber frame, DecodedFrame&& data) 
     // from the same source position (e.g. ping-pong overshoot then re-seek).
     if (auto it = m_index.find(key); it != m_index.end()) {
         m_bytesUsed -= it->second->bytes;
-        m_lru.erase(it->second);
+        gone.splice(gone.end(), m_lru, it->second);
         m_index.erase(it);
     }
 
@@ -65,7 +66,7 @@ void FrameCache::put(entt::entity clip, FrameNumber frame, DecodedFrame&& data) 
     m_index.emplace(key, m_lru.begin());
     m_bytesUsed += bytes;
 
-    evictUntilUnderBudget();
+    evictUntilUnderBudget(gone);
 }
 
 FrameLease FrameCache::get(entt::entity clip, FrameNumber frame) {
@@ -113,13 +114,14 @@ std::optional<FrameNumber> FrameCache::nearestTo(entt::entity clip, FrameNumber 
 }
 
 void FrameCache::evictClip(entt::entity clip) {
+    std::list<Entry> gone;  // freed after unlocking: the show thread waits for it
     std::lock_guard<LockableBase(std::mutex)> lock(m_mutex);
 
     for (auto it = m_lru.begin(); it != m_lru.end(); ) {
         if (it->key.clip == clip) {
             m_bytesUsed -= it->bytes;
             m_index.erase(it->key);
-            it = m_lru.erase(it);
+            gone.splice(gone.end(), m_lru, it++);
         } else {
             ++it;
         }
@@ -127,9 +129,10 @@ void FrameCache::evictClip(entt::entity clip) {
 }
 
 void FrameCache::setMaxBytes(size_t maxBytes) {
+    std::list<Entry> gone;  // freed after unlocking: the show thread waits for it
     std::lock_guard<LockableBase(std::mutex)> lock(m_mutex);
     m_maxBytes = maxBytes;
-    evictUntilUnderBudget();
+    evictUntilUnderBudget(gone);
 }
 
 void FrameCache::setBufferPool(std::shared_ptr<DecodeBufferPool> pool) {
@@ -158,13 +161,13 @@ std::pair<uint64_t, uint64_t> FrameCache::consumeAccessCounters() {
     return {hits, misses};
 }
 
-void FrameCache::evictUntilUnderBudget() {
+void FrameCache::evictUntilUnderBudget(std::list<Entry>& gone) {
     // Caller holds m_mutex.
     while (m_bytesUsed > m_maxBytes && !m_lru.empty()) {
         auto& tail = m_lru.back();
         m_bytesUsed -= tail.bytes;
         m_index.erase(tail.key);
-        m_lru.pop_back();
+        gone.splice(gone.end(), m_lru, std::prev(m_lru.end()));
     }
 }
 

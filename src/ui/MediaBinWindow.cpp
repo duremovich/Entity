@@ -12,6 +12,7 @@
 #include "entity/project/MediaVersioning.hpp"
 #include <imgui.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -375,7 +376,7 @@ void MediaBinWindow::renderPendingImportModal() {
                                 &m_modalChosenTranscode, 1);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
-                    "HAP is a GPU-friendly codec — transcoding this file\n"
+                    "HAP is a GPU-friendly codec - transcoding this file\n"
                     "lets it play smoothly on a multi-layer timeline.\n"
                     "Source is preserved (archived for managed imports).");
             }
@@ -416,23 +417,13 @@ void MediaBinWindow::renderPendingImportModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(btnWidth, 0))) {
-            // Cancel = behave as "Use source as-is + Link" with no
-            // remember. Nothing gets copied or transcoded; if the source
-            // is reachable the clip still lands on the timeline. If the
-            // user wanted to truly cancel we'd need to drop the import
-            // entirely — leave that as a follow-up.
-            m_engine->resolvePendingImport(
-                Engine::ImportMode::Link, /*subfolder*/ "",
-                /*transcode*/ false,
-                /*rememberStorage*/ false, /*rememberTranscode*/ false);
+            m_engine->cancelPendingImport();
             m_modalLastFilepath.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     } else if (pending && m_modalLastFilepath == pending->sourceFilePath) {
-        // Popup dismissed externally (e.g. ESC). Match Cancel behavior.
-        m_engine->resolvePendingImport(
-            Engine::ImportMode::Link, "", false, false, false);
+        m_engine->cancelPendingImport();  // Esc
         m_modalLastFilepath.clear();
     }
 }
@@ -590,12 +581,12 @@ void MediaBinWindow::render() {
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
             "What to do when you import a non-HAP file:\n"
-            "  Ask each time — prompt with Transcode / Skip per import\n"
-            "  Auto-transcode — silently re-encode to HAP. Managed imports\n"
+            "  Ask each time - prompt with Transcode / Skip per import\n"
+            "  Auto-transcode - silently re-encode to HAP. Managed imports\n"
             "    replace source at content/<sub>/ and archive the original\n"
             "    to content/<sub>/.archive/; linked imports cache the HAP\n"
             "    at <project>/.cache/hap/.\n"
-            "  Use source as-is — keep the slow source (ProRes / H264 / ...)"
+            "  Use source as-is - keep the slow source (ProRes / H264 / ...)"
             );
     }
 
@@ -614,12 +605,6 @@ void MediaBinWindow::render() {
     }
 
     ImGui::Separator();
-
-    // --- Unified per-import modal (#32) -----------------------------------
-    renderPendingImportModal();
-
-    // --- File-already-exists prompt (Copy-mode collisions) ----------------
-    renderPendingDuplicateModal();
 
     renderPrecomps();
 
@@ -687,6 +672,7 @@ void MediaBinWindow::render() {
             double framerate{0.0};
             bool hasAlpha{false};
         };
+        std::vector<std::string> toRemove;
         auto metadataOf = [&](const VersionGroup& g, const ProbeInfo* probe) -> Metadata {
             if (auto it = metadataCache.find(g.logicalPath); it != metadataCache.end()) {
                 const auto& [w, h, fps, frames, alpha] = it->second;
@@ -797,7 +783,7 @@ void MediaBinWindow::render() {
                     ImGui::Text("Drag to Timeline:");
                     ImGui::Text("%s", displayName.c_str());
                     if (!group.latestTag.empty()) {
-                        ImGui::TextDisabled("(plays v%s — latest)", group.latestTag.c_str());
+                        ImGui::TextDisabled("(plays v%s - latest)", group.latestTag.c_str());
                     }
                     ImGui::EndDragDropSource();
                 }
@@ -868,8 +854,11 @@ void MediaBinWindow::render() {
                 }
 
                 ImGui::Separator();
+                // After the table: the rows point into the list.
                 if (ImGui::MenuItem("Remove from library")) {
-                    m_engine->removeMediaFromLibrary(filepath);
+                    for (const auto* member : group.members) {
+                        toRemove.push_back(member->originalPath);
+                    }
                 }
                 ImGui::EndPopup();
             }
@@ -884,7 +873,7 @@ void MediaBinWindow::render() {
                                       "Right-click > Find missing media...");
                 }
             } else if (group.latestTag.empty()) {
-                ImGui::TextDisabled(group.members.size() > 1 ? "(multi)" : "—");
+                ImGui::TextDisabled(group.members.size() > 1 ? "(multi)" : "-");
             } else {
                 ImGui::Text("v%s", group.latestTag.c_str());
                 if (group.members.size() > 1 && ImGui::IsItemHovered()) {
@@ -937,12 +926,12 @@ void MediaBinWindow::render() {
                     ImGui::TextColored(colorForTier(tier), "%s", name);
                     if (tier == CodecTier::Bad && ImGui::IsItemHovered()) {
                         ImGui::SetTooltip(
-                            "Long-GOP codec — slow seeking and heavy CPU "
-                            "during playback. Right-click → Transcode to HAP "
+                            "Long-GOP codec - slow seeking and heavy CPU "
+                            "during playback. Right-click > Transcode to HAP "
                             "for realtime performance.");
                     } else if (tier == CodecTier::OK && ImGui::IsItemHovered()) {
                         ImGui::SetTooltip(
-                            "Intra-frame codec — playable but heavy. "
+                            "Intra-frame codec - playable but heavy. "
                             "Transcoding to HAP gives the best playback.");
                     }
                 }
@@ -960,7 +949,8 @@ void MediaBinWindow::render() {
                 const double durationSec = static_cast<double>(duration) / framerate;
                 const int minutes = static_cast<int>(durationSec) / 60;
                 const int seconds = static_cast<int>(durationSec) % 60;
-                const int frames  = static_cast<int>(duration % static_cast<FrameNumber>(framerate));
+                const int frames  = static_cast<int>(
+                    duration % std::max<FrameNumber>(1, std::llround(framerate)));
                 ImGui::Text("%d:%02d:%02d", minutes, seconds, frames);
             } else {
                 ImGui::TextDisabled("--");
@@ -1094,6 +1084,7 @@ void MediaBinWindow::render() {
         renderFolder(root);
 
         ImGui::EndTable();
+        for (const std::string& path : toRemove) m_engine->removeMediaFromLibrary(path);
     }
     ImGui::PopStyleVar(2);  // FramePadding, IndentSpacing
 }

@@ -1,5 +1,6 @@
 #include "entity/core/PathUtf8.hpp"
 #include "entity/command/Commands.hpp"
+#include "entity/audio/AudioMixer.hpp"
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/uitest/UiTestHarness.hpp"
@@ -2030,10 +2031,9 @@ bool SetRemotePatchArmedCommand::undo(Engine& engine) {
     if (e == entt::null) return false;
     auto* rp = registry.try_get<RemotePatch>(e);
     if (!rp) return false;
+    // Only the setting. Whether the remote has the layer now is a live state,
+    // which the operator may have changed by hand since.
     rp->armedByDefault = m_previousArmed;
-    if (auto* store = engine.getRemoteControlStore()) {
-        store->setEngaged(rp->storeSlot, m_previousArmed);
-    }
     return true;
 }
 
@@ -2379,9 +2379,6 @@ bool AddKeyframeCommand::execute(Engine& engine) {
 
     entt::entity clipEntity = track->layers[m_clipIndex];
 
-    // Get or create AnimatedProperties component
-    auto& animProps = registry.get_or_emplace<AnimatedProperties>(clipEntity);
-
     // Parse property name
     AnimatableProperty property;
     if (m_property == "PositionX") property = AnimatableProperty::PositionX;
@@ -2398,6 +2395,8 @@ bool AddKeyframeCommand::execute(Engine& engine) {
         std::cerr << "[AddKeyframe] Unknown property: " << m_property << std::endl;
         return false;
     }
+
+    auto& animProps = registry.get_or_emplace<AnimatedProperties>(clipEntity);
 
     // Parse interpolation type
     InterpolationType interp = InterpolationType::Linear;
@@ -5367,6 +5366,7 @@ CommandPtr AssertPlaybackStateCommand::fromJson(const nlohmann::json& j) {
     PlaybackState st = PlaybackState::Stopped;
     if (s == "Playing") st = PlaybackState::Playing;
     else if (s == "Paused") st = PlaybackState::Paused;
+    else if (s != "Stopped") return nullptr;
     return std::make_unique<AssertPlaybackStateCommand>(st);
 }
 
@@ -5917,6 +5917,37 @@ CommandPtr SetDmxMappingsJsonCommand::fromJson(const nlohmann::json& j) {
         j.value("json", std::string{}));
 }
 
+static void setOscMappings(ProjectManager& pm, bool out, const std::string& json) {
+    if (out) pm.setOscOutboundMappingsJson(json);
+    else     pm.setOscInboundMappingsJson(json);
+}
+
+bool SetOscMappingsJsonCommand::execute(Engine& engine) {
+    auto* pm = engine.getProjectManager();
+    if (!pm) return false;
+    if (!m_previousJson) {
+        m_previousJson = m_out ? pm->getOscOutboundMappingsJson() : pm->getOscInboundMappingsJson();
+    }
+    setOscMappings(*pm, m_out, m_newJson);
+    return true;
+}
+
+bool SetOscMappingsJsonCommand::undo(Engine& engine) {
+    auto* pm = engine.getProjectManager();
+    if (!pm || !m_previousJson) return false;
+    setOscMappings(*pm, m_out, *m_previousJson);
+    return true;
+}
+
+nlohmann::json SetOscMappingsJsonCommand::toJson() const {
+    return {{"type", "SetOscMappingsJson"}, {"out", m_out}, {"json", m_newJson}};
+}
+
+CommandPtr SetOscMappingsJsonCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetOscMappingsJsonCommand>(j.value("out", false),
+                                                       j.value("json", std::string{}));
+}
+
 bool AddCueAtCommand::execute(Engine& engine) {
     auto* timeline = engine.editTimeline();
     if (!timeline) return false;
@@ -6304,6 +6335,10 @@ bool AssertShowFrameCountAdvancedByCommand::execute(Engine& engine) {
     auto* dispatcher = engine.getCommandDispatcher();
     if (!dispatcher) return false;
     const uint64_t marked = dispatcher->markedShowFrameCount();
+    if (marked == 0) {
+        std::cerr << "[AssertShowFrameCountAdvancedBy] FAIL: no MarkShowFrameCount before it\n";
+        return false;
+    }
     const uint64_t now = engine.getShowFrameCount();
     const uint64_t advanced = now >= marked ? now - marked : 0;
     if (advanced > m_maxAdvance) {
@@ -8297,6 +8332,10 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     // What is in a precomp doesn't play itself; its copies open the file.
     if (!reg.all_of<PrecompMember>(clipEnt)) {
         reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
+        // An empty clip gets its texture and sound with its first media.
+        if (!reg.all_of<VideoTexture, FrameBuffer, AudioSource>(clipEnt)) {
+            engine.reopenClips({clipEnt});
+        }
     }
 
     // Mark loaded so DecodeSystem creates a fresh worker next tick
@@ -9200,7 +9239,7 @@ bool SetAudioSourceGainCommand::execute(Engine& engine) {
     auto* src = getAudioSource(engine, m_clipEntity);
     if (!src) return false;
     if (!m_previousGain.has_value()) m_previousGain = src->gain;
-    src->gain = m_gain;
+    src->gain = MixSource::safeGain(m_gain);
     return true;
 }
 
@@ -9754,8 +9793,8 @@ bool AssignScreenToDisplayCommand::execute(Engine& engine) {
         createdNow = true;
     }
 
-    // Capture undo state before mutating (only on first execute).
-    if (!m_executed) {
+    // Before changing it. On redo too: the output may be a new one.
+    {
         m_outputEntity  = outputEntity;
         m_createdOutput = createdNow;
         if (!createdNow) {

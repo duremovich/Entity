@@ -269,6 +269,7 @@ CalibrationPointSnapshot decodeCalibrationPointSnapshot(const json& j) {
 ojson encode(const ProjectorSnapshot& p) {
     ojson j = ojson::object();
     j["entity"]           = p.entity;
+    j["enabled"]          = p.enabled;
     j["position"]         = p.position;
     j["rotation"]         = p.rotation;
     j["fovDegrees"]       = p.fovDegrees;
@@ -290,7 +291,8 @@ ojson encode(const ProjectorSnapshot& p) {
 
 ProjectorSnapshot decodeProjectorSnapshot(const json& j) {
     ProjectorSnapshot p;
-    p.entity = j.at("entity").get<std::uint64_t>();
+    p.entity  = j.at("entity").get<std::uint64_t>();
+    p.enabled = j.value("enabled", true);
     const auto& pos = j.at("position");
     for (int i = 0; i < 3; ++i) p.position[i] = pos[i].get<float>();
     const auto& rot = j.at("rotation");

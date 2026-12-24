@@ -118,6 +118,7 @@ private:
     AVFrame* m_frame{nullptr};
     AVPacket* m_packet{nullptr};
     SwsContext* m_swsContext{nullptr};
+    int m_swsFormat{-1};  // the AVPixelFormat it was made for
 
     // Stream tracking
     int m_videoStreamIndex{-1};

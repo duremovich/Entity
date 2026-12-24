@@ -154,6 +154,7 @@ public:
     }
     void append(const uint8_t* src, size_t n) { if (n) std::memcpy(extend(n), src, n); }
     void finish() { m_buf.resize(m_used); }
+    size_t size() const { return m_used; }
 
 private:
     std::vector<uint8_t>& m_buf;
@@ -162,13 +163,18 @@ private:
 
 /**
  * Decompress a single Snappy-compressed block appended into `out`.
- * Returns false on snappy errors.
+ * Returns false on snappy errors, and if `out` would grow past `limit` bytes:
+ * the length is the file's own claim, and can be 4 GB.
  */
-bool snappyInflateAppend(const uint8_t* src, size_t srcSize, BlockWriter& out) {
+bool snappyInflateAppend(const uint8_t* src, size_t srcSize, size_t limit, BlockWriter& out) {
     size_t uncompressedSize = 0;
     if (!snappy::GetUncompressedLength(reinterpret_cast<const char*>(src),
                                        srcSize, &uncompressedSize)) {
         std::cerr << "HapFormat: snappy::GetUncompressedLength failed" << std::endl;
+        return false;
+    }
+    if (out.size() + uncompressedSize > limit) {
+        std::cerr << "HapFormat: frame is larger than its picture" << std::endl;
         return false;
     }
     if (!snappy::RawUncompress(reinterpret_cast<const char*>(src), srcSize,
@@ -194,7 +200,7 @@ bool snappyInflateAppend(const uint8_t* src, size_t srcSize, BlockWriter& out) {
  * not Chunked; this is a cold path).
  */
 bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
-                        BlockWriter& out) {
+                        size_t limit, BlockWriter& out) {
     // Expect the payload to begin with a 0x01 Decode Instructions section
     SectionHeader di;
     if (!readSectionHeader(payload, payloadSize, di) || di.type != SUB_DECODE_INSTRUCTIONS) {
@@ -209,6 +215,7 @@ bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
     const uint8_t* sizeTable       = nullptr;
     const uint8_t* offsetTable     = nullptr;
     uint32_t chunkCount = 0;
+    uint32_t sizeBytes = 0, offsetBytes = 0;
 
     // Walk subsections inside DecodeInstructions, collecting table pointers.
     while (cursor < diEnd) {
@@ -225,9 +232,11 @@ bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
                 break;
             case SUB_CHUNK_SIZE_TABLE:
                 sizeTable = subData;
+                sizeBytes = sub.size;
                 break;
             case SUB_CHUNK_OFFSET_TABLE:
                 offsetTable = subData;
+                offsetBytes = sub.size;
                 break;
             default:
                 // Unknown subsection — skip per spec's forward-compat rule.
@@ -236,7 +245,8 @@ bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
         cursor += sub.headerLen + sub.size;
     }
 
-    if (!compressorTable || !sizeTable || chunkCount == 0) {
+    if (!compressorTable || !sizeTable || chunkCount == 0 || sizeBytes / 4 < chunkCount ||
+        (offsetTable && offsetBytes / 4 < chunkCount)) {
         std::cerr << "HapFormat: chunked payload missing required tables" << std::endl;
         return false;
     }
@@ -273,9 +283,11 @@ bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
         const uint8_t* chunkData = chunksBase + chunkOffset;
 
         if (compressor == CHUNK_COMPRESSOR_NONE) {
+            // Chunks may overlap in the file, so its size doesn't limit this.
+            if (out.size() + chunkSize > limit) return false;
             out.append(chunkData, chunkSize);
         } else if (compressor == CHUNK_COMPRESSOR_SNAPPY) {
-            if (!snappyInflateAppend(chunkData, chunkSize, out)) {
+            if (!snappyInflateAppend(chunkData, chunkSize, limit, out)) {
                 return false;
             }
         } else {
@@ -294,6 +306,7 @@ bool parseChunkedPayload(const uint8_t* payload, size_t payloadSize,
  * Not for HapM multi-image — that's peeled off by the caller.
  */
 bool parseSingleImageSection(const uint8_t* section, size_t sectionSize,
+                             uint32_t width, uint32_t height,
                              HapPixelFormat& outFormat, HapColorSpace& outColor,
                              std::vector<uint8_t>& outBlocks) {
     SectionHeader hdr;
@@ -310,6 +323,11 @@ bool parseSingleImageSection(const uint8_t* section, size_t sectionSize,
     const uint8_t* payload = section + hdr.headerLen;
     const size_t payloadSize = hdr.size;
 
+    // The renderer uploads this much whatever the frame holds. More than that is
+    // odd but harmless, up to a point.
+    const size_t needed = expectedTextureBytes(outFormat, width, height);
+    const size_t limit  = needed * 2;
+
     BlockWriter out(outBlocks);
     bool ok = false;
     switch (compressionFromType(hdr.type)) {
@@ -318,13 +336,18 @@ bool parseSingleImageSection(const uint8_t* section, size_t sectionSize,
             ok = true;
             break;
         case Compression::Snappy:
-            ok = snappyInflateAppend(payload, payloadSize, out);
+            ok = snappyInflateAppend(payload, payloadSize, limit, out);
             break;
         case Compression::Chunked:
-            ok = parseChunkedPayload(payload, payloadSize, out);
+            ok = parseChunkedPayload(payload, payloadSize, limit, out);
             break;
     }
     out.finish();
+    if (ok && outBlocks.size() < needed) {
+        std::cerr << "HapFormat: frame holds " << outBlocks.size() << " bytes, its picture needs "
+                  << needed << std::endl;
+        return false;
+    }
     return ok;
 }
 
@@ -379,7 +402,7 @@ bool parseHapPacket(const uint8_t* packetData, size_t packetSize,
             HapPixelFormat parsedFmt;
             HapColorSpace parsedCS;
             if (!parseSingleImageSection(inner, static_cast<size_t>(innerEnd - inner),
-                                         parsedFmt, parsedCS, target)) {
+                                         width, height, parsedFmt, parsedCS, target)) {
                 return false;
             }
             targetFmt = parsedFmt;
@@ -402,8 +425,8 @@ bool parseHapPacket(const uint8_t* packetData, size_t packetSize,
     }
 
     // Single-image frame — the top-level section IS the image.
-    return parseSingleImageSection(packetData, packetSize,
-                                   out.format, out.colorSpace, out.textureData);
+    return parseSingleImageSection(packetData, packetSize, width, height,
+                                 out.format, out.colorSpace, out.textureData);
 }
 
 } // namespace entity

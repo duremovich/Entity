@@ -109,17 +109,13 @@ void ModelBinWindow::renderPendingImportModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(btnWidth, 0))) {
-            // Cancel = Link without remember (mirror of media's cancel).
-            m_engine->resolvePendingObjectImport(
-                Engine::ImportMode::Link, /*subfolder*/ "",
-                /*rememberStorage*/ false);
+            m_engine->cancelPendingObjectImport();
             m_modalLastFilepath.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     } else if (pending && m_modalLastFilepath == pending->sourceFilePath) {
-        m_engine->resolvePendingObjectImport(
-            Engine::ImportMode::Link, "", false);
+        m_engine->cancelPendingObjectImport();  // Esc
         m_modalLastFilepath.clear();
     }
 }
@@ -280,6 +276,7 @@ void ModelBinWindow::render() {
                 ? model.name
                 : (model.name + "  [v" + latestTag + "]");
             bool selected = false;
+            ImGui::PushID(static_cast<int>(entity));  // two can have the same name
             ImGui::Selectable(displayName.c_str(), &selected,
                               ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap);
 
@@ -327,7 +324,6 @@ void ModelBinWindow::render() {
             ImGui::Text("%zu", model.mesh.indices.size() / 3);
 
             ImGui::TableNextColumn();
-            ImGui::PushID(static_cast<int>(entity));
             if (ImGui::SmallButton("X"))
                 toDelete = entity;
             ImGui::PopID();
@@ -377,9 +373,6 @@ void ModelBinWindow::render() {
         }
         ImGui::EndDragDropTarget();
     }
-
-    renderPendingImportModal();
-    renderPendingDuplicateModal();
 }
 
 } // namespace entity

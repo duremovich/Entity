@@ -329,14 +329,13 @@ void workerLoop() {
                            0,
                            reinterpret_cast<sockaddr*>(&from),
                            &fromLen);
-        if (n > 0) {
-            parsePacket(buf.data(), static_cast<std::size_t>(n));
-            continue;
-        }
+        if (n > 0) parsePacket(buf.data(), static_cast<std::size_t>(n));
+        if (n >= 0) continue;  // 0: an empty packet
 #ifdef _WIN32
         int err = ::WSAGetLastError();
         if (err == WSAETIMEDOUT) continue;
         if (err == WSAEINTR) continue;
+        if (err == WSAEMSGSIZE) continue;  // larger than the buffer: dropped
         if (!s.running.load(std::memory_order_acquire)) break;
 #else
         if (!s.running.load(std::memory_order_acquire)) break;

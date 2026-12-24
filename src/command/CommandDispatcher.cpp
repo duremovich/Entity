@@ -277,6 +277,10 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
 
         std::cout << "[Command] Executing: " << description << std::endl;
 
+        // A wait that was there already belongs to the script, and must not slow
+        // the user's commands down to one per frame.
+        const bool waiting =
+            m_waitFramesRemaining > 0 || m_waitUntilActive || m_waitPredicateActive;
         bool success = false;
         try {
             // The show thread's commands have no timeline of their own, and what
@@ -315,7 +319,7 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
             m_scriptCommandsExecuted++;
         }
 
-        if (affinity != Affinity::Show
+        if (affinity != Affinity::Show && !waiting
                 && (m_waitFramesRemaining > 0 || m_waitUntilActive || m_waitPredicateActive)) {
             break;
         }
@@ -658,6 +662,11 @@ bool CommandDispatcher::loadScript(const std::string& filepath) {
         return false;
     }
 
+    if (!scriptJson.is_object()) {
+        std::cerr << "[Script] Script is not a JSON object" << std::endl;
+        return false;
+    }
+
     // Check version
     int version = scriptJson.value("version", 1);
     if (version > 1) {
@@ -688,7 +697,12 @@ bool CommandDispatcher::loadScript(const std::string& filepath) {
     // Parse and enqueue commands
     size_t loaded = 0;
     for (const auto& cmdJson : commands) {
-        auto command = createFromJson(cmdJson);
+        CommandPtr command;
+        try {
+            command = createFromJson(cmdJson);
+        } catch (const nlohmann::json::exception& e) {  // a value of the wrong type
+            std::cerr << "[Script] " << e.what() << std::endl;
+        }
         if (command) {
             {
                 std::lock_guard<std::mutex> lock(m_queueMutex);

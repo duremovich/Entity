@@ -1,3 +1,4 @@
+#include "entity/media/AlphaPremultiply.hpp"
 #include "entity/media/PNGSequenceDecoder.hpp"
 #include "entity/core/Settings.hpp"
 #include <filesystem>
@@ -267,41 +268,13 @@ Result PNGSequenceDecoder::loadPNG(const std::string& filepath, DecodedFrame& ou
     outFrame.height = static_cast<uint32_t>(height);
     outFrame.format = TextureFormat::RGBA8_UNORM;
 
-    // Copy RGBA data into the destination buffer. Upload-heap buffers have
-    // 256-byte-aligned RowPitch (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) so the
-    // source (tight-packed stb_image bytes) must be copied row-by-row.
-    // CPU-heap buffers are tight-packed — a single memcpy is correct and fast.
-    const size_t srcRowBytes = static_cast<size_t>(width) * 4;
-    const uint32_t uploadPitch = outFrame.uploadRowPitch();
-    if (uploadPitch > 0) {
-        uint8_t* dst = outFrame.mutableData();
-        const uint8_t* src = imageData;
-        for (int row = 0; row < height; ++row) {
-            std::memcpy(dst, src, srcRowBytes);
-            dst += uploadPitch;
-            src += srcRowBytes;
-        }
-    } else {
-        std::memcpy(outFrame.mutableData(), imageData, srcRowBytes * static_cast<size_t>(height));
-    }
-
-    // Premultiply alpha. premultiplyAlpha uses tight-packed stride internally;
-    // for upload-heap frames call the strided version inline.
-    if (uploadPitch > 0) {
-        uint8_t* base = outFrame.mutableData();
-        for (int row = 0; row < height; ++row) {
-            uint8_t* rowPtr = base + static_cast<size_t>(row) * uploadPitch;
-            for (int col = 0; col < width; ++col) {
-                const size_t off = static_cast<size_t>(col) * 4;
-                const uint32_t a = rowPtr[off + 3];
-                rowPtr[off + 0] = static_cast<uint8_t>((static_cast<uint32_t>(rowPtr[off + 0]) * a + 127) / 255);
-                rowPtr[off + 1] = static_cast<uint8_t>((static_cast<uint32_t>(rowPtr[off + 1]) * a + 127) / 255);
-                rowPtr[off + 2] = static_cast<uint8_t>((static_cast<uint32_t>(rowPtr[off + 2]) * a + 127) / 255);
-            }
-        }
-    } else {
-        premultiplyAlpha(outFrame.mutableData(), static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-    }
+    // Premultiplied on the way: the destination can be upload memory, which is
+    // very slow to read back. Its rows are padded, stb_image's aren't.
+    const size_t   rowBytes = static_cast<size_t>(width) * 4;
+    const uint32_t pitch    = outFrame.uploadRowPitch();
+    media::premultiplyRgbaRows(imageData, rowBytes, outFrame.mutableData(),
+                               pitch > 0 ? pitch : rowBytes, static_cast<uint32_t>(width),
+                               static_cast<uint32_t>(height));
 
     // Free stb_image memory
     stbi_image_free(imageData);
@@ -322,29 +295,6 @@ Result PNGSequenceDecoder::loadPNG(const std::string& filepath, DecodedFrame& ou
     outFrame.valid.store(true, std::memory_order_release);
 
     return Result::Success;
-}
-
-void PNGSequenceDecoder::premultiplyAlpha(uint8_t* rgba, uint32_t width, uint32_t height) {
-    if (!rgba || width == 0 || height == 0) {
-        return;
-    }
-
-    size_t pixelCount = static_cast<size_t>(width) * height;
-    for (size_t i = 0; i < pixelCount; ++i) {
-        size_t pixelOffset = i * 4;
-
-        // Get RGBA components
-        uint8_t r = rgba[pixelOffset];
-        uint8_t g = rgba[pixelOffset + 1];
-        uint8_t b = rgba[pixelOffset + 2];
-        uint8_t a = rgba[pixelOffset + 3];
-
-        // Premultiply by alpha: RGB * (A / 255) with rounding to nearest
-        rgba[pixelOffset] = static_cast<uint8_t>((static_cast<uint32_t>(r) * a + 127) / 255);
-        rgba[pixelOffset + 1] = static_cast<uint8_t>((static_cast<uint32_t>(g) * a + 127) / 255);
-        rgba[pixelOffset + 2] = static_cast<uint8_t>((static_cast<uint32_t>(b) * a + 127) / 255);
-        // Alpha channel unchanged
-    }
 }
 
 } // namespace entity

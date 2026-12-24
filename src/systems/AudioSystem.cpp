@@ -365,7 +365,9 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
     const int64_t expectedSample =
         std::max<int64_t>(static_cast<int64_t>(std::round(loopFrame / fps * rate)), 0);
 
-    const std::lock_guard lock(w.steerMutex);
+    // The other thread is at it: it does the same, now.
+    const std::unique_lock lock(w.steerMutex, std::try_to_lock);
+    if (!lock) return;
     const AudioSpan span = audioSpan(clip, rate);
     const bool inMoved  = w.inPointSample.exchange(span.in) != span.in;
     const bool outMoved = w.outPointSample.exchange(span.out) != span.out;
@@ -500,6 +502,11 @@ bool AudioSystem::isWorkerSeekReady(entt::entity clipEntity) const {
     return w.initialized.load(std::memory_order_acquire)
         && !w.seekPending.load(std::memory_order_acquire)
         && w.ring.availableFrames() >= kAudioPrerollFrames;
+}
+
+std::size_t AudioSystem::workerCount() const {
+    std::lock_guard<LockableBase(std::mutex)> lk(m_workersMutex);
+    return m_workers.size();
 }
 
 void AudioSystem::shutdown(entt::registry& registry) {

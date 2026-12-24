@@ -37,13 +37,21 @@ namespace entity::effects {
 // Phase 6 wires user scanning + hot reload.
 class EffectKindRegistry {
 public:
+    /** A copy of every kind. */
+    std::vector<EffectKind> all() const {
+        std::lock_guard<std::mutex> lk(m_kindsMutex);
+        std::vector<EffectKind> out;
+        for (const auto& [hash, kind] : m_kinds) out.push_back(kind);
+        return out;
+    }
+
     EffectKindRegistry() = default;
     ~EffectKindRegistry() = default;
 
     EffectKindRegistry(const EffectKindRegistry&) = delete;
     EffectKindRegistry& operator=(const EffectKindRegistry&) = delete;
 
-    // Registers the engine-shipped effect catalog. No-op in Phase 1.
+    // Registers the engine-shipped effect catalog.
     void registerBuiltins();
 
     // Scan a project's effects/ directory for user HLSL + manifest
@@ -157,5 +165,11 @@ private:
     std::vector<std::uint32_t>                     m_lastScanTouchedKinds;
     std::unordered_map<std::uint32_t, std::string> m_compileErrors;
 };
+
+/** An effect's values after its parameter list changed from `before` to `after`:
+ *  every parameter keeps its value by name, a new one gets its default. */
+std::vector<ParamValue> carryOver(const std::vector<ParamValue>&  values,
+                                  const std::vector<ParamSchema>& before,
+                                  const std::vector<ParamSchema>& after);
 
 } // namespace entity::effects

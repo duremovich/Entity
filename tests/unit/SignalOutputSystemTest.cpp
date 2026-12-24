@@ -290,3 +290,58 @@ TEST(SignalOutputSystem, SeekIsToldApartFromPlayback) {
     EXPECT_FALSE(SignalOutputSystem::isSeek(70, 10, 0.017, 30.0)) << "backwards never fires";
     EXPECT_TRUE(SignalOutputSystem::isSeek(10, 70, 0.017, 30.0));
 }
+
+// A cue on the frame that playback starts, resumes or lands on.
+TEST(SignalOutputSystem, MomentaryFiresOnTheFramePlayStartsFrom) {
+    SignalOutputSystem sys;
+    std::vector<bus::SignalEmit> emits;
+    const auto sl = makeMomentary(1u, 100);
+
+    sys.evaluate({sl}, 100, 100, false, false, emits);
+    EXPECT_TRUE(emits.empty()) << "parked on it";
+    sys.evaluate({sl}, 100, 100, true, false, emits);
+    EXPECT_EQ(emits.size(), 1u) << "play";
+    sys.evaluate({sl}, 100, 100, true, false, emits);
+    sys.evaluate({sl}, 100, 101, true, false, emits);
+    EXPECT_EQ(emits.size(), 1u) << "once";
+
+    // Paused on the frame and played again: it was sent already.
+    SignalOutputSystem again;
+    emits.clear();
+    again.evaluate({sl}, 99, 100, true, false, emits);
+    again.evaluate({sl}, 100, 100, false, false, emits);
+    again.evaluate({sl}, 100, 100, true, false, emits);
+    EXPECT_EQ(emits.size(), 1u);
+}
+
+TEST(SignalOutputSystem, MomentaryFiresWhenAGoLeavesTheBreakItIsOn) {
+    SignalOutputSystem sys;
+    std::vector<bus::SignalEmit> emits;
+    const auto sl = makeMomentary(1u, 200);
+    sys.evaluate({sl}, 199, 200, true, true, emits);
+    sys.evaluate({sl}, 200, 200, true, true, emits);
+    EXPECT_TRUE(emits.empty());
+    sys.evaluate({sl}, 200, 201, true, false, emits);
+    EXPECT_EQ(emits.size(), 1u);
+}
+
+TEST(SignalOutputSystem, MomentaryFiresOnceWhenASeekLandsOnIt) {
+    SignalOutputSystem sys;
+    std::vector<bus::SignalEmit> emits;
+    const auto sl = makeMomentary(1u, 100);
+    sys.evaluate({sl}, 9, 10, true, false, emits);
+    // The show thread sees the jump, the editor's reset comes a tick later.
+    sys.evaluate({sl}, 100, 100, true, false, emits, true);
+    EXPECT_EQ(emits.size(), 1u);
+    sys.reset();
+    sys.evaluate({sl}, 100, 100, true, false, emits, true);
+    EXPECT_EQ(emits.size(), 1u) << "the same seek, seen twice";
+    sys.evaluate({sl}, 100, 101, true, false, emits);
+    sys.evaluate({sl}, 101, 101, true, false, emits, true);
+    EXPECT_EQ(emits.size(), 1u) << "landing past it";
+
+    // Back onto it: that is another time through.
+    sys.reset();
+    sys.evaluate({sl}, 100, 100, true, false, emits, true);
+    EXPECT_EQ(emits.size(), 2u);
+}

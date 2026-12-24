@@ -169,9 +169,9 @@ void EnginePluginContext::postSignalEmit(
                 m_signalQueueSaturated = true;
                 shouldLog = true;
             }
-            return;
+        } else {
+            m_signalQueue.push(emit);
         }
-        m_signalQueue.push(emit);
     }
     if (shouldLog) {
         log(entity::plugin::LogLevel::Warn,

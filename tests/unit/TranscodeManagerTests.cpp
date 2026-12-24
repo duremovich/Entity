@@ -12,6 +12,9 @@
  * Requires: FFmpeg with snappy feature; test_media/hap_gradient/test.mov.
  */
 
+#include <algorithm>
+#include <vector>
+#include "entity/media/TranscodeWorker.hpp"
 #include <gtest/gtest.h>
 
 #include "entity/media/TranscodeManager.hpp"
@@ -153,6 +156,35 @@ TEST(TranscodeManagerRoundTrip, HapToHapAlpha) {
 
     mgr.remove(src);
     EXPECT_FALSE(mgr.has(src));
+}
+
+TEST(TranscodeManagerRoundTrip, TwoAtATime) {
+    const fs::path source = findRepoRoot() / "test_media" / "hap_gradient" / "test.mov";
+    TempCacheDir tmp;
+    TranscodeManager mgr;
+    mgr.setCacheDir(tmp.path);
+    std::vector<std::string> keys;
+    for (int i = 0; i < 6; ++i) {
+        // Own folders: the result's name comes from the source's path.
+        const fs::path copy = fs::path(tmp.path) / std::to_string(i) / "test.mov";
+        fs::create_directories(copy.parent_path());
+        fs::copy_file(source, copy);
+        keys.push_back(copy.string());
+    }
+    for (const auto& k : keys) mgr.enqueue(k, "hap", 0.0);
+    int most = 0;
+    for (bool busy = true; busy;) {
+        int running = 0;
+        busy = false;
+        for (const auto& k : keys) {
+            const TranscodeState state = mgr.statusOf(k)->state;
+            running += state == TranscodeState::Running;
+            busy |= state == TranscodeState::Running || state == TranscodeState::Queued;
+        }
+        most = std::max(most, running);
+    }
+    EXPECT_LE(most, TranscodeWorker::kMaxRunning);
+    for (const auto& k : keys) EXPECT_EQ(mgr.statusOf(k)->state, TranscodeState::Done);
 }
 
 TEST(TranscodeManagerRoundTrip, NonExistentSourceFailsCleanly) {

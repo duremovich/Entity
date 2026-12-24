@@ -4,6 +4,8 @@
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/command/Commands.hpp"
 #include "entity/command/EntityEdit.hpp"
+#include "entity/components/ContentRoutingAsset.hpp"
+#include "entity/components/ContentRoutingRef.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/timeline/Timeline.hpp"
@@ -282,4 +284,28 @@ TEST(EntityEdit, DraggedBackToTheStartIsNoEdit) {
         edit.add(before, EntityEdit::capture(registry, e));
     }
     EXPECT_TRUE(edit.empty());
+}
+
+// The clip's old field for one screen has to follow the routing, also in undo.
+TEST(EntityEdit, RoutingTakesTheTargetScreenAlong) {
+    entt::registry registry;
+    const auto screen = registry.create();
+    const auto clip   = registry.create();
+    const auto toScreen = registry.create(), toAll = registry.create();
+    registry.emplace<Clip>(clip).targetScreen = screen;
+    auto& asset = registry.emplace<ContentRoutingAsset>(toScreen);
+    asset.kind  = RouteMode::Direct;
+    asset.targets.emplace_back().screen = screen;
+    registry.emplace<ContentRoutingAsset>(toAll).kind = RouteMode::Direct;
+    registry.emplace<ContentRoutingRef>(clip).asset = toScreen;
+
+    const auto before = EntityEdit::capture(registry, clip);
+    registry.get<ContentRoutingRef>(clip).asset = toAll;
+    registry.get<Clip>(clip).targetScreen       = entt::null;
+    EntityEdit edit;
+    edit.add(before, EntityEdit::capture(registry, clip));
+    ASSERT_TRUE(edit.apply(registry, clip, EntityEdit::Side::Before));
+    EXPECT_TRUE(registry.get<Clip>(clip).targetScreen == screen);
+    ASSERT_TRUE(edit.apply(registry, clip, EntityEdit::Side::After));
+    EXPECT_TRUE(registry.get<Clip>(clip).targetScreen == entt::null);
 }

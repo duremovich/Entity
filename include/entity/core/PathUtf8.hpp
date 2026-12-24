@@ -66,4 +66,12 @@ inline std::filesystem::path utf8ToPath(const std::string& utf8) {
 #endif
 }
 
+/// Whether `relative`, a path from a project file, names something inside the
+/// folder it is relative to: not absolute, and no way out through "..".
+inline bool staysInside(const std::filesystem::path& relative) {
+    if (relative.empty() || relative.has_root_path()) return false;
+    const auto normal = relative.lexically_normal();
+    return normal != "." && *normal.begin() != "..";
+}
+
 }  // namespace entity

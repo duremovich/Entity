@@ -213,6 +213,7 @@ target_sources(EntityMediaCore
         src/core/Settings.cpp
         src/core/EnginePluginContext.cpp
         src/core/CrashLogger.cpp
+        src/core/FileSystem.cpp
         src/core/SeekSyncController.cpp
 
         # Color (Phase C.12 — OCIO color management)
@@ -225,6 +226,7 @@ target_sources(EntityMediaCore
         src/media/Decoder.cpp
         src/media/PNGSequenceDecoder.cpp
         src/media/FFmpegDecoder.cpp
+        src/media/YuvColorimetry.cpp
         src/media/HAPDecoder.cpp
         src/media/HapFormat.cpp
         src/media/HapTranscoder.cpp

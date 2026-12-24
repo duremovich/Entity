@@ -5,6 +5,10 @@
 #include "entity/components/SignalLayer.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/components/AnimatedProperties.hpp"
+#include "entity/components/Effect.hpp"
+#include "entity/components/EffectAnimatedParameters.hpp"
+#include "entity/components/EffectChain.hpp"
+#include "entity/timeline/FreeSpot.hpp"
 #include <entt/entt.hpp>
 #include <chrono>
 #include <thread>
@@ -405,4 +409,72 @@ TEST(TimelinePlay, JumpsAreToldFromPlayback) {
     timeline.seek(5'000'000);
     timeline.stop();
     EXPECT_EQ(played(), 10'000);
+}
+
+// With a cue or a break selected, Delete must not take the clips from before.
+TEST_F(RippleTimeTest, SelectingACueDeselectsTheClips) {
+    const auto clip = addClip(0, 10);
+    timeline->setSelectedClip(clip);
+    ASSERT_FALSE(timeline->getSelectedClips().empty());
+    timeline->setSelectedCueNumber(1.0);
+    EXPECT_TRUE(timeline->getSelectedClips().empty());
+    timeline->setSelectedClip(clip);
+    timeline->setSelectedSectionBreak(FrameNumber{5});
+    EXPECT_TRUE(timeline->getSelectedClips().empty());
+}
+
+// The breaks used to swap their fades: the first moved back onto the second.
+TEST_F(RippleTimeTest, UndoPutsCloseBreaksBackInOrder) {
+    timeline->addSectionBreak(100, 1, 1.0);
+    timeline->addSectionBreak(150, 2, 2.0);
+    auto rec = timeline->rippleDeleteTime(0, 50);
+    ASSERT_TRUE(rec.success);
+    timeline->undoRippleDeleteTime(rec);
+    const auto& s = timeline->getSections();
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0].breakFrame, 100);
+    EXPECT_DOUBLE_EQ(s[0].fadeSeconds, 1.0);
+    EXPECT_EQ(s[1].breakFrame, 150);
+    EXPECT_DOUBLE_EQ(s[1].fadeSeconds, 2.0);
+}
+
+TEST_F(RippleTimeTest, KeyframesStayWithThePictureAlsoOfEffects) {
+    const auto clip = addClip(100, 200);
+    registry.emplace<AnimatedProperties>(clip)
+        .getOrCreateTrack(AnimatableProperty::Opacity).addKeyframe(120, 0.5f);
+    const auto fx = registry.create();
+    registry.emplace<Effect>(fx);
+    registry.emplace<EffectAnimatedParameters>(fx).tracks.push_back({1u, true, {{120, 3.0f}}});
+    registry.emplace<EffectChain>(clip).nodes = {fx};
+    const auto keys = [&] {
+        const auto& own = registry.get<AnimatedProperties>(clip)
+                              .getTrack(AnimatableProperty::Opacity)->keyframes;
+        const auto& effect = registry.get<EffectAnimatedParameters>(fx).tracks[0].keyframes;
+        return std::pair(own.back().frame, effect.back().frame);
+    };
+    using Pair = std::pair<FrameNumber, FrameNumber>;
+
+    auto head = timeline->rippleDeleteTime(50, 150);  // 50 frames of the clip's head
+    EXPECT_EQ(keys(), Pair(70, 70));
+    timeline->undoRippleDeleteTime(head);
+    EXPECT_EQ(keys(), Pair(120, 120));
+
+    auto middle = timeline->rippleDeleteTime(150, 180);
+    EXPECT_EQ(keys(), Pair(90, 90));
+    timeline->undoRippleDeleteTime(middle);
+    EXPECT_EQ(keys(), Pair(120, 120));
+
+    auto insert = timeline->rippleInsertTime(150, 10);
+    EXPECT_EQ(keys(), Pair(130, 130));
+    timeline->undoRippleInsertTime(insert);
+    EXPECT_EQ(keys(), Pair(120, 120));
+}
+
+TEST(FreeSpot, NeverOverlapsAndNeverStartsBeforeZero) {
+    EXPECT_EQ(nearestFreeStart(10, 50, {}), 10);
+    EXPECT_EQ(nearestFreeStart(-10, 50, {}), 0);
+    EXPECT_EQ(nearestFreeStart(5, 50, {{20, 100}}), 100) << "doesn't fit in front";
+    EXPECT_EQ(nearestFreeStart(30, 50, {{0, 40}, {60, 100}}), 100) << "the gap is too small";
+    EXPECT_EQ(nearestFreeStart(30, 20, {{0, 40}, {60, 100}}), 40) << "the gap is just enough";
+    EXPECT_EQ(nearestFreeStart(100, 50, {{20, 100}}), 100);
 }

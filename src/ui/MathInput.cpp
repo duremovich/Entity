@@ -1,5 +1,10 @@
 #include "entity/ui/MathInput.hpp"
 
+#include <array>
+#include <cfloat>
+#include <climits>
+#include <cstddef>
+#include <cstring>
 #include <imgui.h>
 #include <imgui_internal.h>
 
@@ -50,6 +55,11 @@ public:
                  || c == '(' || c == ')' || c == '.'
                  || (c >= '0' && c <= '9'));
             if (extendsExpr) return std::nullopt;
+            // "0,5" is not 0.
+            if (c == ',' && m_pos + 1 < m_text.size() &&
+                std::isdigit(static_cast<unsigned char>(m_text[m_pos + 1]))) {
+                return std::nullopt;
+            }
         }
 
         if (!std::isfinite(*result)) return std::nullopt;
@@ -160,6 +170,7 @@ struct EditState {
     char buf[kBufSize] = {};
     bool justEntered = false;  // grab focus on first frame of expression mode
     bool wasActive = false;    // Input* path: skip buffer refresh while editing
+    int  frame = 0;            // last one it was shown in
 };
 
 // Per-id state. ImGui is main-thread-only, so the static map is fine.
@@ -222,24 +233,27 @@ bool applyValue(double value, ImGuiDataType type, void* p_data,
     const double v = clampValue(value, type, p_min, p_max);
     switch (type) {
         case ImGuiDataType_Float:
-            *static_cast<float*>(p_data) = static_cast<float>(v);
+            *static_cast<float*>(p_data) = static_cast<float>(
+                std::clamp(v, -static_cast<double>(FLT_MAX), static_cast<double>(FLT_MAX)));
             return true;
         case ImGuiDataType_Double:
             *static_cast<double*>(p_data) = v;
             return true;
         case ImGuiDataType_S32:
-            *static_cast<int*>(p_data) = static_cast<int>(v);
+            *static_cast<int*>(p_data) = static_cast<int>(std::clamp(v, double(INT_MIN), double(INT_MAX)));
             return true;
         case ImGuiDataType_U32:
             *static_cast<unsigned*>(p_data) =
-                static_cast<unsigned>(std::max(0.0, v));
+                static_cast<unsigned>(std::clamp(v, 0.0, double(UINT_MAX)));
             return true;
         case ImGuiDataType_S64:
-            *static_cast<long long*>(p_data) = static_cast<long long>(v);
+            // A double can't say where these types end.
+            *static_cast<long long*>(p_data) =
+                static_cast<long long>(std::clamp(v, -9.2e18, 9.2e18));
             return true;
         case ImGuiDataType_U64:
             *static_cast<unsigned long long*>(p_data) =
-                static_cast<unsigned long long>(std::max(0.0, v));
+                static_cast<unsigned long long>(std::clamp(v, 0.0, 1.8e19));
             return true;
         default:
             return false;
@@ -321,6 +335,13 @@ bool dragOrSlider(const char* label, ImGuiDataType type, void* p_data,
     ImGuiID id = ImGui::GetCurrentWindow()->GetID(label);
     auto& states = editStates();
 
+    // Typing that was left by hiding the widget is over.
+    const int frame = ImGui::GetFrameCount();
+    if (const auto it = states.find(id); it != states.end()) {
+        if (it->second.frame < frame - 1) states.erase(it);
+        else it->second.frame = frame;
+    }
+
     if (states.count(id)) {
         bool deactivated = false;
         bool committed = renderExpressionInput(id, label, type, p_data,
@@ -329,10 +350,16 @@ bool dragOrSlider(const char* label, ImGuiDataType type, void* p_data,
         return committed;
     }
 
+    // The click that starts typing also moves a slider to the mouse.
+    const size_t size = ImGui::DataTypeGetInfo(type)->Size;
+    std::array<std::byte, 8> before{};
+    std::memcpy(before.data(), p_data, size);
     const bool changed = renderFn();
 
     if (shouldEnterExpressionMode()) {
+        std::memcpy(p_data, before.data(), size);
         EditState& st = states[id];
+        st.frame = frame;
         st.justEntered = true;
         st.wasActive = false;
         formatValue(st.buf, sizeof(st.buf), type, p_data, format);
@@ -342,7 +369,10 @@ bool dragOrSlider(const char* label, ImGuiDataType type, void* p_data,
         // g.InputTextState when g.ActiveId != id. Without clearing here,
         // the InputText sees "already active" and runs without state, so
         // keystrokes are ignored. Mirrors ImGui's own TempInputText.
+        GImGui->ActiveIdHasBeenEditedBefore   = false;
+        GImGui->ActiveIdHasBeenEditedThisFrame = false;
         ImGui::ClearActiveID();
+        return false;
     }
     return changed;
 }
@@ -354,6 +384,9 @@ bool inputScalar(const char* label, ImGuiDataType type, void* p_data,
     auto& states = editStates();
     EditState& st = states[id];
 
+    const int frame = ImGui::GetFrameCount();
+    if (st.frame < frame - 1) st.wasActive = false;
+    st.frame = frame;
     if (!st.wasActive) {
         formatValue(st.buf, sizeof(st.buf), type, p_data, format);
     }

@@ -330,6 +330,7 @@ private:
     EntityEdit              m_edit;
     std::optional<Timecode> m_durationBefore;
     unsigned int            m_editActiveId{0};  // ImGuiID
+    int                     m_pinnedFrame{-1};  // clip frame when that widget took over
 
     PreEditState m_preEditOpacity;
     PreEditState m_preEditRotZ;
@@ -378,6 +379,7 @@ private:
         entt::entity         effectEntity{entt::null};
     };
     EffectPreEditState m_preEditEffect;
+    std::array<std::uint32_t, 2> m_preEditRenderSize{};
 
     // Filter text for the Media combo dropdown. Cleared on dropdown open
     // (see IsWindowAppearing branch in renderPlaybackSection).

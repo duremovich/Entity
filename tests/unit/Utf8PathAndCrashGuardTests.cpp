@@ -186,3 +186,13 @@ TEST(Utf8Path, ObjLoaderStillLoadsValidMesh) {
     EXPECT_TRUE(mesh.isValid());
     EXPECT_EQ(mesh.indices.size(), 3u);
 }
+
+TEST(PathUtf8, StaysInside) {
+    using entity::staysInside;
+    for (const char* good : {"a.mov", "content/video/a.mov", "a/../b.mov", "..a/b"}) {
+        EXPECT_TRUE(staysInside(good)) << good;
+    }
+    for (const char* bad : {"", ".", "..", "../a", "a/../../b", "/a", "C:/a", "C:a", "//server/a"}) {
+        EXPECT_FALSE(staysInside(bad)) << bad;
+    }
+}

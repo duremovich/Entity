@@ -1,6 +1,10 @@
 #include "entity/core/Engine.hpp"
+#include "entity/core/ScopeExit.hpp"
+#include "entity/components/EffectParameters.hpp"
+#include "entity/components/Effect.hpp"
 #include "entity/core/FramePacer.hpp"
 #include "entity/core/EnginePluginContext.hpp"
+#include "entity/core/ExecutableDir.hpp"
 #include "entity/core/PathUtf8.hpp"
 #include "entity/uitest/UiTestHarness.hpp"
 #include "entity/profile/Tracy.hpp"
@@ -1114,12 +1118,21 @@ void Engine::shutdown() {
 
 void Engine::showLauncher() {
     if (!m_initialized) {
-        std::cerr << "[Engine] showLauncher() before initialize() — ignored." << std::endl;
+        std::cerr << "[Engine] showLauncher() before initialize() - ignored." << std::endl;
         return;
     }
     if (!m_launcher) return;  // Should never happen; defensive.
     m_launcher->reset();
+    // Play, GO and cues from OSC or DMX have nothing to work on here, and must not
+    // be waiting for the next project.
+    if (!m_showLauncher && m_commandDispatcher) m_commandDispatcher->blockTransport(true);
     m_showLauncher = true;
+}
+
+void Engine::leaveLauncher() {
+    if (m_showLauncher.exchange(false) && m_commandDispatcher) {
+        m_commandDispatcher->blockTransport(false);
+    }
 }
 
 void Engine::paintLauncherLoadingOverlay(const std::filesystem::path& path) {
@@ -1264,7 +1277,7 @@ void Engine::onLauncherOpenProject(const std::filesystem::path& path) {
     if (loadProject(path)) {
         // loadProject() already bumped the Recent list — see the touch at
         // the bottom of that method. Just leave launcher mode.
-        m_showLauncher = false;
+        leaveLauncher();
     } else {
         std::cerr << "[Engine] Project failed to load from launcher: "
                   << entity::pathToUtf8(path) << std::endl;
@@ -1287,8 +1300,11 @@ bool Engine::reopenProjectViaLauncherForTesting(const std::filesystem::path& pat
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const bool freed = !m_renderer || !m_renderer->slotFreesPending();
+    const bool silent = (!m_decodeSystem || m_decodeSystem->workerCount() == 0) &&
+                        (!m_audioSystem || m_audioSystem->workerCount() == 0);
+    if (!silent) std::cerr << "[Engine] The closed project still decodes" << std::endl;
     onLauncherOpenProject(path);
-    return freed && !m_showLauncher;
+    return freed && silent && !m_showLauncher;
 }
 
 void Engine::run() {
@@ -1315,6 +1331,7 @@ void Engine::run() {
     using EditorClock = std::chrono::steady_clock;
     auto lastEditorTick = EditorClock::now();
     m_editorDeltaTime = 0.0;
+    double sinceLastTick = 0.0;  // not clamped
 
     while (m_running) {
         ZoneScopedN("Engine::run iter");
@@ -1334,7 +1351,8 @@ void Engine::run() {
         {
             const auto now = EditorClock::now();
             const std::chrono::duration<double> delta = now - lastEditorTick;
-            m_editorDeltaTime = std::min(delta.count(), 0.050);
+            sinceLastTick     = delta.count();
+            m_editorDeltaTime = std::min(sinceLastTick, 0.050);
             lastEditorTick = now;
             stampEditorHeartbeat();
         }
@@ -1531,12 +1549,12 @@ void Engine::run() {
         // safe — drainRendererToDirector() is idempotent and was already called
         // above for the show-thread's normal R2D replies.
         if (m_renderer && m_renderer->isDeviceLost()) {
-            std::cerr << "[Engine] D3D12 device lost — exiting main loop." << std::endl;
+            std::cerr << "[Engine] D3D12 device lost - exiting main loop." << std::endl;
             if (m_transport && !m_deviceLostPosted) {
                 m_deviceLostPosted = true;
                 bus::DeviceLost msg{};
                 msg.hresult = static_cast<int>(m_renderer->getDeviceLostReason());
-                msg.reason  = "D3D12 device removed or hung — see stderr for details";
+                msg.reason  = "D3D12 device removed or hung - see stderr for details";
                 m_transport->send(bus::Direction::R2D,
                                   bus::serialize(bus::Message{msg}));
                 drainRendererToDirector(); // process DeviceLost → autosave + relaunch flag
@@ -1544,7 +1562,7 @@ void Engine::run() {
             m_running = false;
         }
 
-        autoSaveTick(m_timeAuthority ? m_timeAuthority->getDeltaTime() : 0.0);
+        autoSaveTick(sinceLastTick);
         pollTranscodes();
         pollProbeCompletions();
         if (m_afterFrame) std::exchange(m_afterFrame, nullptr)();
@@ -1757,10 +1775,12 @@ void Engine::showThreadMain() {
             // Reset edge state when a discontinuity (seek/load/stop) was
             // flagged by the editor thread. Happens show-thread-side so the
             // maps are only ever mutated from one thread.
+            bool landed = false;  // here by a jump, not by playing
             if (m_signalResetPending.exchange(false, std::memory_order_acq_rel)) {
                 m_signalOutputSystem.reset();
                 signalPrevFrame     = sigCur;
                 signalPrevFrameInit = true;
+                landed              = true;
             }
 
             // A seek the editor hasn't flagged yet: don't fire what it skipped.
@@ -1769,10 +1789,11 @@ void Engine::showThreadMain() {
                                            m_timeAuthority->getDeltaTime(),
                                            m_timeline->getFrameRate())) {
                 signalPrevFrame = sigCur;
+                landed          = true;
             }
 
-            // Early-out when no signal layers are baked this tick.
-            if (!m_cachedSceneSnapshot.signalLayers.empty()) {
+            // Also without layers: it has to see playback start.
+            {
                 m_signalEmitsBuffer.clear();
                 m_signalOutputSystem.evaluate(
                     m_cachedSceneSnapshot.signalLayers,
@@ -1780,7 +1801,8 @@ void Engine::showThreadMain() {
                     sigCur,
                     sigPlaying,
                     sigAtBreak,
-                    m_signalEmitsBuffer);
+                    m_signalEmitsBuffer,
+                    landed);
 
                 for (const auto& e : m_signalEmitsBuffer) {
                     m_timelineSignalsSent.fetch_add(1);
@@ -1840,6 +1862,8 @@ void Engine::showThreadMain() {
             if (m_outputManager) m_outputManager->destroyAllOutputWindowsOnShow();
             // The closed project's textures and meshes still have to be freed.
             if (m_renderer) m_renderer->idleShowTick();
+            // Or the next project would start with a picture of this one.
+            m_cachedSceneSnapshot = {};
             m_showFrameCount.fetch_add(1, std::memory_order_release);
             FrameMarkNamed("Show");
             std::this_thread::sleep_until(pacer.next(Clock::now()));
@@ -2262,7 +2286,9 @@ std::string Engine::inputColorSpaceOverride(const std::string& originalPath) con
 }
 
 const Engine::PendingImport* Engine::pendingImport() const {
-    return m_pendingImport ? &*m_pendingImport : nullptr;
+    // One question at a time.
+    if (m_pendingMediaDuplicate || m_pendingImports.empty()) return nullptr;
+    return &m_pendingImports.front();
 }
 
 void Engine::resolvePendingImport(ImportMode mode,
@@ -2272,9 +2298,16 @@ void Engine::resolvePendingImport(ImportMode mode,
                                    bool rememberTranscode) {
     namespace fs = std::filesystem;
 
-    if (!m_pendingImport) return;
-    PendingImport p = *m_pendingImport;   // copy before clearing
-    m_pendingImport.reset();
+    if (m_pendingImports.empty()) return;
+    const PendingImport p = std::move(m_pendingImports.front());
+    m_pendingImports.pop_front();
+    // "Don't ask again" also goes for the files already waiting.
+    const ScopeExit askAgain([&] {
+        if (!rememberStorage && !rememberTranscode) return;
+        for (const PendingImport& next : std::exchange(m_pendingImports, {})) {
+            onVideoFileSelected(next.sourceFilePath);
+        }
+    });
 
     // Persist user preferences before doing the work — even if the
     // import itself fails, the "don't ask again" choice should stick.
@@ -2352,6 +2385,20 @@ void Engine::resolvePendingImport(ImportMode mode,
     } else {
         ingestVideoClip(canonicalPath, p.mediaType);
     }
+}
+
+void Engine::cancelPendingImport() {
+    if (m_pendingImports.empty()) return;
+    std::cout << "[Engine] Media import cancelled: " << m_pendingImports.front().sourceFilePath
+              << std::endl;
+    m_pendingImports.pop_front();
+}
+
+void Engine::clearPendingImports() {
+    m_pendingImports.clear();
+    m_pendingMediaDuplicate.reset();
+    m_pendingObjectImports.clear();
+    m_pendingObjectDuplicate.reset();
 }
 
 const Engine::PendingMediaDuplicate* Engine::pendingMediaDuplicate() const {
@@ -2586,7 +2633,7 @@ void Engine::update() {
                     break;  // the last project's slots are on their way: retry
                 } else {
                     std::cerr << "[Engine] MeshUploader slot pool exhausted for model '"
-                              << m.name << "' — mesh will not render" << std::endl;
+                              << m.name << "' - mesh will not render" << std::endl;
                     m.gpuUploadFailed = true;
                     // Don't break on failure — just a marker write.
                 }
@@ -2656,7 +2703,7 @@ void Engine::render() {
             // live device; back buffers untouched. This frame renders at the
             // old size; retry next frame until the deadline armed in
             // onWindowResize passes.
-            std::cerr << "[Engine] resize deferred (GPU drain abandoned) — retrying" << std::endl;
+            std::cerr << "[Engine] resize deferred (GPU drain abandoned) - retrying" << std::endl;
         } else {
             // Hard failure (Result::Failure — back buffers already torn down),
             // device lost (recovery path owns the swap chain from here), or the
@@ -2704,7 +2751,7 @@ void Engine::render() {
                 : loadRecoveredProject(path, recoveryOriginal);
             if (!loaded) {
                 std::cerr << "[Engine] file-association load failed for "
-                          << path << " — falling back to launcher." << std::endl;
+                          << path << " - falling back to launcher." << std::endl;
                 showLauncher();
             }
             return;
@@ -2948,6 +2995,7 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
 
             case GLFW_KEY_L:
                 // L = Step forward one frame at the timeline's frame rate.
+                if (ctrlPressed) break;  // the layout lock, below
                 if (!m_openPrecomp.empty()) {
                     openTimeline()->seekToFrame(openTimeline()->getCurrentFrame() + 1);
                 } else if (m_commandDispatcher) {
@@ -3074,14 +3122,11 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // Phase 12: a multi-selection (>1) goes through the group
                 // DeleteClipsCommand (single undo step); a single clip keeps
                 // the original DeleteClipCommand path.
-                {
+                // Ctrl+Shift+Delete removes the selected time, below.
+                if (!(ctrlPressed && shiftPressed)) {
                     // A keyframe selection wins over the clip selection: the
                     // keyframes live *inside* the selected clip, so deleting the
                     // clip out from under them is never what Delete meant.
-                    //
-                    // Plain Delete only. Ctrl+Shift+Delete is the ripple-delete-time
-                    // shortcut, handled by the second switch in this same function —
-                    // it must not also eat the keyframe selection on its way past.
                     if (!ctrlPressed && !shiftPressed &&
                         m_timelineWidget && m_timelineWidget->hasKeyframeSelection()) {
                         m_timelineWidget->deleteSelectedKeyframes();
@@ -3820,7 +3865,8 @@ std::string Engine::applyObjectImportMode(const std::string& sourceAbsolutePath,
 }
 
 const Engine::PendingObjectImport* Engine::pendingObjectImport() const {
-    return m_pendingObjectImport ? &*m_pendingObjectImport : nullptr;
+    if (m_pendingObjectDuplicate || m_pendingObjectImports.empty()) return nullptr;
+    return &m_pendingObjectImports.front();
 }
 
 const Engine::PendingObjectDuplicate* Engine::pendingObjectDuplicate() const {
@@ -3832,9 +3878,15 @@ void Engine::resolvePendingObjectImport(ImportMode mode,
                                         bool rememberStorage) {
     namespace fs = std::filesystem;
 
-    if (!m_pendingObjectImport) return;
-    PendingObjectImport p = *m_pendingObjectImport;
-    m_pendingObjectImport.reset();
+    if (m_pendingObjectImports.empty()) return;
+    const PendingObjectImport p = std::move(m_pendingObjectImports.front());
+    m_pendingObjectImports.pop_front();
+    const ScopeExit askAgain([&] {
+        if (!rememberStorage) return;
+        for (const PendingObjectImport& next : std::exchange(m_pendingObjectImports, {})) {
+            onModelFileSelected(next.sourceFilePath);
+        }
+    });
 
     if (rememberStorage) {
         m_settings.importStoragePolicy =
@@ -3893,6 +3945,13 @@ void Engine::resolvePendingObjectImport(ImportMode mode,
     ingestObjectFile(canonicalPath, importedKind);
 }
 
+void Engine::cancelPendingObjectImport() {
+    if (m_pendingObjectImports.empty()) return;
+    std::cout << "[Engine] Object import cancelled: "
+              << m_pendingObjectImports.front().sourceFilePath << std::endl;
+    m_pendingObjectImports.pop_front();
+}
+
 void Engine::resolvePendingObjectDuplicate(DuplicateResolution resolution) {
     if (!m_pendingObjectDuplicate) return;
     PendingObjectDuplicate p = *m_pendingObjectDuplicate;
@@ -3939,17 +3998,11 @@ void Engine::onModelFileSelected(const std::string& filePath) {
     }
 
     if (!storageDecided) {
-        if (m_pendingObjectImport) {
-            std::cerr << "[Engine] Object import already awaiting user decision ("
-                      << m_pendingObjectImport->sourceFilePath
-                      << "); dropping " << filePath << std::endl;
-            return;
-        }
         PendingObjectImport p;
         p.sourceFilePath = filePath;
         p.storageDecided = false;
         p.resolvedMode   = resolvedMode;
-        m_pendingObjectImport = std::move(p);
+        m_pendingObjectImports.push_back(std::move(p));
         std::cout << "[Engine] Awaiting user storage decision for object: "
                   << filePath << std::endl;
         return;
@@ -4119,12 +4172,6 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
 
     // If anything is undecided, defer to the unified modal.
     if (!storageDecided || !transcodeDecided) {
-        if (m_pendingImport) {
-            std::cerr << "[Engine] Import already awaiting user decision ("
-                      << m_pendingImport->sourceFilePath
-                      << "); dropping " << filePath << std::endl;
-            return;
-        }
         PendingImport p;
         p.sourceFilePath    = filePath;
         p.mediaType         = mediaType;
@@ -4133,7 +4180,7 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
         p.resolvedMode      = resolvedMode;
         p.transcodeDecided  = transcodeDecided;
         p.resolvedTranscode = resolvedTranscode;
-        m_pendingImport = std::move(p);
+        m_pendingImports.push_back(std::move(p));
         std::cout << "[Engine] Awaiting user decision on import: " << filePath << std::endl;
         std::cout << "========================================\n" << std::endl;
         return;
@@ -5020,11 +5067,11 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
     std::cout << "Added clip to track " << (finalTrackIndex + 1) << " at frame " << startFrame << std::endl;
 
     // Extend timeline duration if needed
-    float clipEndSeconds = (startFrame + clip.duration) / clip.framerate;
-    Timecode clipEndTimecode = static_cast<Timecode>(clipEndSeconds * 1000000.0);
+    const Timecode clipEndTimecode = timeline->frameToTime(startFrame + clip.duration);
     if (!m_editedPrecomp && clipEndTimecode > timeline->getDuration()) {
         timeline->setDuration(clipEndTimecode);
-        std::cout << "Extended timeline duration to " << clipEndSeconds << " seconds" << std::endl;
+        std::cout << "Extended timeline duration to " << clipEndTimecode / 1000000.0 << " seconds"
+                  << std::endl;
     }
 
     std::cout << "Clip created and added to timeline" << std::endl;
@@ -5183,6 +5230,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
 
     // Reset signal arm/rate-limit state on load so cues don't mis-fire.
     requestSignalReset();
+    clearPendingImports();
 
     // Output windows: no pre-load teardown needed since issue #76 — window
     // slots live in OutputManager's show-owned map (not the registry), so
@@ -5190,10 +5238,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     // vanish from the post-load snapshot and renderOutputs' reconciliation
     // sweep destroys their windows on the show thread a frame later.
 
-    const std::vector<std::string> tabs = m_precompTabs;
-    const std::string openTab = m_openPrecomp;
-    closePrecompTabs();
-    bool ok = m_projectManager->load(filepath);
+    bool ok = m_projectManager->load(filepath, [this] { closePrecompTabs(); });
     if (!ok) {
         const std::string fileName = entity::pathToUtf8(filepath.filename());
         std::string reason = m_projectManager->lastLoadError();
@@ -5217,8 +5262,6 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
                            "Could not open project",
                            "\"" + fileName + "\" could not be opened:\n" + reason +
                            "\n\nThe project that was open has not been changed.");
-            for (const std::string& id : tabs) openPrecompTab(id);
-            openPrecompTab(openTab);
         }
         return false;
     }
@@ -5257,8 +5300,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
             const std::filesystem::path effectsDir = projDir / "effects";
             // shaderIncludeDir points at the exe-adjacent shaders/ dir so
             // user HLSL can `#include "_effect_common.hlsli"` directly.
-            const std::filesystem::path exeShadersDir =
-                std::filesystem::path("shaders");
+            const std::filesystem::path exeShadersDir = executableDir() / "shaders";
             m_effectKindRegistry->scanUserEffects(
                 effectsDir, *compiler, exeShadersDir);
             // Cross-project hygiene: the PSO cache is process-lifetime,
@@ -5508,9 +5550,11 @@ void Engine::closeProject() {
 
     // Issue #74 — bulk registry mutation; see loadProject.
     RegistryMutationScope mutationScope(*this);
+    ++m_projectsClosed;
 
     // Reset signal arm/rate-limit state on close.
     requestSignalReset();
+    clearPendingImports();
 
     // 1. Output windows: no explicit teardown needed since issue #76 —
     //    window slots live in OutputManager's show-owned map, so destroying
@@ -5559,6 +5603,10 @@ void Engine::closeProject() {
         }
     }
     m_registry.clear<ClipDecodeState>();
+    // Their clips are gone. No tick comes to stop them while the launcher is up,
+    // and the sound would play on.
+    if (m_audioSystem) m_audioSystem->update(m_registry, 0.0f);
+    if (m_decodeSystem) m_decodeSystem->update(m_registry, 0.0f);
 
     // 5. Drop undo/redo history — the entities those commands reference
     //    are gone. Without this, a Ctrl+Z after re-opening a different
@@ -5714,7 +5762,17 @@ void Engine::drainContentScannerDeltas() {
         }
     }
     if (effectsChanged && m_effectKindRegistry) {
+        const auto before = m_effectKindRegistry->all();
         m_effectKindRegistry->hotReload();
+        for (auto&& [e, fx, params] : m_registry.view<Effect, EffectParameters>().each()) {
+            const auto old = std::find_if(before.begin(), before.end(), [&](const auto& kind) {
+                return kind.kindIdHash == fx.kindId;
+            });
+            const effects::EffectKind* now = m_effectKindRegistry->find(fx.kindId);
+            if (old != before.end() && now) {
+                params.values = effects::carryOver(params.values, old->params, now->params);
+            }
+        }
         broadcastEffectPsoInvalidations();
     }
 

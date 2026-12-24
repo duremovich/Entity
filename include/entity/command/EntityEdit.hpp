@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH Plugin-Linking-Exception
 
 #include "entity/components/AnimatedProperties.hpp"
+#include "entity/components/Clip.hpp"
+#include "entity/components/ContentRoutingAsset.hpp"
 #include "entity/components/ContentRoutingRef.hpp"
 #include "entity/components/GenerativeLayer.hpp"
 #include "entity/components/Layer.hpp"
@@ -187,6 +189,16 @@ private:
         });
         if constexpr (std::is_same_v<C, Transform> || std::is_same_v<C, TextLayerState>) {
             c.dirty = true;
+        }
+        if constexpr (std::is_same_v<C, ContentRoutingRef>) {
+            // The clip's old field for one screen follows.
+            if (Clip* clip = registry.try_get<Clip>(e)) {
+                const auto* asset = registry.valid(c.asset)
+                    ? registry.try_get<ContentRoutingAsset>(c.asset) : nullptr;
+                clip->targetScreen =
+                    asset && asset->kind == RouteMode::Direct && asset->targets.size() == 1
+                        ? asset->targets.front().screen : entt::entity{entt::null};
+            }
         }
     }
 

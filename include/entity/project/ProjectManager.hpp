@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <entt/entt.hpp>
 #include <filesystem>
+#include <functional>
 #include <shared_mutex>
 #include <optional>
 #include <string>
@@ -153,7 +154,8 @@ public:
      * so the half-loaded state can't be saved over either file; the caller
      * is expected to close the project.
      */
-    bool load(const std::filesystem::path& filepath);
+    /** `replacing` is called once the file is known to be good and the open project goes. */
+    bool load(const std::filesystem::path& filepath, const std::function<void()>& replacing = {});
 
     /// Reason for the most recent load() failure (empty after a success).
     const std::string& lastLoadError() const { return m_lastLoadError; }
@@ -727,6 +729,7 @@ private:
     // Project-scoped DMX channel mapping table (#59). Empty -> plugin
     // uses its baked defaults. ProjectSerializer round-trips this as
     // the top-level "dmxMappingsJson" field in v22+ project files.
+    void clearProjectSettings();  // what a project file without them means
     std::string m_dmxMappingsJson;
 
     // Project-scoped OSC inbound / outbound mapping tables. Empty -> plugin

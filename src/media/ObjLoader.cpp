@@ -1,5 +1,9 @@
 #include "entity/media/ObjLoader.hpp"
 #include "entity/core/PathUtf8.hpp"
+#include <array>
+#include <charconv>
+#include <stdexcept>
+#include <utility>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -27,33 +31,27 @@ void MeshData::calculateBounds() {
     }
 }
 
-std::vector<std::string> ObjLoader::split(const std::string& str, char delimiter) {
-    std::vector<std::string> result;
-    std::stringstream ss(str);
-    std::string token;
-    while (std::getline(ss, token, delimiter)) {
-        if (!token.empty()) {
-            result.push_back(token);
-        }
-    }
-    return result;
-}
-
-ObjLoader::FaceVertex ObjLoader::parseFaceVertex(const std::string& str) {
+ObjLoader::FaceVertex ObjLoader::parseFaceVertex(const std::string& str, size_t positions,
+                                                 size_t texCoords, size_t normals) {
+    // "v", "v/vt", "v//vn" or "v/vt/vn"; from 1, or backwards from the last one.
     FaceVertex fv;
-    auto parts = split(str, '/');
-
-    if (parts.size() >= 1 && !parts[0].empty()) {
-        fv.posIndex = std::stoi(parts[0]) - 1; // OBJ indices are 1-based
+    const std::array<std::pair<int*, size_t>, 3> parts{{{&fv.posIndex, positions},
+                                                        {&fv.texIndex, texCoords},
+                                                        {&fv.normIndex, normals}}};
+    const char*       at  = str.data();
+    const char* const end = at + str.size();
+    for (const auto& [index, count] : parts) {
+        if (at != end && *at != '/') {
+            int n = 0;
+            const auto [next, error] = std::from_chars(at, end, n);
+            if (error != std::errc{}) throw std::invalid_argument(str);
+            *index = n < 0 ? static_cast<int>(count) + n : n - 1;
+            at     = next;
+        }
+        if (at == end) return fv;
+        if (*at++ != '/') throw std::invalid_argument(str);
     }
-    if (parts.size() >= 2 && !parts[1].empty()) {
-        fv.texIndex = std::stoi(parts[1]) - 1;
-    }
-    if (parts.size() >= 3 && !parts[2].empty()) {
-        fv.normIndex = std::stoi(parts[2]) - 1;
-    }
-
-    return fv;
+    throw std::invalid_argument(str);
 }
 
 MeshData ObjLoader::load(const std::string& filepath) {
@@ -93,6 +91,13 @@ MeshData ObjLoader::loadFromString(const std::string& objData, const std::string
 
     while (std::getline(stream, line)) {
         // Trim whitespace
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        // A long line goes on in the next one.
+        for (std::string more; !line.empty() && line.back() == '\\' && std::getline(stream, more);) {
+            line.back() = ' ';
+            line += more;
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        }
         while (!line.empty() && (line[0] == ' ' || line[0] == '\t')) {
             line = line.substr(1);
         }
@@ -128,10 +133,11 @@ MeshData ObjLoader::loadFromString(const std::string& objData, const std::string
             std::string vertStr;
             try {
                 while (lineStream >> vertStr) {
-                    faceVerts.push_back(parseFaceVertex(vertStr));
+                    faceVerts.push_back(parseFaceVertex(vertStr, positions.size(),
+                                                         texCoords.size(), normals.size()));
                 }
             } catch (const std::exception& e) {
-                // std::stoi throws invalid_argument / out_of_range on a
+                // parseFaceVertex throws invalid_argument on a
                 // malformed index token. Fail this one load; never let it
                 // reach std::terminate.
                 std::cerr << "[ObjLoader] Malformed face index in '" << name

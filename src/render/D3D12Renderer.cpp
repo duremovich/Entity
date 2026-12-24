@@ -3653,6 +3653,7 @@ ID3D12PipelineState* D3D12Renderer::getOrBuildEffectPso(std::uint32_t kindIdHash
         std::cerr << "[drawEffectPass] CreateGraphicsPipelineState failed for "
                   << kind->stableId << " (0x" << std::hex << hr << std::dec
                   << ")" << std::endl;
+        m_effectPsoCache.emplace(kindIdHash, nullptr);  // until the effect is edited
         return nullptr;
     }
 
@@ -3815,8 +3816,10 @@ bool D3D12Renderer::drawEffectPass(const TextureRef* inputs,
     // this drives visual drift, not sync); goldens that capture animated
     // generators must use static params or accept nondeterminism.
     {
-        const float t = std::chrono::duration<float>(
-            std::chrono::steady_clock::now() - m_effectTimeStart).count();
+        // From 0 again every day, or the steps of a float get longer than a frame.
+        const float t = static_cast<float>(std::fmod(
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - m_effectTimeStart)
+                .count(), 86400.0));
         std::memcpy(m_effectCbufferRingMapped + slotOffset + 232,
                     &t, sizeof(float));
     }

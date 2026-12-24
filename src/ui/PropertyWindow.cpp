@@ -48,6 +48,7 @@
 #include "entity/command/Commands.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/core/ClipPlaybackDiagnostics.hpp"
+#include "entity/plugin/PluginContext.hpp"
 #include "entity/project/ProjectManager.hpp"
 #include <imgui.h>
 #include <imgui_internal.h>  // GetActiveID
@@ -57,6 +58,7 @@
 #include <cmath>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <iostream>
 #include <optional>
@@ -150,6 +152,8 @@ void PropertyWindow::render() {
     if (m_timeline->getDuration() != m_frameDurationBefore && !m_durationBefore) {
         m_durationBefore = m_frameDurationBefore;
     }
+    // Keyframes of a drag go where it began, also while playing.
+    if (ImGui::GetActiveID() != m_editActiveId) m_pinnedFrame = getCurrentClipFrame();
     m_editActiveId = ImGui::GetActiveID();
     if (m_editActiveId == 0) commitEdit();
 }
@@ -313,43 +317,12 @@ void PropertyWindow::renderContents() {
         ImGui::CollapsingHeader("Content Routing", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto* clipRW = registry.try_get<Clip>(selectedClip);
         if (clipRW) {
-            // Of the routing itself: Clip::targetScreen isn't restored by undo.
-            const auto directScreen = [&]() -> entt::entity {
-                const auto* ref = registry.try_get<ContentRoutingRef>(selectedClip);
-                const auto* asset = ref && registry.valid(ref->asset)
-                    ? registry.try_get<ContentRoutingAsset>(ref->asset) : nullptr;
-                return asset && asset->kind == RouteMode::Direct && asset->targets.size() == 1
-                    ? asset->targets.front().screen : entt::entity{entt::null};
-            };
-            const entt::entity prevLegacyScreen = directScreen();
-            std::string prevName = "All Screens";
-            if (prevLegacyScreen != entt::null) {
-                if (auto* prev = registry.try_get<Screen>(prevLegacyScreen))
-                    prevName = prev->name;
-            }
             if (renderContentRoutingPicker(selectedClip, "contentRouting")) {
-                const auto* newRef = registry.try_get<ContentRoutingRef>(selectedClip);
-                const entt::entity newAsset = newRef ? newRef->asset : entt::null;
-                const auto* newAssetData = (newAsset != entt::null)
-                    ? registry.try_get<ContentRoutingAsset>(newAsset) : nullptr;
-                const entt::entity legacyScreen = directScreen();
-                std::string newScreenName = "All Screens";
-                if (legacyScreen != entt::null) {
-                    if (auto* s = registry.try_get<Screen>(legacyScreen))
-                        newScreenName = s->name;
-                }
-                clipRW->targetScreen = legacyScreen;
-                std::cout << "[PropertyWindow] Content routing -> '"
-                          << newScreenName << "'" << std::endl;
-                if (m_dispatcher && newAssetData &&
-                    newAssetData->kind == RouteMode::Direct) {
-                    if (auto idx = findClipIndices(m_timeline, selectedClip)) {
-                        auto cmd = std::make_unique<SetClipTargetScreenCommand>(
-                            idx->first, idx->second, newScreenName);
-                        cmd->setPreviousScreenName(prevName);
-                        enqueue(std::move(cmd));
-                    }
-                }
+                // The old field for one screen follows (undo: EntityEdit).
+                const auto* asset = routing::tryGetAsset(registry, selectedClip);
+                clipRW->targetScreen =
+                    asset && asset->kind == RouteMode::Direct && asset->targets.size() == 1
+                        ? asset->targets.front().screen : entt::entity{entt::null};
             }
         }
     }
@@ -455,7 +428,8 @@ void PropertyWindow::renderTransformSection() {
         transform->setRotation(glm::vec3(transform->rotation.x, transform->rotation.y, rotZ));
         updateKeyframeOnValueChange(AnimatableProperty::Rotation, rotZ);
     }
-    if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher &&
+        transform->rotation.z != m_preEditRotZ.scalarValue) {
         if (auto idx = findClipIndices(m_timeline, selectedClip)) {
             if (m_preEditRotZ.wasKeyframed) {
                 auto cmd = std::make_unique<UpsertKeyframeCommand>(
@@ -855,7 +829,7 @@ void PropertyWindow::renderPlaybackSection() {
                         if (!icontains(p.display, filter)) continue;
                         ++visibleCount;
                         const bool isCurrent = (p.path == clip->filepath);
-                        if (ImGui::Selectable(p.display.c_str(), isCurrent)) {
+                        if (ImGui::Selectable((p.display + "##" + p.path).c_str(), isCurrent)) {
                             if (!isCurrent) {
                                 if (auto idx = findClipIndices(m_timeline, selectedClip)) {
                                     if (m_dispatcher) {
@@ -1256,21 +1230,18 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
         const bool deleteClicked = ImGui::SmallButton("X");
 
         if (open) {
+            // Hot reload: if the last user-effect scan failed to compile this kind,
+            // the effect keeps rendering with its last good version.
+            if (m_effectKindRegistry) {
+                const auto& errors = m_effectKindRegistry->compileErrors();
+                if (const auto it = errors.find(fx->kindId); it != errors.end()) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.35f, 0.35f, 1.0f));
+                    ImGui::TextWrapped("[!] HLSL compile failed:\n%s", it->second.c_str());
+                    ImGui::PopStyleColor();
+                }
+            }
             if (!kind) {
                 ImGui::TextDisabled("Kind 0x%08x not registered", fx->kindId);
-                // Hot reload: if the last user-effect scan failed to
-                // compile this kind, surface the compiler output (the
-                // effect keeps rendering with its last-good PSO).
-                if (m_effectKindRegistry) {
-                    auto errIt = m_effectKindRegistry->compileErrors().find(fx->kindId);
-                    if (errIt != m_effectKindRegistry->compileErrors().end()) {
-                        ImGui::PushStyleColor(ImGuiCol_Text,
-                                              ImVec4(0.95f, 0.35f, 0.35f, 1.0f));
-                        ImGui::TextWrapped("[!] HLSL compile failed:\n%s",
-                                           errIt->second.c_str());
-                        ImGui::PopStyleColor();
-                    }
-                }
             } else if (!params) {
                 ImGui::TextDisabled("No EffectParameters component");
             } else {
@@ -1306,18 +1277,22 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
                     FrameNumber localFrame = -1;
                     if (fx->ownerLayer != entt::null && registry.valid(fx->ownerLayer)) {
                         FrameNumber layerStart = 0;
+                        FrameNumber layerLength = 0;
                         bool haveLayer = false;
                         if (const auto* clip = registry.try_get<Clip>(fx->ownerLayer)) {
-                            layerStart = clip->startFrame;
+                            layerStart  = clip->startFrame;
+                            layerLength = clip->duration;
                             haveLayer = true;
                         } else if (const auto* lay = registry.try_get<Layer>(fx->ownerLayer)) {
-                            layerStart = lay->startFrame;
+                            layerStart  = lay->startFrame;
+                            layerLength = lay->duration;
                             haveLayer = true;
                         }
                         if (haveLayer) {
                             const FrameNumber currentFrame = m_timeline
                                 ? m_timeline->getCurrentFrame() : 0;
                             localFrame = currentFrame - layerStart;
+                            if (localFrame >= layerLength) localFrame = -1;
                         }
                     }
 
@@ -1376,7 +1351,8 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
                         // motion is keyframed-not-scalar. AnimationSystem
                         // would otherwise overwrite the slot from the
                         // existing track on the next tick.
-                        if (m_preEditEffect.wasKeyframed && localFrame >= 0) {
+                        if (m_preEditEffect.wasKeyframed && m_preEditEffect.effectEntity == fxEnt &&
+                            m_preEditEffect.paramName == schema.name) {
                             auto& a = registry.get_or_emplace<EffectAnimatedParameters>(fxEnt);
                             EffectAnimatedParameters::NamedTrack* t = nullptr;
                             for (auto& nt : a.tracks) {
@@ -1387,12 +1363,13 @@ void PropertyWindow::renderEffectsSection(entt::entity layerEntity) {
                                 a.tracks.back().paramKeyHash = paramHash;
                                 t = &a.tracks.back();
                             }
-                            t->addKeyframe(localFrame, v);
+                            t->addKeyframe(m_preEditEffect.keyframeFrame, v);
                         }
                     }
                     if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {
                         if (m_preEditEffect.wasKeyframed &&
                             m_preEditEffect.effectEntity == fxEnt &&
+                            m_preEditEffect.paramName == schema.name &&
                             m_preEditEffect.keyframeFrame >= 0)
                         {
                             // Keyframed edit — wrap the live in-place
@@ -1561,11 +1538,29 @@ void PropertyWindow::renderTimelineProperties() {
     Timecode currentDuration = m_timeline->getDuration();
     float durationMinutes = static_cast<float>(currentDuration) / 60000000.0f;  // 60 * 1,000,000
 
+    // Playback stops at the end, so nothing here may move the end in front of
+    // what a running show still has to play.
+    Timecode shortest = 0;
+    if (m_timeline->getPlaybackState() == PlaybackState::Playing) {
+        FrameNumber last = m_timeline->getCurrentFrame();
+        const auto& reg = m_timeline->getRegistry();
+        for (const entt::entity t : m_timeline->getTracks()) {
+            for (const entt::entity e : reg.get<TimelineTrack>(t).layers) {
+                if (const auto* lay = reg.try_get<Layer>(e)) {
+                    last = std::max(last, lay->startFrame + lay->duration);
+                }
+            }
+        }
+        shortest = std::min(currentDuration, m_timeline->frameToTime(last));
+    }
+    const auto setDuration = [&](Timecode duration) {
+        m_timeline->setDuration(std::max(duration, shortest));
+    };
+
     ImGui::SetNextItemWidth(100);
-    if (entity::ui::DragFloat("##duration_minutes", &durationMinutes, 0.1f, 0.5f, 120.0f, "%.1f min")) {
-        // Convert back to microseconds
-        Timecode newDuration = static_cast<Timecode>(durationMinutes * 60000000.0);
-        m_timeline->setDuration(newDuration);
+    if (entity::ui::DragFloat("##duration_minutes", &durationMinutes, 0.1f, 0.5f,
+                              std::max(1440.0f, durationMinutes), "%.1f min")) {
+        setDuration(static_cast<Timecode>(durationMinutes * 60000000.0));
     }
 
     // Show duration in different formats
@@ -1579,20 +1574,15 @@ void PropertyWindow::renderTimelineProperties() {
 
     // Quick presets
     ImGui::Text("Presets:");
-    if (ImGui::Button("1 min")) {
-        m_timeline->setDuration(60000000);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("5 min")) {
-        m_timeline->setDuration(300000000);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("10 min")) {
-        m_timeline->setDuration(600000000);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("30 min")) {
-        m_timeline->setDuration(1800000000);
+    for (const int preset : {1, 5, 10, 30}) {
+        if (preset > 1) ImGui::SameLine();
+        const Timecode duration = Timecode{60000000} * preset;
+        ImGui::BeginDisabled(duration < shortest);
+        if (ImGui::Button((std::to_string(preset) + " min").c_str())) setDuration(duration);
+        ImGui::EndDisabled();
+        if (duration < shortest && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Too short for what is still to play");
+        }
     }
 
     ImGui::Spacing();
@@ -1987,7 +1977,8 @@ void PropertyWindow::updateKeyframeOnValueChange(AnimatableProperty property, fl
     entt::entity selectedClip = m_timeline->getSelectedClip();
     if (selectedClip == entt::null) return;
 
-    int clipFrame = getCurrentClipFrame();
+    const bool dragging = ImGui::GetActiveID() != 0 && ImGui::GetActiveID() == m_editActiveId;
+    const int clipFrame = dragging ? m_pinnedFrame : getCurrentClipFrame();
     if (clipFrame < 0) return;  // Playhead not on clip
 
     auto& registry = m_timeline->getRegistry();
@@ -2381,8 +2372,6 @@ void PropertyWindow::renderScreenProperties() {
         ImGui::SetNextItemWidth(-1);
         entity::ui::SliderFloat("##screen_opacity", &screen->opacity, 0.0f, 1.0f);
         ImGui::TextDisabled("Stage view only; does not affect output.");
-        ImGui::SetNextItemWidth(-1);
-        entity::ui::DragInt("Z-Order", &screen->zOrder);
     }
 
     ImGui::PopID();
@@ -2560,7 +2549,7 @@ void PropertyWindow::renderProjectorProperties() {
     // Target Surfaces
     if (ImGui::CollapsingHeader("Target Surfaces", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (proj->targetSurfaceCount == 0) {
-            ImGui::TextDisabled("All Projection Surfaces (default)");
+            ImGui::TextDisabled("First visible screen (default)");
             if (ImGui::SmallButton("Override")) {
                 // Switch to explicit mode: start with all current projection surfaces checked
                 proj->targetSurfaceCount = 0;
@@ -2676,7 +2665,14 @@ void PropertyWindow::renderCueProperties() {
 
     entity::ui::InputDouble("Number", &editNumber, 0.1, 1.0, "%.2f");
     if (ImGui::IsItemActivated()) captureSnapshot();
-    if (ImGui::IsItemDeactivatedAfterEdit()) commitEdit();
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        // Taken: the panel would go on with the other cue and move that one.
+        if (editNumber != selectedNumber && m_timeline->findCueTag(editNumber)) {
+            editNumber = selectedNumber;
+        } else {
+            commitEdit();
+        }
+    }
 
     ImGui::InputText("Label", editLabel, sizeof(editLabel));
     if (ImGui::IsItemActivated()) captureSnapshot();
@@ -3299,8 +3295,16 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
     }
 
     if (ImGui::CollapsingHeader("Render Target")) {
-        const std::uint32_t prevW = gen->renderWidth;
-        const std::uint32_t prevH = gen->renderHeight;
+        const std::array<std::uint32_t, 2> sizeBefore{gen->renderWidth, gen->renderHeight};
+        const auto commitSize = [&] {
+            if (ImGui::IsItemActivated()) m_preEditRenderSize = sizeBefore;
+            if (!ImGui::IsItemDeactivatedAfterEdit() || !m_dispatcher) return;
+            const std::array<std::uint32_t, 2> size{gen->renderWidth, gen->renderHeight};
+            if (size == m_preEditRenderSize) return;
+            auto cmd = std::make_unique<SetGenerativeRenderSizeCommand>(entity, size[0], size[1]);
+            cmd->setPreviousSize(m_preEditRenderSize[0], m_preEditRenderSize[1]);
+            enqueue(std::move(cmd));
+        };
         int w = static_cast<int>(gen->renderWidth);
         int h = static_cast<int>(gen->renderHeight);
         ImGui::SetNextItemWidth(-1);
@@ -3308,25 +3312,13 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
             gen->renderWidth = static_cast<std::uint32_t>(std::max(16, w));
             if (auto* tls = registry.try_get<TextLayerState>(entity)) tls->dirty = true;
         }
-        if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher &&
-            gen->renderWidth != prevW) {
-            auto cmd = std::make_unique<SetGenerativeRenderSizeCommand>(
-                entity, gen->renderWidth, gen->renderHeight);
-            cmd->setPreviousSize(prevW, gen->renderHeight);
-            enqueue(std::move(cmd));
-        }
+        commitSize();
         ImGui::SetNextItemWidth(-1);
         if (entity::ui::DragInt("Height", &h, 1.0f, 16, 4320)) {
             gen->renderHeight = static_cast<std::uint32_t>(std::max(16, h));
             if (auto* tls = registry.try_get<TextLayerState>(entity)) tls->dirty = true;
         }
-        if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher &&
-            gen->renderHeight != prevH) {
-            auto cmd = std::make_unique<SetGenerativeRenderSizeCommand>(
-                entity, gen->renderWidth, gen->renderHeight);
-            cmd->setPreviousSize(gen->renderWidth, prevH);
-            enqueue(std::move(cmd));
-        }
+        commitSize();
         // Size presets. "Match Screen" reads the target screen's pixel size.
         {
             auto applyPreset = [&](std::uint32_t w, std::uint32_t h) {
@@ -3460,13 +3452,14 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
             {
                 float col[4] = {tls->color.r, tls->color.g, tls->color.b, tls->color.a};
                 ImGui::SetNextItemWidth(-1);
-                if (ImGui::ColorEdit4("##textcolor", col)) {
-                    tls->color = {col[0], col[1], col[2], col[3]};
-                    tls->dirty = true;
-                }
-                if (ImGui::IsItemActivated()) {
+                const bool changed = ImGui::ColorEdit4("##textcolor", col);
+                if (ImGui::IsItemActivated()) {  // before it is written: a click is a change
                     m_preEditTextColorR = tls->color.r; m_preEditTextColorG = tls->color.g;
                     m_preEditTextColorB = tls->color.b; m_preEditTextColorA = tls->color.a;
+                }
+                if (changed) {
+                    tls->color = {col[0], col[1], col[2], col[3]};
+                    tls->dirty = true;
                 }
                 if (ImGui::IsItemDeactivatedAfterEdit() && m_dispatcher) {
                     auto cmd = std::make_unique<SetTextColorCommand>(
@@ -3728,7 +3721,7 @@ void PropertyWindow::renderSignalLayerProperties(entt::entity entity) {
                     break;
                 }
                 case SignalLayer::Arg::Type::String: {
-                    char sbuf[256];
+                    char sbuf[plugin::SignalArgPod::kMaxStringLen + 1];  // what is sent
                     std::snprintf(sbuf, sizeof(sbuf), "%s", arg.s.c_str());
                     if (ImGui::InputText("##sval", sbuf, sizeof(sbuf)))
                         arg.s = sbuf;
@@ -3759,8 +3752,10 @@ void PropertyWindow::renderSignalLayerProperties(entt::entity entity) {
             ImGui::PopID();
         }
 
+        ImGui::BeginDisabled(sig->args.size() >= plugin::SignalEmitPod::kMaxArgs);
         if (ImGui::SmallButton("+ Add Arg"))
             sig->args.push_back(SignalLayer::Arg{});
+        ImGui::EndDisabled();
     }
 
     ImGui::PopID();
@@ -3789,7 +3784,8 @@ void PropertyWindow::renderAudioSection(entt::entity clipEntity) {
 
     float gainDb = linearToDb(src->gain);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 60.0f);
-    bool gainChanged = ImGui::SliderFloat("##audiogain", &gainDb, kMinDb, kMaxDb, "%.1f dB");
+    bool gainChanged = ImGui::SliderFloat("##audiogain", &gainDb, kMinDb, kMaxDb, "%.1f dB",
+                                          ImGuiSliderFlags_AlwaysClamp);
     if (ImGui::IsItemActivated()) {
         m_preEditAudioGain = src->gain;
     }

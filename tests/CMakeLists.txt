@@ -71,6 +71,12 @@ add_executable(EntityMediaTests
     unit/WaitForGpuEarlyOutTests.cpp
     unit/DeviceLostFrameSkipTests.cpp
     unit/DmxMappingTests.cpp
+    unit/DmxFirstFrameTests.cpp
+    unit/DmxInputTests.cpp
+    unit/ObjLoaderTests.cpp
+    ../plugins/dmx-artnet/SacnParser.cpp
+    ../plugins/dmx-artnet/CommandEmitter.cpp
+    ../plugins/dmx-artnet/UniverseTable.cpp
     unit/OscEncodingTest.cpp
     unit/OscMappingTableTest.cpp
     unit/AudioRingBufferTest.cpp
@@ -130,7 +136,7 @@ if(ENTITY_HAVE_D3D12_TESTS)
             GTest::gtest
             GTest::gtest_main
     )
-    gtest_discover_tests(UploadHeapBufferPoolTests)
+    gtest_discover_tests(UploadHeapBufferPoolTests DISCOVERY_TIMEOUT 60)
 endif()
 
 # Dev-time fixture regeneration tool (not wired into CTest).
@@ -479,6 +485,9 @@ entity_add_integration_test(audio_device_returns audio_device_returns.json)
 
 # #130: replacing the media replaces the audio.
 entity_add_integration_test(audio_follows_media_swap audio_follows_media_swap.json)
+
+# Media on an empty clip, and other media on a clip the playhead is parked on.
+entity_add_integration_test(clip_media_shows clip_media_shows.json)
 
 # #138: a split clip shows the same frames as the whole one.
 entity_add_integration_test(split_clip_frames split_clip_frames.json)

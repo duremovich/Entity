@@ -114,7 +114,7 @@ public:
     // positions, each less this, differ by what was played in between.
     Timecode getJumpedTime() const { return m_jumped.load(std::memory_order_relaxed); }
     Timecode getCurrentTime() const { return m_currentTime.load(std::memory_order_relaxed); }
-    Timecode getDuration() const { return m_duration; }
+    Timecode getDuration() const { return m_duration.load(std::memory_order_relaxed); }
     PlaybackState getPlaybackState() const { return m_playbackState.load(); }
     double getFrameRate() const { return m_frameRate; }
 
@@ -163,7 +163,7 @@ public:
     void seekToFrame(FrameNumber frame) { seek(frameToTime(frame)); }
 
     // Time setters
-    void setDuration(Timecode duration) { m_duration = duration; }
+    void setDuration(Timecode duration) { m_duration.store(duration, std::memory_order_relaxed); }
     void setFrameRate(double frameRate); // non-inline: takes exclusive lock on m_sectionsMutex
 
     // Track management
@@ -237,6 +237,8 @@ public:
     /** The part of a layer a split changes. */
     LayerTiming captureTiming(entt::entity layer) const;
     bool applyTiming(const LayerTiming& timing);
+    /** Only the keyframes of `t`, its effects' included. */
+    void applyKeyframes(const LayerTiming& t);
 
     /**
      * Split a layer at a timeline frame. The original becomes the left half; the
@@ -307,11 +309,6 @@ public:
     // ripple mutated them (insert keyframe-shift, delete keyframe-window
     // removal). hadAnimProps=false means the entity had no AnimatedProperties
     // before the op, so undo removes the component entirely.
-    struct AnimPropsRecord {
-        entt::entity       entity{entt::null};
-        bool               hadAnimProps{false};
-        AnimatedProperties oldAnimProps{};
-    };
     // A cue whose frame moved. Keyed by the cue's stable `number` (the
     // owning vector is sorted by number, not frame, so shifting frames never
     // reorders it).
@@ -329,7 +326,7 @@ public:
         bool success{false};
         std::vector<ClipShiftRecord>   shifted;   // start >= insertFrame, shifted +D
         std::vector<ClipResizeRecord>  lengthened;// spanning clips, duration += D
-        std::vector<AnimPropsRecord>   keyframes; // keyframe shift on spanning clips
+        std::vector<LayerTiming>   keyframes; // keyframe shift on spanning clips
         std::vector<CueShiftRecord>    cues;      // cues at/after insertFrame, +D
         std::vector<SectionShiftRecord> sections; // sections at/after insertFrame, +D
     };
@@ -337,7 +334,7 @@ public:
         bool success{false};
         std::vector<ClipShiftRecord>   shifted;   // entirely after range, shifted -removeDur
         std::vector<ClipResizeRecord>  resized;   // head/tail straddle + spanning shorten
-        std::vector<AnimPropsRecord>   keyframes; // keyframe-window removal on spanning clips
+        std::vector<LayerTiming>   keyframes; // keyframe-window removal on spanning clips
         std::vector<LayerSnapshot>     deleted;   // fully-inside layers, parked
         std::vector<CueShiftRecord>    cuesShifted;  // cues after range, -removeDur
         std::vector<CueTag>            cuesDeleted;  // cues inside range, removed
@@ -461,6 +458,7 @@ public:
         m_selectedSectionBreakFrame = breakFrame;
         if (breakFrame.has_value()) {
             m_selectedClip = entt::null;
+            m_selectedClips.clear();
             m_selectedScreen = entt::null;
             m_selectedProjector = entt::null;
             m_selectedProp = entt::null;
@@ -618,6 +616,7 @@ public:
         m_selectedCueNumber = number;
         if (number.has_value()) {
             m_selectedClip = entt::null;
+            m_selectedClips.clear();  // or Delete would take them
             m_selectedScreen = entt::null;
             m_selectedProjector = entt::null;
             m_selectedProp = entt::null;
@@ -684,7 +683,9 @@ private:
     // project load. Reads (getCurrentTime / getCurrentFrame / getPlaybackState)
     // happen on both threads, including buildRenderFrame / buildSceneSnapshot.
     std::atomic<Timecode> m_currentTime{0};
-    Timecode m_duration{600000000};  // Default: 10 minutes = 600 seconds = 600,000,000 microseconds
+    double m_timeRemainder{0.0};  // update() only: microseconds not counted yet
+    // Written by the editor, read by the show thread's update().
+    std::atomic<Timecode> m_duration{600000000};  // Default: 10 minutes = 600 seconds = 600,000,000 microseconds
     std::atomic<PlaybackState> m_playbackState{PlaybackState::Stopped};
     std::atomic<bool> m_isScrubbing{false};  // True during drag-scrubbing (prevents decoder seeks)
     std::atomic<bool>    m_seekSyncGate{false};         // Set by play() (Phase 4); released by SeekSyncController when all audio workers are primed

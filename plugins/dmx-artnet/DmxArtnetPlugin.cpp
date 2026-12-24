@@ -267,11 +267,24 @@ void sacnWorkerLoop() {
     tracy::SetThreadName("DMX sACN");
 #endif
     auto& s = state();
-    // Join multicast groups for active universes.
-    s.sacnMembership.resync(s.sacnSocket, s.resolver.activeUniverses());
+    // A project is opened, or its mappings edited, without a word to this thread,
+    // and without joining its groups nothing arrives that could wake it.
+#ifdef _WIN32
+    const DWORD wake = 500;  // ms
+#else
+    const timeval wake{0, 500'000};
+#endif
+    ::setsockopt(s.sacnSocket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wake),
+                 sizeof(wake));
+    std::chrono::steady_clock::time_point nextJoin{};
 
     std::vector<std::uint8_t> buf(2048);
     while (s.running.load(std::memory_order_acquire)) {
+        if (const auto now = std::chrono::steady_clock::now(); now >= nextJoin) {
+            nextJoin = now + std::chrono::milliseconds(500);
+            if (s.ctx) s.resolver.refreshFromProject(s.ctx);
+            s.sacnMembership.resync(s.sacnSocket, s.resolver.activeUniverses());
+        }
         sockaddr_in from{};
 #ifdef _WIN32
         int fromLen = sizeof(from);
@@ -511,8 +524,7 @@ extern "C" int entity_plugin_register_dmx_artnet(IPluginContext* ctx) {
         std::string portKey; // empty -> auto
         (void)ctx->getIntSetting("dmxEnttecUniverse", 0); // touched, no logic v1
 
-        std::string targetPort;
-        // No string-setting accessor yet -- env var is the override path.
+        std::string targetPort = ctx->getStringSetting("dmxEnttecPort", "");
         if (const char* env = std::getenv("ENTITY_DMX_ENTTEC_PORT")) {
             targetPort = env;
         }
@@ -565,8 +577,7 @@ extern "C" int entity_plugin_register_dmx_artnet(IPluginContext* ctx) {
         cfg.artnetEnabled = true; // Outbound flag enables both targets;
         cfg.sacnEnabled   = ctx->getBoolSetting("dmxOutSacnEnabled", false);
 
-        // dmxOutArtnetTargets is a string setting -- no getStringSetting
-        // in the API yet (lands in Phase 5). Use env override for v1.
+        cfg.artnetTargets = splitTargets(ctx->getStringSetting("dmxOutArtnetTargets", ""));
         if (const char* env = std::getenv("ENTITY_DMX_OUT_TARGETS")) {
             cfg.artnetTargets = splitTargets(env);
         }

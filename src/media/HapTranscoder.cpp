@@ -1,5 +1,8 @@
 #include "entity/media/HapTranscoder.hpp"
+#include "entity/media/YuvColorimetry.hpp"
 
+#include <algorithm>
+#include <thread>
 #include <iostream>
 #include <cstring>
 #include <vector>
@@ -126,7 +129,8 @@ Result transcodeToHap(const std::string& srcPath,
         logAvError("avcodec_parameters_to_context (input)", ret);
         return Result::DecoderError;
     }
-    inCtx.ctx->thread_count = 0;
+    // Not every core: the show may be running. Each thread holds a frame.
+    inCtx.ctx->thread_count = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 1, 8);
     inCtx.ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     if (int ret = avcodec_open2(inCtx.ctx, inDec, nullptr); ret < 0) {
         logAvError("avcodec_open2 (input)", ret);
@@ -235,7 +239,9 @@ Result transcodeToHap(const std::string& srcPath,
     // ---------- 4. Pixel-format conversion context (src → RGBA) -----------
     // Source is WxH (original), dest is encWxencH (4-aligned). sws_scale
     // handles the resize in the same pass as the YUV→RGBA conversion.
+    // A file can change size or format on the way (joined clips): made again then.
     SwsFree sws;
+    int swsFormat = inCtx.ctx->pix_fmt, swsWidth = width, swsHeight = height;
     sws.s = sws_getContext(width, height, inCtx.ctx->pix_fmt,
                             encW, encH, AV_PIX_FMT_RGBA,
                             SWS_BILINEAR, nullptr, nullptr, nullptr);
@@ -243,6 +249,8 @@ Result transcodeToHap(const std::string& srcPath,
         std::cerr << "HapTranscoder: sws_getContext failed" << std::endl;
         return Result::DecoderError;
     }
+    setYuvColorimetry(sws.s, inCtx.ctx->pix_fmt, inCtx.ctx->colorspace, inCtx.ctx->color_range,
+                      height);
 
     FrameFree srcFrame;  srcFrame.f  = av_frame_alloc();
     FrameFree rgbaFrame; rgbaFrame.f = av_frame_alloc();
@@ -264,6 +272,23 @@ Result transcodeToHap(const std::string& srcPath,
     int64_t framesTotal = (inStream->nb_frames > 0) ? inStream->nb_frames : 0;
     int64_t framesDone  = 0;
     bool aborted = false;
+
+    auto toRgba = [&](const AVFrame* frame) {
+        if (frame->format != swsFormat || frame->width != swsWidth || frame->height != swsHeight) {
+            sws_freeContext(sws.s);
+            sws.s = sws_getContext(frame->width, frame->height,
+                                   static_cast<AVPixelFormat>(frame->format), encW, encH,
+                                   AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (!sws.s) return false;
+            setYuvColorimetry(sws.s, frame->format, frame->colorspace, frame->color_range,
+                              frame->height);
+            swsFormat = frame->format;
+            swsWidth  = frame->width;
+            swsHeight = frame->height;
+        }
+        return sws_scale(sws.s, frame->data, frame->linesize, 0, frame->height,
+                         rgbaFrame.f->data, rgbaFrame.f->linesize) > 0;
+    };
 
     auto encodeOneFrame = [&](AVFrame* frame) -> Result {
         if (int ret = avcodec_send_frame(encCtx.ctx, frame); ret < 0) {
@@ -319,8 +344,7 @@ Result transcodeToHap(const std::string& srcPath,
             if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) break;
             if (ret < 0) { logAvError("avcodec_receive_frame", ret); return Result::DecoderError; }
 
-            sws_scale(sws.s, srcFrame.f->data, srcFrame.f->linesize, 0, height,
-                      rgbaFrame.f->data, rgbaFrame.f->linesize);
+            if (!toRgba(srcFrame.f)) return Result::DecoderError;
             rgbaFrame.f->pts = srcFrame.f->best_effort_timestamp != AV_NOPTS_VALUE
                                ? srcFrame.f->best_effort_timestamp
                                : framesDone;
@@ -343,8 +367,7 @@ Result transcodeToHap(const std::string& srcPath,
         if (ret == AVERROR_EOF || ret == AVERROR(EAGAIN)) break;
         if (ret < 0) { logAvError("flush decode", ret); return Result::DecoderError; }
 
-        sws_scale(sws.s, srcFrame.f->data, srcFrame.f->linesize, 0, height,
-                  rgbaFrame.f->data, rgbaFrame.f->linesize);
+        if (!toRgba(srcFrame.f)) return Result::DecoderError;
         rgbaFrame.f->pts = srcFrame.f->best_effort_timestamp != AV_NOPTS_VALUE
                            ? srcFrame.f->best_effort_timestamp
                            : framesDone;

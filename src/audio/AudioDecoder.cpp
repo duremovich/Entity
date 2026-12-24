@@ -60,6 +60,10 @@ bool AudioDecoder::open(const std::string& filepath, int targetSampleRate) {
         return false;
     }
     m_streamIndex = ret;
+    // Without this the video is read from disk a second time, for nothing.
+    for (unsigned i = 0; i < m_fmtCtx->nb_streams; ++i) {
+        if (static_cast<int>(i) != m_streamIndex) m_fmtCtx->streams[i]->discard = AVDISCARD_ALL;
+    }
     AVStream* stream = m_fmtCtx->streams[m_streamIndex];
 
     // 3. Open codec.
@@ -155,6 +159,34 @@ void AudioDecoder::alignToSeekTarget() {
                                     AVRational{1, m_targetSampleRate});
     m_dropFrames    = std::max<int64_t>(target - at, 0);
     m_silenceFrames = std::max<int64_t>(at - target, 0);  // the audio starts later
+}
+
+// A file can change its sample format on the way (joined clips).
+bool AudioDecoder::resamplerFits() {
+    if (m_swrFormat < 0) {  // as opened
+        m_swrFormat   = m_codecCtx->sample_fmt;
+        m_swrChannels = m_sourceChannels;
+    }
+    if (m_frame->format == m_swrFormat && m_frame->ch_layout.nb_channels == m_swrChannels &&
+        m_frame->sample_rate == m_sourceSampleRate) {
+        return true;
+    }
+    if (m_frame->sample_rate <= 0) return false;
+    AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
+    SwrContext*     fresh  = nullptr;
+    if (swr_alloc_set_opts2(&fresh, &stereo, AV_SAMPLE_FMT_FLT, m_targetSampleRate,
+                            &m_frame->ch_layout, static_cast<AVSampleFormat>(m_frame->format),
+                            m_frame->sample_rate, 0, nullptr) < 0 ||
+        swr_init(fresh) < 0) {
+        swr_free(&fresh);
+        return false;
+    }
+    swr_free(&m_swr);
+    m_swr              = fresh;
+    m_swrFormat        = m_frame->format;
+    m_swrChannels      = m_frame->ch_layout.nb_channels;
+    m_sourceSampleRate = m_frame->sample_rate;
+    return true;
 }
 
 size_t AudioDecoder::resample(std::vector<float>& out, const uint8_t** in, int inSamples) {
@@ -259,6 +291,10 @@ size_t AudioDecoder::decodeChunk(std::vector<float>& out, size_t maxFrames) {
             return framesAppended + (ret == AVERROR_EOF ? drainResampler(out) : 0);
         }
 
+        if (!resamplerFits()) {
+            av_frame_unref(m_frame);
+            continue;
+        }
         if (m_seekTarget != kNoTarget) alignToSeekTarget();
         // The whole frame, even past maxFrames: dropping the rest would click at
         // every chunk boundary and run ahead of the picture.

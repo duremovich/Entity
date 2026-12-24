@@ -623,3 +623,34 @@ TEST(DeviceLostRecoveryPaths, NonAutosaveNamesDoNotMapBack) {
                     fs::path("C:/Shows/.autosave.entity")).empty());
     EXPECT_TRUE(entity::ProjectManager::deviceLostAutosavePathFor(fs::path{}).empty());
 }
+
+// --- What a project doesn't say must not come from the last one -------------
+
+TEST(ProjectSettings, AreNotInheritedFromTheLastProject) {
+    TempFile tf("inherit");
+    entt::registry registry;
+    entity::Timeline timeline(registry);
+    ASSERT_TRUE(entity::ProjectSerializer::save(timeline, tf.path));
+
+    entity::ProjectManager pm;
+    const auto fill = [&pm] {
+        pm.setDmxMappingsJson("[1]");
+        pm.setOscInboundMappingsJson("[2]");
+        pm.setOscOutboundMappingsJson("[3]");
+        pm.setAudioMasterGain(0.25f);
+        pm.setAudioMasterMute(true);
+    };
+    const auto expectClean = [&pm](const char* after) {
+        EXPECT_EQ(pm.getDmxMappingsJson(), "") << after;
+        EXPECT_EQ(pm.getOscInboundMappingsJson(), "") << after;
+        EXPECT_EQ(pm.getOscOutboundMappingsJson(), "") << after;
+        EXPECT_FLOAT_EQ(pm.getAudioMasterGain(), 1.0f) << after;
+        EXPECT_FALSE(pm.getAudioMasterMute()) << after;
+    };
+    fill();
+    ASSERT_TRUE(entity::ProjectSerializer::load(timeline, tf.path, nullptr, &pm));
+    expectClean("load");
+    fill();
+    pm.closeProject();
+    expectClean("close");
+}

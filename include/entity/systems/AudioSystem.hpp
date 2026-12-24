@@ -82,6 +82,9 @@ public:
      */
     int64_t getWorkerSeekCount(entt::entity clipEntity) const;
 
+    /** Workers not retired yet. */
+    std::size_t workerCount() const;
+
     // Minimum ring fill (~43 ms @ 48 kHz) required before SeekSyncController
     // considers an audio worker primed.
     static constexpr size_t kAudioPrerollFrames = 2048;

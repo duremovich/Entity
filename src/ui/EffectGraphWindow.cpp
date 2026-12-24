@@ -466,6 +466,7 @@ void EffectGraphWindow::render() {
 
     // Delete links / nodes (Del key or right-click delete on selection).
     if (chain && ed::BeginDelete()) {
+        std::vector<std::size_t> implicitLinks;
         ed::LinkId deletedLink;
         while (ed::QueryDeletedLink(&deletedLink)) {
             const auto raw = static_cast<uintptr_t>(deletedLink.Get());
@@ -479,23 +480,26 @@ void EffectGraphWindow::render() {
                     }
                 }
             } else if (!explicitTopology && raw >= kImplicitLinkBase) {
-                // Deleting an implicit link: materialize the linear
-                // topology minus that link in one undoable step.
                 const std::size_t li = raw - kImplicitLinkBase;
-                auto conns = effects::materializeLinearTopology(*chain);
-                if (li < conns.size() && ed::AcceptDeletedItem()) {
-                    conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(li));
-                    if (m_dispatcher) {
-                        m_dispatcher->enqueue(
-                            std::make_unique<SetEffectGraphTopologyCommand>(
-                                selected, std::move(conns), chain->outputNode));
-                    }
+                if (li < effects::materializeLinearTopology(*chain).size() &&
+                    ed::AcceptDeletedItem()) {
+                    implicitLinks.push_back(li);
                 } else {
                     ed::RejectDeletedItem();
                 }
             } else {
                 ed::RejectDeletedItem();
             }
+        }
+        if (!implicitLinks.empty() && m_dispatcher) {
+            // Materialize the linear topology without them, in one undo step.
+            std::sort(implicitLinks.rbegin(), implicitLinks.rend());
+            auto conns = effects::materializeLinearTopology(*chain);
+            for (const std::size_t li : implicitLinks) {
+                conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(li));
+            }
+            m_dispatcher->enqueue(std::make_unique<SetEffectGraphTopologyCommand>(
+                selected, std::move(conns), chain->outputNode));
         }
         ed::NodeId deletedNode;
         while (ed::QueryDeletedNode(&deletedNode)) {

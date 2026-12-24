@@ -699,7 +699,8 @@ TextureRef OutputManager::resolveSourceTexture(
         return nullptr;
     };
     auto textureForScreen = [&](const bus::ScreenSnapshot& s) -> TextureRef {
-        if (s.renderTargetValid && s.renderTargetSlot != UINT32_MAX)
+        // A hidden one isn't drawn any more: its target holds old frames.
+        if (s.visible && s.renderTargetValid && s.renderTargetSlot != UINT32_MAX)
             return m_renderer->getComposeTargetTexture(s.renderTargetSlot);
         return TextureRef::invalid();
     };
@@ -712,6 +713,7 @@ TextureRef OutputManager::resolveSourceTexture(
     if (output.sourceProjector != 0) {
         for (const auto& proj : projectors) {
             if (proj.entity != output.sourceProjector) continue;
+            if (!proj.enabled) return TextureRef::invalid();
             if (proj.targetSurfaceCount > 0) {
                 for (int i = 0; i < proj.targetSurfaceCount; ++i) {
                     const auto eid = proj.targetSurfaces[i];

@@ -10,6 +10,7 @@
 #include <optional>
 
 #include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -81,12 +82,13 @@ public:
     // system clock only (today's behaviour).
     void setAudioRateSource(RateSource* audioRate) { m_audioRate = audioRate; }
 
-    // The currently-selected master rate source's now(), in seconds.
+    // The currently-selected master rate source's now(), in seconds, without a jump
+    // when another source takes over: section clocks are anchored to it.
     // Thread-safe read (used by SectionScheduler in Phase G). Never
     // mutates selector bookkeeping.
     double rateNow() const {
-        RateSource* s = m_activeRate.load(std::memory_order_acquire);
-        return s ? s->now() : 0.0;
+        std::lock_guard lock(m_rateMutex);
+        return m_activeRate ? m_activeRate->now() + m_rateOffset : 0.0;
     }
 
     // Per-tick hooks driven by Engine's main loop.
@@ -205,8 +207,10 @@ private:
 
     SystemRateSource           m_systemRate;
     RateSource*                m_audioRate{nullptr};
-    std::atomic<RateSource*>   m_activeRate{nullptr};
-    RateSource*                m_lastSelected{nullptr};
+    void setActiveRate(RateSource* source, double offset);
+    mutable std::mutex         m_rateMutex;   // source and offset belong together
+    RateSource*                m_activeRate{nullptr};
+    double                     m_rateOffset{0.0};
     double                     m_lastNow{0.0};
     double                     m_startNow{0.0};
     double                     m_deltaTime{0.0};

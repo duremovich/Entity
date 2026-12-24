@@ -147,6 +147,9 @@ public:
      */
     std::shared_ptr<const DecodeWorker> getWorker(entt::entity clipEntity) const;
 
+    /** Workers not retired yet. */
+    std::size_t workerCount() const;
+
     /**
      * Returns true when the given clip has a decoded frame ready at
      * `mediaFrame` and is not mid-seek. Used by SeekSyncController to decide

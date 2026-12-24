@@ -240,11 +240,13 @@ Result HAPDecoder::seek(FrameNumber frameNumber) {
                                                    : stream->avg_frame_rate;
     if (fr.num <= 0 || fr.den <= 0) { fr.num = 30; fr.den = 1; }
 
+    // MP4 and MPEG-TS files may not start at 0.
+    const int64_t start = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
     // Convert frame number → stream timebase timestamp. HAP is intra-frame
     // so every frame is a keyframe — AVSEEK_FLAG_BACKWARD lands exactly
     // on the target (no keyframe rounding to worry about).
     int64_t ts = av_rescale_q(static_cast<int64_t>(frameNumber),
-                              av_inv_q(fr), stream->time_base);
+                              av_inv_q(fr), stream->time_base) + start;
 
     int ret = av_seek_frame(m_formatContext, m_videoStreamIndex, ts, AVSEEK_FLAG_BACKWARD);
     if (ret < 0) {

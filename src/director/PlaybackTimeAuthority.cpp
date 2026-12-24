@@ -426,29 +426,30 @@ RateSource* PlaybackTimeAuthority::selectRateSource() {
     return &m_systemRate;
 }
 
+void PlaybackTimeAuthority::setActiveRate(RateSource* source, double offset) {
+    std::lock_guard lock(m_rateMutex);
+    m_activeRate = source;
+    m_rateOffset = offset;
+}
+
 void PlaybackTimeAuthority::startTiming() {
-    RateSource* sel = selectRateSource();
-    m_activeRate.store(sel, std::memory_order_release);
-    m_lastSelected = sel;
-    m_lastNow      = sel->now();
-    m_startNow     = m_lastNow;
-    m_deltaTime    = 0.0;
-    m_elapsedTime  = 0.0;
-    m_frameCount   = 0;
+    setActiveRate(selectRateSource(), 0.0);
+    m_lastNow     = rateNow();
+    m_startNow    = m_lastNow;
+    m_deltaTime   = 0.0;
+    m_elapsedTime = 0.0;
+    m_frameCount  = 0;
 }
 
 void PlaybackTimeAuthority::updateTiming() {
     RateSource* sel = selectRateSource();
-    if (sel != m_lastSelected) {
-        m_lastSelected = sel;
-        m_lastNow      = sel->now();
-        m_activeRate.store(sel, std::memory_order_release);
-        m_deltaTime    = 0.0;
+    if (sel != m_activeRate) {  // only written here
+        setActiveRate(sel, m_lastNow - sel->now());
+        m_deltaTime = 0.0;
         return;
     }
-    const double n = sel->now();
-    m_deltaTime    = n - m_lastNow;
-    if (m_deltaTime < 0.0) m_deltaTime = 0.0;
+    const double n = rateNow();
+    m_deltaTime    = std::max(n - m_lastNow, 0.0);
     m_elapsedTime += m_deltaTime;
     m_lastNow      = n;
 }
@@ -724,6 +725,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     for (auto [entity, proj] : m_registry.view<Projector>().each()) {
         bus::ProjectorSnapshot ps;
         ps.entity           = static_cast<std::uint64_t>(entity);
+        ps.enabled          = proj.enabled;
         ps.position         = proj.position;
         ps.rotation         = proj.rotation;
         ps.fovDegrees       = proj.fovDegrees;
@@ -1052,7 +1054,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
             dst.f    = src.f;
             dst.s    = src.s;
             sl.args.push_back(dst);
-            if (src.isValueBound && sl.valueBoundArgIndex < 0)
+            if (!isMomentary && src.isValueBound && sl.valueBoundArgIndex < 0)
                 sl.valueBoundArgIndex = static_cast<int>(ai);
         }
 

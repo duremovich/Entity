@@ -1,4 +1,5 @@
 #include "entity/media/FFmpegDecoder.hpp"
+#include "entity/media/YuvColorimetry.hpp"
 #include "entity/media/AlphaPremultiply.hpp"
 #include "entity/core/Settings.hpp"
 #include "entity/profile/Tracy.hpp"
@@ -444,11 +445,18 @@ Result FFmpegDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
     outFrame.height = m_height;
     outFrame.format = TextureFormat::RGBA8_UNORM;
 
+    // A file can change its pixel format on the way (joined clips).
+    if (m_swsContext && m_swsFormat != srcFrame->format) {
+        sws_freeContext(m_swsContext);
+        m_swsContext = nullptr;
+    }
+    m_swsFormat = srcFrame->format;
+
     // Create SwsContext if not already created
     if (!m_swsContext) {
         m_swsContext = sws_getContext(
             static_cast<int>(m_width), static_cast<int>(m_height),
-            m_codecContext->pix_fmt,
+            static_cast<AVPixelFormat>(srcFrame->format),
             static_cast<int>(m_width), static_cast<int>(m_height),
             AV_PIX_FMT_RGBA,
             SWS_BILINEAR,  // Fast scaling algorithm
@@ -459,6 +467,8 @@ Result FFmpegDecoder::convertToRGBA(AVFrame* srcFrame, DecodedFrame& outFrame) {
             std::cerr << "FFmpegDecoder: Failed to create SwsContext" << std::endl;
             return Result::DecoderError;
         }
+        setYuvColorimetry(m_swsContext, srcFrame->format, srcFrame->colorspace,
+                          srcFrame->color_range, static_cast<int>(m_height));
     }
 
     // Validate frame dimensions match decoder state to prevent buffer overflow
@@ -652,6 +662,7 @@ Result FFmpegDecoder::decodeNextPacket(bool actuallyDecode) {
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
             std::cerr << "FFmpegDecoder: avcodec_send_packet failed: " << errBuf << std::endl;
+            m_currentFrame++;  // a damaged frame is still a frame: the next one keeps its number
             return Result::DecoderError;
         }
 
@@ -668,6 +679,7 @@ Result FFmpegDecoder::decodeNextPacket(bool actuallyDecode) {
             char errBuf[256];
             av_strerror(ret, errBuf, sizeof(errBuf));
             std::cerr << "FFmpegDecoder: avcodec_receive_frame failed: " << errBuf << std::endl;
+            m_currentFrame++;
             return Result::DecoderError;
         }
     }

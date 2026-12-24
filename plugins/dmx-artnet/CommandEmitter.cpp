@@ -85,11 +85,16 @@ void emitMappingFires(IPluginContext*                ctx,
                        const std::uint8_t*            before,
                        const std::uint8_t*            after,
                        const char*                    tag) {
-    if (ctx == nullptr || before == nullptr || after == nullptr) return;
+    if (ctx == nullptr || after == nullptr) return;
+    // First frame of the universe: faders that are up count, buttons don't.
+    static constexpr std::uint8_t kNothing[512]{};
+    const bool first = before == nullptr;
+    if (first) before = kNothing;
 
     for (const auto& m : mappings) {
         if (m.universe != universe) continue;
         if (m.startChannel == 0) continue; // 1-based; 0 is invalid
+        if (first && m.kind != TriggerKind::Continuous) continue;
 
         // Channel block: indices [startChannel-1, startChannel-1+count)
         // in 0-based array space, clamped to [0, 512).

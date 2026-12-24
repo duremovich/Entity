@@ -14,10 +14,12 @@
 
 #include <gtest/gtest.h>
 
+#include "entity/media/FFmpegDecoder.hpp"
 #include "entity/media/PNGSequenceDecoder.hpp"
 #include "entity/media/HAPDecoder.hpp"
 #include "entity/media/DecodedFrame.hpp"
 
+#include <array>
 #include <filesystem>
 
 using namespace entity;
@@ -75,4 +77,24 @@ TEST(DecoderColorSpaceTests, HapDecoderTagsAsLinearRec709) {
         << "HAP RGB variants must tag as Rec.709-primaries content; the "
            "in-shader YCoCg unscale (HAP Q) also produces Rec.709 RGB so "
            "every HAP variant except HapA shares this tag.";
+}
+
+// swscale takes everything for Rec.601 at video levels unless told otherwise.
+TEST(DecoderColorSpaceTests, YuvIsConvertedAsTheFileSays) {
+    const auto dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures" / "color";
+    const auto firstPixel = [&](const char* name) {
+        FFmpegDecoder dec;
+        DecodedFrame  frame;
+        std::array<int, 3> rgb{-1, -1, -1};
+        if (dec.open((dir / name).string()) != Result::Success) return rgb;
+        if (dec.decodeFrame(0, frame) != Result::Success || !frame.data()) return rgb;
+        for (int i = 0; i < 3; ++i) rgb[i] = frame.data()[i];
+        return rgb;
+    };
+    const auto red = firstPixel("red_bt709.mov");
+    EXPECT_NEAR(red[0], 255, 3);
+    EXPECT_NEAR(red[1], 0, 3);
+    EXPECT_NEAR(red[2], 0, 3);
+    const auto dark = firstPixel("dark_full_range.mov");
+    for (int c : dark) EXPECT_NEAR(c, 16, 3);
 }

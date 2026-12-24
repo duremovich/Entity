@@ -41,6 +41,9 @@ struct Universe {
 // changes (rules belong to the mapping table — UniverseTable just
 // hands raw before/after snapshots over).
 //
+// `before` is null for the first frame of a universe: a button that is down
+// already was not pressed now.
+//
 // universe in [0, 32767]; the table walks all changed channels in
 // the freshly-applied frame.
 using ChangeCallback = std::function<void(std::uint16_t universe,
@@ -74,10 +77,10 @@ public:
     // Arbitration rules:
     //   - If table is empty for this universe -> accept.
     //   - If new priority > stored priority   -> accept.
-    //   - If new priority < stored priority   -> reject.
+    //   - If new priority < stored priority, or equal from another source
+    //                                          -> accept once stored is >2.5s old
+    //                                             (takeover).
     //   - If equal priority and same source   -> accept (continuous).
-    //   - If equal priority, different source, AND stored is >2.5s old
-    //                                          -> accept (takeover).
     //   - Otherwise                            -> reject.
     bool apply(std::uint16_t              universe,
                const std::uint8_t*        channels,

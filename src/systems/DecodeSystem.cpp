@@ -433,7 +433,7 @@ bool DecodeSystem::steerWorker(entt::entity entity, DecodeWorker& worker,
                 needsSeek = true;
             }
         } else if (mode == PlaybackMode::Loop &&
-                   sourceLength > 0 &&
+                   sourceLength > 1 &&
                    frameDelta == -static_cast<int64_t>(sourceLength - 1)) {
             // Phase 1 fix — Loop continuation wrap. The phase-driven
             // mediaFrame just stepped from (end - 1) back to
@@ -537,6 +537,11 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
             }
         }
     }
+}
+
+std::size_t DecodeSystem::workerCount() const {
+    std::lock_guard<LockableBase(std::mutex)> lk(m_workersMutex);
+    return m_workers.size();
 }
 
 void DecodeSystem::shutdown(entt::registry& registry) {
@@ -783,10 +788,9 @@ void DecodeSystem::reapRetiredWorkers() {
 }
 
 void DecodeSystem::destroyClipWorker(entt::entity entity) {
-    // Evict cached frames keyed by this entity FIRST — otherwise a media
-    // swap (SetClipMediaCommand) would serve stale frames from the old
-    // source after the worker is torn down. Mirrors the per-tick
-    // destroy path's eviction order in update().
+    // Evict cached frames keyed by this entity — otherwise a media swap
+    // (SetClipMediaCommand) would serve stale frames from the old source.
+    // Only once its workers are gone: they may still be landing one.
     // A worker retired by a delete that was then undone may still be landing
     // frames of the old source; wait for it before evicting.
     std::erase_if(m_retiredWorkers, [entity](RetiredWorker& r) {
@@ -794,10 +798,10 @@ void DecodeSystem::destroyClipWorker(entt::entity entity) {
         if (r.worker && r.worker->thread.joinable()) r.worker->thread.join();
         return true;
     });
+    destroyWorker(entity);
     if (m_frameCache) {
         m_frameCache->evictClip(entity);
     }
-    destroyWorker(entity);
 }
 
 void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {

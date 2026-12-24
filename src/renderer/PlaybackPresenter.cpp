@@ -90,17 +90,23 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
             display.lastUploadedFrame = INVALID_FRAME;
         }
 
+        // getWorker copies the shared_ptr under DecodeSystem's worker-map mutex
+        // (issue #74), so this show-thread read can't race an editor-thread
+        // retire/reap.
+        const std::shared_ptr<const DecodeWorker> worker =
+            m_decodeSystem ? m_decodeSystem->getWorker(entity) : nullptr;
+        if (worker && worker != display.worker.lock()) {
+            display.worker           = worker;
+            display.lastDecodedFrame = UINT32_MAX;
+        }
+
         // Skip if the frame number hasn't changed since last upload --
         // the GPU texture is rendered every tick but only needs re-upload
         // on change.
         if (ac.mediaFrame == display.lastDecodedFrame) continue;
 
         // Decoder is mid-seek -- its in-flight frames are stale. Hold
-        // the current texture until the seek completes. getWorker copies the
-        // shared_ptr under DecodeSystem's worker-map mutex (issue #74), so
-        // this show-thread read can't race an editor-thread retire/reap.
-        const std::shared_ptr<const DecodeWorker> worker =
-            m_decodeSystem ? m_decodeSystem->getWorker(entity) : nullptr;
+        // the current texture until the seek completes.
         if (worker && worker->seekPending.load()) continue;
 
         // Exact cache hit -- the common path on steady-state playback

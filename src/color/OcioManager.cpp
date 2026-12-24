@@ -332,6 +332,9 @@ OcioManager::buildInputProcessor(const std::string& srcColorSpace,
         std::cerr << "[OcioManager] input processor '" << srcColorSpace
                   << "' -> '" << workingSpace << "' not available: "
                   << e.what() << '\n';
+        // Asked for on every draw: remember, or it throws and logs each time.
+        const std::lock_guard<std::mutex> lock(m_cacheMutex);
+        m_inputCache.emplace(key, nullptr);
         return nullptr;
     }
     if (!processor) return nullptr;

@@ -210,3 +210,7 @@ TEST(MathInputParser, CueModalFadeSeconds) {
     expectClose("0.5 * 2", 1.0);
     expectClose("60 / 24", 2.5);  // frames at 24fps → seconds-ish
 }
+
+TEST(MathInputParser, ADecimalCommaIsNotZero) {
+    EXPECT_FALSE(entity::ui::evaluateExpression("0,5").has_value());
+}

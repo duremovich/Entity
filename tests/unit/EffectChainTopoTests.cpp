@@ -238,3 +238,20 @@ TEST(EffectChainTopo, MaterializeLinearTopology) {
     EXPECT_EQ(conns[2].srcNode, b);
     EXPECT_EQ(conns[2].dstNode, entt::entity{entt::null});
 }
+
+// Effects that aren't wired up yet used to count: too many of them and the graph was
+// replaced by "everything in a row", all of them switched on.
+TEST(EffectChainTopo, WhatIsNotWiredUpDoesNotCount) {
+    entt::registry reg;
+    EffectChain    chain;
+    const auto     wired = makeEffect(reg, "core.gaussian_blur");
+    chain.nodes          = {wired};
+    for (int i = 0; i < 12; ++i) chain.nodes.push_back(makeEffect(reg, "core.invert"));
+    chain.connections.push_back({entt::null, wired, 0, 0});
+    chain.outputNode  = wired;
+    const auto plan   = effects::buildEffectExecutionPlan(reg, chain, &kindRegistry());
+    EXPECT_FALSE(plan.linearFallback);
+    ASSERT_EQ(plan.steps.size(), 1u);
+    EXPECT_EQ(plan.steps[0].node, wired);
+    EXPECT_EQ(plan.outputIndex, 0);
+}

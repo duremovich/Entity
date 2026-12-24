@@ -164,7 +164,7 @@ private:
     using Index = std::unordered_map<Key, Lru::iterator, KeyHash>;
 
     // Evict from LRU tail until bytes fit. Caller must hold m_mutex.
-    void evictUntilUnderBudget();
+    void evictUntilUnderBudget(std::list<Entry>& gone);
 
     mutable TracyLockable(std::mutex, m_mutex);
     Lru                m_lru;       // front = most recently used

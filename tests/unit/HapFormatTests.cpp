@@ -320,3 +320,37 @@ TEST(HapFormat, OldContentsOfARecycledBufferDoNotShow) {
         }
     }
 }
+
+// The renderer reads as much as the picture needs, whatever the frame holds.
+TEST(HapFormatTest, RejectsFrameSmallerThanItsPicture) {
+    auto blocks = makeBcBlocks(64, 64, 8);
+    HapFrame out;
+    auto packet = buildRawPacket(0xAB, blocks);
+    ASSERT_TRUE(parseHapPacket(packet.data(), packet.size(), 64, 64, out));
+    blocks.resize(blocks.size() - 8);
+    packet = buildRawPacket(0xAB, blocks);
+    EXPECT_FALSE(parseHapPacket(packet.data(), packet.size(), 64, 64, out));
+}
+
+TEST(HapFormatTest, RejectsHugeSnappyLength) {
+    // A few bytes that claim to unpack to 1 GB.
+    const auto packet = buildRawPacket(0xBB, {0x80, 0x80, 0x80, 0x80, 0x04, 0x00, 0x00});
+    HapFrame out;
+    EXPECT_FALSE(parseHapPacket(packet.data(), packet.size(), 64, 64, out));
+    EXPECT_LT(out.textureData.capacity(), 1u << 20);
+}
+
+TEST(HapFormatTest, RejectsShortChunkTables) {
+    // Four chunks, but only one size.
+    std::vector<uint8_t> tables;
+    writeHeader4(tables, 4, 0x02);
+    tables.insert(tables.end(), {0x0A, 0x0A, 0x0A, 0x0A});
+    writeHeader4(tables, 4, 0x03);
+    tables.insert(tables.end(), {0, 0, 0, 0});
+    std::vector<uint8_t> payload;
+    writeHeader4(payload, static_cast<uint32_t>(tables.size()), 0x01);
+    payload.insert(payload.end(), tables.begin(), tables.end());
+    const auto packet = buildRawPacket(0xCB, payload);
+    HapFrame out;
+    EXPECT_FALSE(parseHapPacket(packet.data(), packet.size(), 4, 4, out));
+}

@@ -1,0 +1,26 @@
+{
+    "version": 1,
+    "description": "Media put on an empty clip shows, and other media on a clip shows without moving the playhead (it kept the old picture until the next frame). Compared with the same files imported directly, in the same run.",
+    "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/clip_media_shows/bg.hash", "screen": "S"},
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "DeleteClip"},
+        {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/clip_media_shows/quadrants.hash", "screen": "S"},
+        {"type": "SetClipMedia", "trackIndex": 0, "clipIndex": 0, "filepath": "test_media/blend_bg/frame_000.png"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/clip_media_shows/swapped.hash", "screen": "S", "goldenFilepath": "test_output/clip_media_shows/bg.hash"},
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "DeleteClip"},
+        {"type": "CreateClipLayer", "trackIndex": 0, "startFrame": 0, "duration": 100},
+        {"type": "WaitSeconds", "count": 0.2},
+        {"type": "SetClipMedia", "trackIndex": 0, "clipIndex": 0, "filepath": "test_media/quadrants/frame_000.png"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/clip_media_shows/empty.hash", "screen": "S", "goldenFilepath": "test_output/clip_media_shows/quadrants.hash"},
+        {"type": "Exit"}
+    ]
+}

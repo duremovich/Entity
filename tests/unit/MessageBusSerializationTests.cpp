@@ -464,6 +464,7 @@ TEST(MessageBusSerialization, ProjectorSnapshotRoundTrip) {
     RenderFrame rf;
     ProjectorSnapshot p;
     p.entity              = 303ull;
+    p.enabled             = false;
     p.position            = {0.0f, 3.0f, 5.0f};
     p.rotation            = {-20.0f, 0.0f, 0.0f};
     p.fovDegrees          = 55.0f;
@@ -486,6 +487,7 @@ TEST(MessageBusSerialization, ProjectorSnapshotRoundTrip) {
     ASSERT_EQ(out.projectors.size(), 1u);
     const auto& o = out.projectors[0];
     EXPECT_EQ(o.entity, p.entity);
+    EXPECT_EQ(o.enabled, p.enabled);
     EXPECT_EQ(o.position, p.position);
     EXPECT_EQ(o.rotation, p.rotation);
     EXPECT_FLOAT_EQ(o.fovDegrees, p.fovDegrees);

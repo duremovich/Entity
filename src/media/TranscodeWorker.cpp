@@ -3,6 +3,8 @@
 #include "entity/core/PathUtf8.hpp"
 #include "entity/profile/Tracy.hpp"
 
+#include <chrono>
+#include <semaphore>
 #include <filesystem>
 #include <iostream>
 #include <system_error>
@@ -44,6 +46,17 @@ TranscodeState TranscodeWorker::waitUntilFinished() {
 
 void TranscodeWorker::threadFunc() {
     tracy::SetThreadName("Transcode");
+    // The rest of a big import waits: each one holds many decoded frames, and
+    // the show may be running.
+    static std::counting_semaphore<kMaxRunning> places(kMaxRunning);
+    while (!places.try_acquire_for(std::chrono::milliseconds(100))) {
+        if (m_cancelRequested.load(std::memory_order_relaxed)) {
+            m_result.store(Result::Failure, std::memory_order_release);
+            m_state.store(TranscodeState::Failed, std::memory_order_release);
+            return;
+        }
+    }
+    struct Leave { ~Leave() { places.release(); } } leave;
     m_state.store(TranscodeState::Running, std::memory_order_release);
 
     auto progressCb = [this](int64_t done, int64_t total) -> bool {

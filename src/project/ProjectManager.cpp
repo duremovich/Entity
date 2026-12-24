@@ -118,6 +118,7 @@ bool ProjectManager::createNew(const std::filesystem::path& parentDir,
     // from a prior project so the empty save reflects "new project."
     m_loadedMediaFiles.clear();
     m_projectPath.clear();
+    clearProjectSettings();
 
     if (m_precompLibrary) m_precompLibrary->clear();
 
@@ -297,7 +298,17 @@ bool ProjectManager::save(const std::filesystem::path& filepath) {
     return true;
 }
 
+void ProjectManager::clearProjectSettings() {
+    setDmxMappingsJson({});
+    setOscInboundMappingsJson({});
+    setOscOutboundMappingsJson({});
+    setAudioMasterGain(1.0f);
+    setAudioMasterMute(false);
+    setEditorLayoutJson({});
+}
+
 void ProjectManager::closeProject() {
+    clearProjectSettings();
     m_loadedMediaFiles.clear();
     m_loadedObjectFiles.clear();
     { std::unique_lock lk(m_stateMutex); m_projectPath.clear(); }
@@ -305,7 +316,8 @@ void ProjectManager::closeProject() {
     m_autosaveAccumulator = 0.0;
 }
 
-bool ProjectManager::load(const std::filesystem::path& filepath) {
+bool ProjectManager::load(const std::filesystem::path& filepath,
+                          const std::function<void()>& replacing) {
     if (!m_timeline || !m_registry || !m_renderer) {
         std::cerr << "[ProjectManager] Cannot load: dependencies not initialized" << std::endl;
         return false;
@@ -331,6 +343,7 @@ bool ProjectManager::load(const std::filesystem::path& filepath) {
     }
 
     // Phase 2 — destructive load.
+    if (replacing) replacing();
     // #34 — m_projectPath must be set BEFORE the serializer fires the
     // per-clip media-load callback. The callback resolves clip.filepath
     // through decoderPathFor → resolveMediaPath, which joins Managed
@@ -693,6 +706,13 @@ bool ProjectManager::restoreOriginal(const std::string& canonicalPath) {
         return false;
     }
 
+    // Both come from the project file, and files get moved and deleted below.
+    if (!entity::staysInside(entity::utf8ToPath(entry->archivedOriginal)) ||
+        !entity::staysInside(entity::utf8ToPath(canonicalPath))) {
+        std::cerr << "[ProjectManager] restoreOriginal: outside the project: " << canonicalPath
+                  << std::endl;
+        return false;
+    }
     const fs::path projectRoot = m_projectPath.parent_path();
     const fs::path archiveAbs  = projectRoot / entity::utf8ToPath(entry->archivedOriginal);
     const fs::path canonicalAbs = projectRoot / entity::utf8ToPath(canonicalPath);
@@ -918,7 +938,7 @@ ProjectManager::findMissingManagedMedia(const std::filesystem::path& searchDir) 
     // 3. Copy each match into its canonical location.
     for (const auto& m : missing) {
         auto hit = found.find(m.filename);
-        if (hit == found.end()) {
+        if (hit == found.end() || !entity::staysInside(entity::utf8ToPath(m.canonical))) {
             ++result.stillMissing;
             continue;
         }

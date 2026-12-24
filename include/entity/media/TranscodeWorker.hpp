@@ -32,6 +32,8 @@ const char* TranscodeStateToString(TranscodeState s);
 
 class TranscodeWorker {
 public:
+    static constexpr int kMaxRunning = 2;  // at a time; the others stay Queued
+
     /**
      * Construct + start a transcode. Kicks off the background thread
      * immediately; no separate start() call.
