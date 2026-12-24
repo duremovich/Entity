@@ -5882,12 +5882,7 @@ void Engine::holdProgram() {
         return inputColorSpaceOverride(clip.filepath);
     });
     m_previewDoubles = std::make_unique<PreviewDoubles>(
-        m_registry,
-        [this](entt::entity e) {
-            bus::ProvisionClipResources ask{};
-            ask.entity = static_cast<std::uint64_t>(e);
-            publishProvisionClipResources(ask);
-        });
+        m_registry, [this](entt::entity e) { askForVideoSlot(e); });
     m_notPreviewed = 0;
     m_releaseHeldAt.reset();
     if (m_renderer) m_renderer->holdVideoTextureSlotFrees(true);
@@ -5900,6 +5895,7 @@ void Engine::holdProgram() {
 void Engine::takeProgram() {
     if (m_held && !m_takeDeadline) {
         m_takeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        m_previewDoubles->clear();  // the decoders are for the clips themselves now
         playFrom(m_held.get());
     }
 }
@@ -5974,11 +5970,17 @@ void Engine::publishPreview() {
         m_previewScene.reset();
     }
     m_previewSkip = !m_previewSkip;  // half the frames will do
-    if (!m_previewing || m_previewSkip) return;
+    if (!m_previewing || m_previewSkip || m_takeDeadline) return;
 
     ZoneScopedN("Engine::publishPreview");
+    // The breaks that the held show has passed, as at the take.
+    m_held->handBack(m_registry);
     auto next = std::make_shared<PreviewScene>();
     m_timeAuthority->buildPreviewScene(next->scene);
+
+    std::erase_if(next->scene.clipCatalog, [this](const auto& ce) {
+        return m_registry.all_of<PreviewDouble>(static_cast<entt::entity>(ce.entity));
+    });
 
     // Doubles for the clips that changed, except in precomps: those run on another clock.
     const std::vector<entt::entity> changed = clipsWithOtherPicture();
@@ -5986,20 +5988,22 @@ void Engine::publishPreview() {
     std::copy_if(changed.begin(), changed.end(), std::back_inserter(onTimeline),
                  [this](entt::entity e) { return !m_registry.all_of<PrecompShadow>(e); });
     m_previewDoubles->update(onTimeline);
-    m_notPreviewed = static_cast<int>(changed.size());
-    std::erase_if(next->scene.clipCatalog, [this](const auto& ce) {
-        return m_registry.all_of<PreviewDouble>(static_cast<entt::entity>(ce.entity));
-    });
+    m_notPreviewed     = static_cast<int>(changed.size());
+    const bool playing = m_timeline->getPlaybackState() == PlaybackState::Playing;
     for (entt::entity e : onTimeline) {
         const entt::entity d = m_previewDoubles->of(e);
         if (d == entt::null) continue;
         const auto& texture = m_registry.get<VideoTexture>(d);
         const auto  frame   = m_timeAuthority->mediaFrameAt(e, m_registry.get<Clip>(e),
                                                             m_timeline->getCurrentFrame(), &m_registry);
-        // Until it has a picture the program's is better than none.
-        if (!texture.isAllocated() || !frame || !m_frameCache || !m_frameCache->nearestTo(d, *frame)) {
-            continue;
+        // Until it has a picture the program's is better than none. The presenter takes a
+        // neighbour of the right frame only while the clip runs, and keeps what it has.
+        auto& twin = m_registry.get<PreviewDouble>(d);
+        if (!twin.shown && texture.isAllocated() && frame && m_frameCache) {
+            twin.shown = playing ? m_frameCache->nearestTo(d, *frame).has_value()
+                                 : m_frameCache->has(d, *frame);
         }
+        if (!twin.shown) continue;
         for (auto& ce : next->scene.clipCatalog) {
             if (ce.entity != static_cast<std::uint64_t>(e)) continue;
             ce.entity               = static_cast<std::uint64_t>(d);
@@ -6406,33 +6410,51 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
         }
     }
 
-    // A clip that only the preview shows gets another texture: the old one would have to
-    // change its size, for which the show thread waits.
-    if (const auto* old = m_registry.try_get<VideoTexture>(clipEntity);
-        old && old->isAllocated() && m_held && !m_held->plays(clipEntity)) {
-        m_registry.remove<VideoTexture>(clipEntity);
-    }
-
     // A source whose media was missing has neither of these.
     m_registry.get_or_emplace<FrameBuffer>(clipEntity);
     auto& videoTex = m_registry.get_or_emplace<VideoTexture>(clipEntity);
     videoTex.width  = clip->width;
     videoTex.height = clip->height;
 
-    // Slot allocation flows through the bus; the ack fills descriptorSlot.
-    if (videoTex.descriptorSlot == UINT32_MAX) {
-        publishProvisionClipResources(bus::ProvisionClipResources{
-            static_cast<std::uint64_t>(clipEntity),
-            AssetId{filepath},
-            mediaType,
-            clip->framerate,
-            clip->totalMediaFrames});
+    if (videoTex.isAllocated()) {
+        renewPreviewTexture(clipEntity);
+    } else {
+        askForVideoSlot(clipEntity);
     }
 
     auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
     state.open(std::move(decoder));
 
     std::cout << "[Engine] New clip resources created successfully" << std::endl;
+}
+
+void Engine::askForVideoSlot(entt::entity clip) {
+    // Slot allocation flows through the bus; the ack fills descriptorSlot.
+    const auto& c = m_registry.get<Clip>(clip);
+    publishProvisionClipResources(bus::ProvisionClipResources{
+        static_cast<std::uint64_t>(clip), AssetId{c.filepath}, c.mediaType, c.framerate,
+        c.totalMediaFrames});
+}
+
+void Engine::renewPreviewTexture(entt::entity clip) {
+    if (!m_held || m_held->plays(clip)) return;
+    const auto* old = m_registry.try_get<VideoTexture>(clip);
+    if (!old || !old->isAllocated()) return;
+    VideoTexture fresh;
+    fresh.width  = old->width;
+    fresh.height = old->height;
+    m_registry.remove<VideoTexture>(clip);
+    m_registry.emplace<VideoTexture>(clip, fresh);
+    askForVideoSlot(clip);
+}
+
+void Engine::freeVideoSlot(std::uint32_t slot) {
+    if (!m_renderer) return;
+    if (m_held && !m_held->usesSlot(slot)) {
+        m_renderer->freeVideoTextureSlotDuringHold(slot);
+    } else {
+        m_renderer->scheduleVideoTextureSlotFree(slot);
+    }
 }
 
 std::vector<entt::entity> Engine::closeMediaFile(const std::filesystem::path& absPath) {
@@ -6745,10 +6767,7 @@ void Engine::drainRendererToDirector() {
                     // Nobody to take it: the clip was deleted while the request
                     // was in flight, or deleted and brought back (same entity,
                     // two requests) and already served.
-                    if (m_renderer) {
-                        m_renderer->scheduleVideoTextureSlotFree(
-                            static_cast<uint32_t>(body.descriptorSlot));
-                    }
+                    freeVideoSlot(static_cast<uint32_t>(body.descriptorSlot));
                 } else if (videoTex) {
                     if (body.ok && body.descriptorSlot >= 0) {
                         videoTex->descriptorSlot =
@@ -6950,12 +6969,7 @@ void Engine::onModelDestroyed(entt::registry& reg, entt::entity e) {
 void Engine::onVideoTextureDestroyed(entt::registry& reg, entt::entity e) {
     const VideoTexture& vt = reg.get<VideoTexture>(e);
     if (!vt.isAllocated()) return;
-    if (!m_renderer) return;
-    if (m_held && !m_held->usesSlot(vt.descriptorSlot)) {
-        m_renderer->freeVideoTextureSlotDuringHold(vt.descriptorSlot);
-    } else {
-        m_renderer->scheduleVideoTextureSlotFree(vt.descriptorSlot);
-    }
+    freeVideoSlot(vt.descriptorSlot);
 }
 
 } // namespace entity

@@ -185,6 +185,28 @@ def part_preview() -> None:
     check(shown("clip") == shown("clip_taken"), "also for a new clip")
     check(shown("moves_1") != shown("moves_2") and shown("clip") != shown("moves_1"),
           "while the held one plays on")
+    # More screens than there are targets for twice: those that have one go on.
+    run([*({"type": "AddScreen", "name": f"X{i}", "width": 16, "height": 16} for i in range(30)),
+         *looping(STILL, 1), wait(0.3), HOLD, {"type": "ShowPreview"}, wait(3.0), preview("many"),
+         on("SetClipOpacity", 1, opacity=0.5), wait(1.2), preview("many_faded"),
+         *TAKE, picture("many_taken")])
+    check(shown("many") != shown("many_faded") == shown("many_taken"),
+          "the preview goes on when the targets run short")
+    # Dragging the size of a layer with an effect: not a target for each size on the way.
+    log = run([{"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
+               on("AddEffect", kindStableId="core.brightness_contrast"), wait(0.5),
+               HOLD, {"type": "ShowPreview"}, wait(1.2),
+               *(step for i in range(1, 21) for step in (
+                   on("SetGenerativeRenderSize", width=320 + 16 * i, height=180), wait(0.1))),
+               wait(4), preview("resized"), *TAKE, picture("resized_taken")])
+    drag = log[log.index("Executing: Set generative layer render size"):log.index("[Program] taken")]
+    made = drag.count("created successfully (triple-buffered)")
+    check(1 <= made <= 6, f"a drag makes few render targets ({made})")
+    check(shown("resized") == shown("resized_taken"), "and ends at the right size")
+
+
+def part_changed() -> None:
+    """The preview of clips that play and were changed, and of new ones."""
     # A clip that plays and was changed needs two pictures at once.
     run([*looping(MOVING), {"type": "SeekToFrame", "frame": 10}, wait(1.0), picture("plain"),
                on("AddEffect", kindStableId="core.gaussian_blur"),
@@ -208,26 +230,19 @@ def part_preview() -> None:
     run([*looping(STILL, 1), HOLD, {"type": "ShowPreview"},
          {"type": "ImportVideo", "filepath": MOVING, "trackIndex": 0, "position": 0}, wait(1.5),
          preview("new"), on("SetClipMedia", filepath=OTHER_STILL), wait(1.5), preview("new_other"),
-         {"type": "AssertVideoTextureSlotsAllocated", "count": 2}, *TAKE, picture("new_taken")])
+         {"type": "Undo"}, wait(1.5), preview("new_again"), {"type": "Redo"}, wait(1.5),
+         {"type": "AssertVideoTextureSlotsAllocated", "count": 2},
+         # Nor may the show thread have waited for a texture that changed its size.
+         {"type": "AssertVideoTextureRebuilds", "count": 0}, *TAKE, picture("new_taken")])
     check(shown("new") != shown("new_other") == shown("new_taken"), "also in a new clip")
-    # More screens than there are targets for twice: those that have one go on.
-    run([*({"type": "AddScreen", "name": f"X{i}", "width": 16, "height": 16} for i in range(30)),
-         *looping(STILL, 1), wait(0.3), HOLD, {"type": "ShowPreview"}, wait(3.0), preview("many"),
-         on("SetClipOpacity", 1, opacity=0.5), wait(1.2), preview("many_faded"),
-         *TAKE, picture("many_taken")])
-    check(shown("many") != shown("many_faded") == shown("many_taken"),
-          "the preview goes on when the targets run short")
-    # Dragging the size of a layer with an effect: not a target for each size on the way.
-    log = run([{"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
-               on("AddEffect", kindStableId="core.brightness_contrast"), wait(0.5),
-               HOLD, {"type": "ShowPreview"}, wait(1.2),
-               *(step for i in range(1, 21) for step in (
-                   on("SetGenerativeRenderSize", width=320 + 16 * i, height=180), wait(0.1))),
-               wait(4), preview("resized"), *TAKE, picture("resized_taken")])
-    drag = log[log.index("Executing: Set generative layer render size"):log.index("[Program] taken")]
-    made = drag.count("created successfully (triple-buffered)")
-    check(1 <= made <= 6, f"a drag makes few render targets ({made})")
-    check(shown("resized") == shown("resized_taken"), "and ends at the right size")
+    check(shown("new_again") == shown("new"), "and back")
+    # A break that the held show passed is no change.
+    log = run([*looping(MOVING), {"type": "AddSectionBreak", "breakFrame": 60, "name": "B"},
+               *PLAY, HOLD, {"type": "ShowPreview"},
+               {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 10},
+               wait(1.0), {"type": "SectionGo"}, wait(1.0), *TAKE])
+    check("createWorker" not in log[log.index("[Program] held"):log.index("[Program] taken")],
+          "a clip that only passed a break has no double")
 
 
 globals()[f"part_{PART}"]()

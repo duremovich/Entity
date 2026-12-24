@@ -57,7 +57,7 @@ void PreviewDoubles::update(const std::vector<entt::entity>& changed) {
 void PreviewDoubles::add(entt::entity clip) {
     const Decoder& file   = *openFile(m_document, clip);
     const entt::entity d  = m_document.create();
-    m_document.emplace<PreviewDouble>(d, clip);
+    m_document.emplace<PreviewDouble>(d).of = clip;
     m_document.emplace<HeldMedia>(d).path = file.getFilePath();
     m_document.get<HeldMedia>(d).type     = file.getMediaType();
     m_document.emplace<Clip>(d);

@@ -319,8 +319,8 @@ void CompositorSystem::runEffectChain(bus::ContentLayerSnapshot& cl) {
         // Its target follows a new size late (ComposeTargetPool::guestResize), and a
         // scratch target for each size on the way would fill the pool.
         const auto slot = static_cast<std::uint32_t>(cl.sourceSlot);
-        rtW = m_renderer->getComposeTargetWidth(slot);
-        rtH = m_renderer->getComposeTargetHeight(slot);
+        rtW = std::clamp(m_renderer->getComposeTargetWidth(slot), 16u, 4096u);
+        rtH = std::clamp(m_renderer->getComposeTargetHeight(slot), 16u, 4096u);
     }
 
     const int stepCount = static_cast<int>(steps.size());

@@ -142,7 +142,9 @@ Where this differs from the text above, this holds.
   which count among the 4 decoders of the preview, after the show's own. For another file
   a new one is made: a texture that changes its size makes the show thread wait for the
   GPU, and never gets there at half rate. Slots that the held show doesn't use are free
-  again at once.
+  again at once. They share the frame cache with the show, which has no part of its own in
+  it: 8 frames each, about 0.3 GB at 4K RGBA. With a cache that is too small for the show
+  anyway, that can cost it frames.
 
 Not there yet:
 

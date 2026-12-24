@@ -949,7 +949,7 @@ if(Python3_FOUND)
     endforeach()
 
     # Hold and Take (ADR-0031). One script per part, run at the same time.
-    foreach(part delete breaks media later preview)
+    foreach(part delete breaks media later preview changed)
         add_test(
             NAME integration_program_hold_${part}
             COMMAND ${Python3_EXECUTABLE}

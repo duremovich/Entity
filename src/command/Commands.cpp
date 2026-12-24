@@ -8567,6 +8567,7 @@ bool SetClipMediaCommand::execute(Engine& engine) {
         // entry continues to back this clip; the upload path resizes the
         // GPU texture on the first frame from the new decoder.
     }
+    engine.renewPreviewTexture(clipEnt);
 
     std::cout << "[SetClipMedia] entity=" << static_cast<uint32_t>(clipEnt)
               << " '" << m_prevFilepath << "' -> '" << m_filepath
@@ -8637,6 +8638,7 @@ bool SetClipMediaCommand::undo(Engine& engine) {
             vt->currentFrame = nullptr;
             vt->needsUpload  = false;
         }
+        engine.renewPreviewTexture(clipEnt);
         std::cout << "[SetClipMedia] undo: restored '" << m_prevFilepath << "'" << std::endl;
     } else {
         std::cerr << "[SetClipMedia] undo: could not reopen previous media '"

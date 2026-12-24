@@ -12,6 +12,7 @@ namespace entity {
 /** On a clip that PreviewDoubles made. */
 struct PreviewDouble {
     entt::entity of{entt::null};
+    bool         shown{false};  // it has had a picture
 };
 
 /**
@@ -38,7 +39,7 @@ public:
     PreviewDoubles(entt::registry& document, ClipFn provision)
         : m_document(document), m_provision(std::move(provision)) {}
 
-    /** The clips that need one now, the most important first. */
+    /** The clips that need one now. The first kMost get it. */
     void update(const std::vector<entt::entity>& changed);
 
     /** The double that plays for this clip, or null. */
