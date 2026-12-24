@@ -260,6 +260,8 @@ private:
     struct Slot {
         ComPtr<ID3D12Resource> texture;        // Resting state: D3D12_RESOURCE_STATE_COMMON (Phase C.11)
         ComPtr<ID3D12Resource> uploadBuffer;
+        ComPtr<ID3D12Resource> alphaTexture;       // BC3_BC4_UNORM only
+        ComPtr<ID3D12Resource> alphaUploadBuffer;
         D3D12_GPU_DESCRIPTOR_HANDLE gpuHandle{};
         uint32_t width{0};
         uint32_t height{0};
@@ -294,6 +296,13 @@ private:
                               uint32_t width,
                               uint32_t height,
                               TextureFormat format);
+    /** A texture of one plane with its staging buffer. */
+    bool createPlane(uint32_t slotIndex, uint32_t width, uint32_t height, DXGI_FORMAT format,
+                     ComPtr<ID3D12Resource>& texture, ComPtr<ID3D12Resource>& uploadBuffer);
+    /** `resource` null: a descriptor that reads as zero. */
+    void writeSrv(uint32_t heapSlot, ID3D12Resource* resource, DXGI_FORMAT format);
+    bool copyPlane(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* texture,
+                   ID3D12Resource* uploadBuffer, const uint8_t* data);
 
     ID3D12Device*          m_device{nullptr};
     ID3D12DescriptorHeap*  m_srvHeap{nullptr};

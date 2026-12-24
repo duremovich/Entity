@@ -63,6 +63,7 @@ enum class TextureFormat : uint8_t {
     BC1_UNORM,      // HAP
     BC3_UNORM,      // HAP Alpha / HAP Q (YCoCg lives here, shader decodes)
     BC4_UNORM,      // HAP Alpha-only
+    BC3_BC4_UNORM,  // HAP Q Alpha: the BC3 blocks, then a BC4 plane with the alpha
     BC6H_UF16,      // HAP HDR unsigned float
     BC6H_SF16,      // HAP HDR signed float
     BC7_UNORM       // HAP R
@@ -75,6 +76,7 @@ enum class TextureFormat : uint8_t {
 // COLOR_SPACE_* defines in shaders/common.hlsli.
 enum class TextureColorSpace : uint8_t {
     Linear        = 0,  // Direct RGB or RGBA — Hap, Hap Alpha, Hap R, ProRes, PNG, H.264
+    YCoCg_scaled_alpha = 2,  // The same, with the alpha in a second texture (HapM)
     YCoCg_scaled  = 1,  // Hap Q (HapY / HapM colour plane) — shader unscales + CoCg→RGB
     // Future: HDR_float (Hap HDR with FP16 compose target), Rec709, etc.
 };

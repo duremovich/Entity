@@ -180,6 +180,12 @@ void AudioSystem::reapRetiredWorkers() {
     }
 }
 
+// The playhead is elsewhere: seek when it comes back, wherever it lands.
+static void forgetSteerPoint(AudioDecodeWorker& w) {
+    const std::lock_guard lock(w.steerMutex);
+    w.lastExpectedSample.store(AudioDecodeWorker::kNoExpectedSample, std::memory_order_relaxed);
+}
+
 void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
     ZoneScopedN("AudioSystem");
     if (!m_timeline || !m_audioEngine) return;
@@ -195,9 +201,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
     // now exited (join returns immediately).
     reapRetiredWorkers();
 
-    // One reading for both, or a tick in between would look like a jump.
-    const Timecode    currentTime    = m_timeline->getCurrentTime();
-    const int64_t     playedUs       = currentTime - m_timeline->getJumpedTime();
+    const auto [currentTime, playedUs] = m_timeline->getPlayhead();
     const FrameNumber currentTLFrame = m_timeline->timeToFrame(currentTime);
     const double tlFPS = m_timeline->getFrameRate() > 0.0
         ? m_timeline->getFrameRate() : 30.0;
@@ -316,7 +320,10 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         worker->mixSource.active.store(
             shouldOutput && !m_timeline->isSeekSyncGated());
 
-        if (!shouldSteer) continue;
+        if (!shouldSteer) {
+            forgetSteerPoint(*worker);
+            continue;
+        }
 
         if (effectivePlaybackLength(clip) <= 0) continue;
         const MappedMediaFrame m = mapClipToMediaFrame(clip, phase, window.realEnd,
@@ -413,9 +420,7 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
     ZoneScopedN("AudioSystem::tickFromSnapshot");
     if (!m_timeline || !m_audioEngine) return;
 
-    // One reading for both, or a tick in between would look like a jump.
-    const Timecode    currentTime    = m_timeline->getCurrentTime();
-    const int64_t     playedUs       = currentTime - m_timeline->getJumpedTime();
+    const auto [currentTime, playedUs] = m_timeline->getPlayhead();
     const FrameNumber currentTLFrame = m_timeline->timeToFrame(currentTime);
     const double tlFPS = m_timeline->getFrameRate() > 0.0
         ? m_timeline->getFrameRate() : 30.0;
@@ -456,7 +461,10 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         const bool shouldOutput = (inWindow && playing) || inContinuation;
         worker->mixSource.active.store(shouldOutput && !seekSyncGated);
 
-        if (!inWindow && !inContinuation) continue;
+        if (!inWindow && !inContinuation) {
+            forgetSteerPoint(*worker);
+            continue;
+        }
 
         // Media-frame mapping via the shared catalog math (identical to what
         // buildRenderFrame displays).

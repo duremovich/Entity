@@ -31,7 +31,7 @@ bool CommandDispatcher::worksInPrecomp(const Command& command) {
     // remote control, which a precomp doesn't have.
     static const std::unordered_set<std::string_view> kNames{
         "SelectClip", "DeselectAll", "SplitClip", "DuplicateClip", "DeleteClip", "DeleteClips",
-        "CopyClip", "CutClip", "PasteClip", "SetClipMedia", "ImportVideo", "MoveLayers",
+        "CopyClip", "CutClip", "PasteClip", "SetClipMedia", "SetClipsMedia", "ImportVideo", "MoveLayers",
         "AddTrack", "DeleteTrack", "RenameTrack", "EditProperties", "SetTimelineDuration",
         "SetClipBlendMode", "SetClipOpacity", "SetClipRotation", "SetClipScale", "SetScaleLock",
         "SetClipPlaybackMode", "SetClipFramerate", "SetClipDuration", "SetLayerStartFrame",
@@ -374,6 +374,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("CutClip", CutClipCommand::fromJson);
     registerFactory("PasteClip", PasteClipCommand::fromJson);
     registerFactory("SetClipMedia", SetClipMediaCommand::fromJson);
+    registerFactory("SetClipsMedia", SetClipsMediaCommand::fromJson);
 
     // Media commands
     registerFactory("ImportVideo", ImportVideoCommand::fromJson);

@@ -148,4 +148,13 @@ std::string toLogicalPath(std::string_view storedPath) {
     return out;
 }
 
+std::string versionTagOf(std::string_view storedPath) {
+    const std::size_t slash = storedPath.find_last_of("/\\");
+    std::string_view  name  = slash == std::string_view::npos ? storedPath
+                                                              : storedPath.substr(slash + 1);
+    const std::size_t dot = name.find_last_of('.');
+    if (dot != std::string_view::npos) name = name.substr(0, dot);
+    return parseVersion(name).tag;
+}
+
 }  // namespace entity

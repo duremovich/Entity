@@ -321,17 +321,14 @@ Result HAPDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) 
         return Result::DecoderError;
     }
 
-    // HapM multi-image (YCoCg + BC4 alpha) isn't fully wired through the
-    // renderer yet — it needs a second texture slot for the alpha plane.
-    // For now, play the color plane and drop alpha. TODO when any user
-    // actually hits this path.
-    if (hap.alphaFormat != HapPixelFormat::Unknown) {
-        static bool warned = false;
-        if (!warned) {
-            std::cerr << "HAPDecoder: HapM second (alpha) plane not yet supported — "
-                         "color plane only" << std::endl;
-            warned = true;
-        }
+    // Hap Q Alpha (HapM): the alpha plane goes behind the colour.
+    const bool separateAlpha =
+        hap.alphaFormat == HapPixelFormat::BC4_UNORM &&
+        hap.colorSpace == HapColorSpace::YCoCg_scaled &&
+        hap.alphaData.size() ==
+            DecodedFrame::bytesFor(m_width, m_height, TextureFormat::BC4_UNORM);
+    if (separateAlpha) {
+        hap.textureData.insert(hap.textureData.end(), hap.alphaData.begin(), hap.alphaData.end());
     }
 
     outFrame.cpuData = std::move(hap.textureData);
@@ -349,6 +346,11 @@ Result HAPDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) 
     outFrame.premultiplied = !(hap.colorSpace == HapColorSpace::RGB &&
                                (outFrame.format == TextureFormat::BC3_UNORM ||
                                 outFrame.format == TextureFormat::BC7_UNORM));
+    if (separateAlpha) {
+        outFrame.format        = TextureFormat::BC3_BC4_UNORM;
+        outFrame.colorSpace    = TextureColorSpace::YCoCg_scaled_alpha;
+        outFrame.premultiplied = false;
+    }
     outFrame.valid.store(true, std::memory_order_release);
     return Result::Success;
 #else

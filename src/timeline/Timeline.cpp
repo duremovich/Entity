@@ -42,8 +42,14 @@ void Timeline::setSeekSyncGate(bool v) {
 }
 
 void Timeline::jumpTo(Timecode time) {
-    const Timecode from = m_currentTime.exchange(time, std::memory_order_relaxed);
-    m_jumped.fetch_add(time - from, std::memory_order_relaxed);
+    const std::lock_guard lock(m_jumpMutex);
+    m_jumped += time - m_currentTime.exchange(time, std::memory_order_relaxed);
+}
+
+Timeline::Playhead Timeline::getPlayhead() const {
+    const std::lock_guard lock(m_jumpMutex);
+    const Timecode        time = getCurrentTime();
+    return {time, time - m_jumped};
 }
 
 void Timeline::update(double deltaTime) {

@@ -47,6 +47,9 @@ cbuffer LayerConstants : register(b0) {
 // Texture colour-space enumeration (must match C++ TextureColorSpace enum)
 #define COLOR_SPACE_LINEAR        0
 #define COLOR_SPACE_YCOCG_SCALED  1
+#define COLOR_SPACE_YCOCG_SCALED_ALPHA  2  // alpha in g_alphaPlane (HAP Q Alpha)
+
+Texture2D g_alphaPlane : register(t0, space1);
 
 // Decode HAP Q's scaled-YCoCg sample into linear RGB. The packing per the
 // Vidvox HAP spec:
@@ -56,8 +59,8 @@ cbuffer LayerConstants : register(b0) {
 //   .b    = (scale - 1.0) / 31.875  -> stored 5-bit dynamic-range factor
 // Scale-up is the inverse: scale = b * 255/8 + 1 ; chroma is divided by it.
 // Final: rgb = matrixYCoCgToRGB(Y, Co, Cg). Output alpha is whatever the
-// caller wants (1.0 if no separate alpha plane; otherwise sampled separately
-// from a second BC4 texture for HapM — not yet wired here).
+// caller wants (1.0 if no separate alpha plane; sampleLayerTexture reads the
+// second texture of HapM).
 float4 decodeHapQ(float4 sampled) {
     const float4 offsets = float4(-0.50196078431373, -0.50196078431373, 0.0, 0.0);
     sampled += offsets;
@@ -89,8 +92,9 @@ float4 decodeHapQ(float4 sampled) {
 // so the offline .cso is identical to the pre-C.12 behaviour.
 float4 sampleLayerTexture(Texture2D tex, SamplerState samp, float2 uv) {
     float4 raw = tex.Sample(samp, uv);
-    if (colorSpace == COLOR_SPACE_YCOCG_SCALED) {
+    if (colorSpace == COLOR_SPACE_YCOCG_SCALED || colorSpace == COLOR_SPACE_YCOCG_SCALED_ALPHA) {
         raw = decodeHapQ(raw);
+        if (colorSpace == COLOR_SPACE_YCOCG_SCALED_ALPHA) raw.a = g_alphaPlane.Sample(samp, uv).r;
     } else if (sourcePremultiplied != 0) {
         // Undo the multiply first: the OCIO transform can be nonlinear, so it
         // must see the actual colour. Filtering already happened, on

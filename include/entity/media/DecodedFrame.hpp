@@ -183,6 +183,9 @@ struct DecodedFrame {
                 const size_t by = (h + 3) / 4;
                 return bx * by * 8;
             }
+            case TextureFormat::BC3_BC4_UNORM:
+                return bytesFor(w, h, TextureFormat::BC3_UNORM) +
+                       bytesFor(w, h, TextureFormat::BC4_UNORM);
             case TextureFormat::BC3_UNORM:
             case TextureFormat::BC6H_UF16:
             case TextureFormat::BC6H_SF16:

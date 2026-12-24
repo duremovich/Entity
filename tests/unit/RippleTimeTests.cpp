@@ -398,7 +398,7 @@ TEST(TimelinePlay, TimeBeforePlayDoesNotCount) {
 TEST(TimelinePlay, JumpsAreToldFromPlayback) {
     entt::registry registry;
     Timeline       timeline(registry);
-    const auto played = [&] { return timeline.getCurrentTime() - timeline.getJumpedTime(); };
+    const auto played = [&] { return timeline.getPlayhead().played; };
     timeline.seek(2'000'000);
     EXPECT_EQ(played(), 0);
     timeline.play();

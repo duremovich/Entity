@@ -341,6 +341,9 @@ public:
      */
     const MediaLibraryEntry* findLatestInGroup(const std::string& storedPath) const;
 
+    /** The versions of a media file that are on disk, the newest first. */
+    std::vector<const MediaLibraryEntry*> versionsOf(const std::string& storedPath) const;
+
     /**
      * Remove the entry. Caller is responsible for any in-flight transcode
      * worker.

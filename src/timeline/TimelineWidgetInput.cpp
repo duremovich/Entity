@@ -8,6 +8,7 @@
 
 #include "entity/core/PathUtf8.hpp"
 #include "entity/timeline/TimelineWidget.hpp"
+#include "entity/ui/VersionMenu.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/timeline/CueTag.hpp"
 #include "entity/command/CommandDispatcher.hpp"
@@ -1859,6 +1860,22 @@ void TimelineWidget::handleContextMenus() {
                 m_pendingChangeMediaClip = m_rightClickedClip;
                 m_openChangeMediaPopup = true;
                 m_changeMediaFilterBuf[0] = '\0';
+            }
+
+            const Clip* const menuClip = registry.try_get<Clip>(m_rightClickedClip);
+            const ProjectManager* const library =
+                m_engine ? m_engine->getProjectManager() : nullptr;
+            if (menuClip && hasIdx && library) {
+                const auto versions = library->versionsOf(menuClip->filepath);
+                const bool pinned   = !versionTagOf(menuClip->filepath).empty();
+                if ((versions.size() > 1 || pinned) && ImGui::BeginMenu("Version")) {
+                    if (const auto path = versionMenuItems(versions, menuClip->filepath);
+                        path && m_commandDispatcher) {
+                        m_commandDispatcher->enqueue(std::make_unique<SetClipMediaCommand>(
+                            idx->first, idx->second, *path));
+                    }
+                    ImGui::EndMenu();
+                }
             }
 
             // Route to... submenu — all routing kinds (Direct / Tiled /

@@ -6,6 +6,7 @@
 
 #include "entity/core/PathUtf8.hpp"
 #include "entity/ui/PropertyWindow.hpp"
+#include "entity/ui/VersionMenu.hpp"
 #include "entity/ui/MathInput.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/timeline/CueTag.hpp"
@@ -779,8 +780,10 @@ void PropertyWindow::renderPlaybackSection() {
                            return a.display < b.display;
                        });
 
-            // Preview = leaf of current clip filepath, or "(none)".
-            std::string previewLabel = "(none)";
+            // A clip that follows the latest version has a name no file has.
+            std::string previewLabel = clip->filepath.empty()
+                ? std::string("(none)")
+                : entity::pathToUtf8(entity::utf8ToPath(clip->filepath).filename());
             for (const auto& p : picks) {
                 if (p.path == clip->filepath) {
                     previewLabel = p.display;
@@ -850,6 +853,29 @@ void PropertyWindow::renderPlaybackSection() {
                 }
                 ImGui::EndChild();
 
+                ImGui::EndCombo();
+            }
+        }
+    }
+
+    // #29: stay on one version of the file, or follow the latest.
+    if (m_engine && m_engine->getProjectManager()) {
+        const auto versions = m_engine->getProjectManager()->versionsOf(clip->filepath);
+        const std::string pinned   = versionTagOf(clip->filepath);
+        if (versions.size() > 1 || !pinned.empty()) {
+            ImGui::Text("Version");
+            std::string now = "v" + pinned;
+            if (pinned.empty()) {
+                const std::string newest = versionTagOf(versions.front()->originalPath);
+                now = newest.empty() ? "Latest" : "Latest (v" + newest + ")";
+            }
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##clipVersion", now.c_str())) {
+                if (const auto path = versionMenuItems(versions, clip->filepath)) {
+                    if (auto idx = findClipIndices(m_timeline, selectedClip); idx && m_dispatcher) {
+                        enqueue(std::make_unique<SetClipMediaCommand>(idx->first, idx->second, *path));
+                    }
+                }
                 ImGui::EndCombo();
             }
         }

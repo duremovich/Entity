@@ -2646,7 +2646,7 @@ Result D3D12Renderer::createTexturedRootSignature() {
     // [1] Descriptor table for texture SRV (t0)
     // Static sampler for texture sampling
 
-    D3D12_ROOT_PARAMETER rootParameters[2] = {};
+    D3D12_ROOT_PARAMETER rootParameters[3] = {};
 
     // Parameter 0: Root constants (not CBV - ensures each draw gets its own values)
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -2668,6 +2668,17 @@ Result D3D12Renderer::createTexturedRootSignature() {
     rootParameters[1].DescriptorTable.pDescriptorRanges = &descriptorRange;
     rootParameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // Parameter 2: the alpha plane of HAP Q Alpha (t0, space1 in common.hlsli)
+    D3D12_DESCRIPTOR_RANGE alphaRange = {};
+    alphaRange.RangeType          = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    alphaRange.NumDescriptors     = 1;
+    alphaRange.BaseShaderRegister = 0;
+    alphaRange.RegisterSpace      = 1;
+    rootParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rootParameters[2].DescriptorTable.NumDescriptorRanges = 1;
+    rootParameters[2].DescriptorTable.pDescriptorRanges   = &alphaRange;
+    rootParameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     // Static sampler for texture sampling
     D3D12_STATIC_SAMPLER_DESC staticSampler = {};
     staticSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2686,7 +2697,7 @@ Result D3D12Renderer::createTexturedRootSignature() {
 
     // Define root signature
     D3D12_ROOT_SIGNATURE_DESC rootSignatureDesc = {};
-    rootSignatureDesc.NumParameters = 2;
+    rootSignatureDesc.NumParameters = 3;
     rootSignatureDesc.pParameters = rootParameters;
     rootSignatureDesc.NumStaticSamplers = 1;
     rootSignatureDesc.pStaticSamplers = &staticSampler;
@@ -2867,7 +2878,7 @@ Result D3D12Renderer::createTexturedPipelineState() {
 // as the textured root sig, but exposes two SRV descriptor tables instead of
 // one (t0 = fg clip texture, t1 = compose-target snapshot for read-back).
 Result D3D12Renderer::createBlendRootSignature() {
-    D3D12_ROOT_PARAMETER rootParameters[3] = {};
+    D3D12_ROOT_PARAMETER rootParameters[4] = {};
 
     // [0] Root constants (b0) — LayerConstants, 28 dwords (M3 ADR-0021)
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -2902,6 +2913,17 @@ Result D3D12Renderer::createBlendRootSignature() {
     rootParameters[2].DescriptorTable.pDescriptorRanges = &bgRange;
     rootParameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // Parameter 3: the alpha plane of HAP Q Alpha (t0, space1 in common.hlsli)
+    D3D12_DESCRIPTOR_RANGE alphaRange = {};
+    alphaRange.RangeType          = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    alphaRange.NumDescriptors     = 1;
+    alphaRange.BaseShaderRegister = 0;
+    alphaRange.RegisterSpace      = 1;
+    rootParameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rootParameters[3].DescriptorTable.NumDescriptorRanges = 1;
+    rootParameters[3].DescriptorTable.pDescriptorRanges   = &alphaRange;
+    rootParameters[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     // Same static sampler (s0) as the textured pipeline.
     D3D12_STATIC_SAMPLER_DESC staticSampler = {};
     staticSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2917,7 +2939,7 @@ Result D3D12Renderer::createBlendRootSignature() {
     staticSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC rootSignatureDesc = {};
-    rootSignatureDesc.NumParameters = 3;
+    rootSignatureDesc.NumParameters = 4;
     rootSignatureDesc.pParameters = rootParameters;
     rootSignatureDesc.NumStaticSamplers = 1;
     rootSignatureDesc.pStaticSamplers = &staticSampler;
@@ -3058,6 +3080,14 @@ bool D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     constants.sourcePremultiplied = source.premultiplied ? 1u : 0u;
     constants.uvRect = uvRect;  // ADR-0021 M3 Tiled source crop; identity = pre-M3 behavior
 
+    // Where the uploader puts the alpha plane. Without one the shader doesn't read
+    // it, but something has to be bound.
+    D3D12_GPU_DESCRIPTOR_HANDLE alphaSrv = textureSrv;
+    if (source.colorSpace == TextureColorSpace::YCoCg_scaled_alpha) {
+        alphaSrv.ptr += UINT64{DescriptorHeapLayout::VIDEO_ALPHA_BASE -
+                               DescriptorHeapLayout::VIDEO_TEXTURE_BASE} * m_srvDescriptorSize;
+    }
+
     // Ensure the shader-visible heap is bound regardless of which path we take.
     if (tl_currentDescriptorHeap != m_imguiSrvHeap.Get()) {
         ID3D12DescriptorHeap* heaps[] = { m_imguiSrvHeap.Get() };
@@ -3125,6 +3155,7 @@ bool D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
         tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 28, &constants, 0);
         tl_activeCmdList->SetGraphicsRootDescriptorTable(1, textureSrv);            // fg (t0)
         tl_activeCmdList->SetGraphicsRootDescriptorTable(2, target.snapshotSrvHandle); // bg (t1)
+        tl_activeCmdList->SetGraphicsRootDescriptorTable(3, alphaSrv);
 
         tl_activeCmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         tl_activeCmdList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
@@ -3163,6 +3194,7 @@ bool D3D12Renderer::drawTexturedQuad(D3D12_GPU_DESCRIPTOR_HANDLE textureSrv,
     tl_activeCmdList->SetGraphicsRootSignature(m_texturedRootSignature.Get());
     tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 28, &constants, 0);
     tl_activeCmdList->SetGraphicsRootDescriptorTable(1, textureSrv);
+    tl_activeCmdList->SetGraphicsRootDescriptorTable(2, alphaSrv);
 
     // NOTE: Don't override viewport/scissor - caller (beginComposeTarget or beginShowFrame) sets these
     // This allows drawTexturedQuad to work correctly with both main window and offscreen targets
@@ -6183,6 +6215,13 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     psoDesc.SampleDesc.Count                      = 1;
 
     hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_meshTriPipelineState));
+    if (FAILED(hr) && m_activeDisplayProcessor) {  // as in createStageMeshPSO
+        std::cerr << "[MeshTri] no display transform\n";
+        ps = displayPixelShader(nullptr, {}, L"shaders/mesh_triangle_ps.cso");
+        if (!ps) return false;
+        psoDesc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_meshTriPipelineState));
+    }
     if (FAILED(hr)) {
         std::cerr << "[MeshTri] CreateGraphicsPipelineState hr=0x" << std::hex << hr << "\n";
         return false;
@@ -6843,10 +6882,15 @@ void D3D12Renderer::beginPicture(ImDrawList* list, bool layer) {
     if (!kind.pipeline && (kind.failed || !createPicturePSO(kind))) return;  // plain ImGui
     kind.renderer = this;
     list->AddCallback(&D3D12Renderer::bindPicture, &kind);
+    // The shader ignores the texture's alpha, which is what smooths these.
+    list->Flags &= ~ImDrawListFlags_AntiAliasedLinesUseTex;
 }
 
 void D3D12Renderer::endPicture(ImDrawList* list) {
     list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+    if (ImGui::GetStyle().AntiAliasedLinesUseTex) {
+        list->Flags |= ImDrawListFlags_AntiAliasedLinesUseTex;
+    }
 }
 
 // =============================================================================
@@ -6967,6 +7011,15 @@ bool D3D12Renderer::createStageMeshPSO() {
     psoDesc.SampleDesc.Count                 = 1;
 
     hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_stageMeshPipelineState));
+    if (FAILED(hr) && m_activeDisplayProcessor) {
+        // A display transform that needs lookup textures compiles, but they are
+        // not in this root signature. Plain gamma beats an empty stage.
+        std::cerr << "[StageMesh] no display transform\n";
+        ps = displayPixelShader(nullptr, {}, L"shaders/stage_mesh_ps.cso");
+        if (!ps) return false;
+        psoDesc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        hr = m_gpu->device()->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_stageMeshPipelineState));
+    }
     if (FAILED(hr)) {
         std::cerr << "[StageMesh] CreateGraphicsPipelineState hr=0x" << std::hex << hr << "\n";
         return false;

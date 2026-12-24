@@ -881,6 +881,17 @@ set_tests_properties(integration_audio_paused_seek_preroll PROPERTIES
     TIMEOUT 30
 )
 
+add_test(
+    NAME integration_audio_reentry_seek
+    COMMAND $<TARGET_FILE:EntityMediaEditor>
+            --headless --script ${CMAKE_SOURCE_DIR}/scripts/integration/audio_reentry_seek.json
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(integration_audio_reentry_seek PROPERTIES
+    LABELS "integration"
+    TIMEOUT 30
+)
+
 # ADR-0028 loopback OSC remote-layer test: patches a Muncher layer, drives
 # opacity via UDP while the editor runs headless, and asserts the
 # RemoteControlStore overlay applies the correct opacity at two points

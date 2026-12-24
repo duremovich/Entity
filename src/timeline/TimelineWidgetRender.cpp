@@ -7,6 +7,7 @@
  */
 
 #include "entity/timeline/TimelineWidget.hpp"
+#include "entity/project/MediaVersioning.hpp"
 #include "entity/timeline/CueTag.hpp"
 #include "entity/ui/MathInput.hpp"
 #include "entity/command/CommandDispatcher.hpp"
@@ -1128,8 +1129,17 @@ float TimelineWidget::renderClip(entt::entity clipEntity, int trackIndex, ImVec2
         drawList->AddRectFilled(clipMin, clipMax, IM_COL32(60, 20, 20, 170), 3.0f);
     }
 
+    // A pin: this clip stays on its version when a newer one arrives.
+    const bool pinned = !versionTagOf(clip->filepath).empty() && clipMax.x - clipMin.x > 24.0f;
+    if (pinned) {
+        const ImU32  color = IM_COL32(255, 215, 90, 255);
+        const ImVec2 head(clipMax.x - 9.0f, clipMin.y + 8.0f);
+        drawList->AddCircleFilled(head, 3.5f, color);
+        drawList->AddLine(ImVec2(head.x, head.y + 3.0f), ImVec2(head.x, head.y + 10.0f), color, 1.5f);
+    }
+
     constexpr float kLabelPaddingPx = 5.0f;
-    constexpr float kLabelRightPadPx = 4.0f;
+    const float     kLabelRightPadPx = pinned ? 17.0f : 4.0f;
     float availableWidth = (clipMax.x - clipMin.x) - kLabelPaddingPx - kLabelRightPadPx;
     if (availableWidth > 0.0f) {
         ImVec2 fullSize = ImGui::CalcTextSize(filename.c_str());

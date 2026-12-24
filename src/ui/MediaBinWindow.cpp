@@ -1,5 +1,7 @@
 #include "entity/core/PathUtf8.hpp"
 #include "entity/ui/MediaBinWindow.hpp"
+#include "entity/ui/VersionMenu.hpp"
+#include "entity/command/Commands.hpp"
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/command/PrecompCommands.hpp"
 #include "entity/precomp/PrecompLibrary.hpp"
@@ -417,23 +419,13 @@ void MediaBinWindow::renderPendingImportModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(btnWidth, 0))) {
-            // Cancel = behave as "Use source as-is + Link" with no
-            // remember. Nothing gets copied or transcoded; if the source
-            // is reachable the clip still lands on the timeline. If the
-            // user wanted to truly cancel we'd need to drop the import
-            // entirely — leave that as a follow-up.
-            m_engine->resolvePendingImport(
-                Engine::ImportMode::Link, /*subfolder*/ "",
-                /*transcode*/ false,
-                /*rememberStorage*/ false, /*rememberTranscode*/ false);
+            m_engine->cancelPendingImport();
             m_modalLastFilepath.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     } else if (pending && m_modalLastFilepath == pending->sourceFilePath) {
-        // Popup dismissed externally (e.g. ESC). Match Cancel behavior.
-        m_engine->resolvePendingImport(
-            Engine::ImportMode::Link, "", false, false, false);
+        m_engine->cancelPendingImport();  // Esc
         m_modalLastFilepath.clear();
     }
 }
@@ -860,6 +852,26 @@ void MediaBinWindow::render() {
                                 "want it back.",
                                 entry.archivedOriginal.c_str());
                         }
+                    }
+                }
+
+                if (group.members.size() > 1) {
+                    Timeline* timeline = m_engine->editTimeline();
+                    std::vector<std::pair<int, int>> clips;
+                    for (entt::entity e : timeline->getSelectedClips()) {
+                        const auto* clip = m_engine->getRegistry().try_get<Clip>(e);
+                        if (!clip || groupKeyOf(clip->filepath) != group.groupKey) continue;
+                        if (const auto at = timeline->clipIndices(e); at.first >= 0) clips.push_back(at);
+                    }
+                    ImGui::Separator();
+                    if (ImGui::BeginMenu("Pin selected clips to", !clips.empty())) {
+                        const auto versions =
+                            m_engine->getProjectManager()->versionsOf(group.primary->originalPath);
+                        if (const auto path = versionMenuItems(versions, "")) {
+                            m_engine->getCommandDispatcher()->enqueue(
+                                std::make_unique<SetClipsMediaCommand>(clips, *path));
+                        }
+                        ImGui::EndMenu();
                     }
                 }
 

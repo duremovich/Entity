@@ -365,6 +365,31 @@ private:
     bool         m_prevHasAlpha{false};
 };
 
+/**
+ * SetClipMedia for several clips in one undo step, e.g. to pin the selection to a
+ * version of its file, or let it follow the latest again.
+ *
+ * JSON: { "type": "SetClipsMedia", "clips": [[0, 0], [1, 2]],
+ *         "filepath": "content/intro_v06.mov" }
+ */
+class SetClipsMediaCommand : public UndoableCommand {
+public:
+    SetClipsMediaCommand(std::vector<std::pair<int, int>> clips, std::string filepath);
+
+    bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    const char* getTypeName() const override { return "SetClipsMedia"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::vector<std::pair<int, int>>                  m_clips;
+    std::string                                       m_filepath;
+    std::vector<std::unique_ptr<SetClipMediaCommand>> m_steps;
+    std::vector<std::size_t>                          m_done;
+};
+
 class DeleteClipCommand : public UndoableCommand {
 public:
     // Delete selected clip (default)
@@ -5007,10 +5032,12 @@ private:
  * Use after WaitSeconds so the device has had real time to accumulate frames.
  *
  * JSON: {"type":"AssertAudioCaptureRms","minRms":0.01}
+ * Silence: {"type":"AssertAudioCaptureRms","minRms":-1,"maxRms":0.0001}
  */
 class AssertAudioCaptureRmsCommand : public Command {
 public:
-    explicit AssertAudioCaptureRmsCommand(float minRms) : m_minRms(minRms) {}
+    explicit AssertAudioCaptureRmsCommand(float minRms, float maxRms = 10.0f)
+        : m_minRms(minRms), m_maxRms(maxRms) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "AssertAudioCaptureRms"; }
@@ -5021,6 +5048,7 @@ public:
 
 private:
     float m_minRms;
+    float m_maxRms;
 };
 
 /**

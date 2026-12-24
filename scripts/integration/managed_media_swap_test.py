@@ -160,6 +160,40 @@ def main() -> None:
     check((SHOW / "content" / "still.png").read_bytes() == still, "the still is untouched")
     check(not (ARCHIVE.parent / "still.png").exists(), "and was not archived")
 
+    versions(editor)
+
+
+def versions(editor: Path) -> None:
+    """A clip follows the latest version of its file, unless it is pinned (#29)."""
+    shutil.rmtree(SHOW)
+    write_project()
+    content = SHOW / "content"
+    # v1 has no sound, v2 is the tone: what plays can be heard.
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(SOURCE), "-an", "-c", "copy",
+                    str(content / "tone_v1.mov")], check=True)
+    MEDIA.rename(WORK / "tone_v2.mov")
+    project = json.loads(PROJECT.read_text(encoding="utf-8"))
+    project["mediaLibrary"][0]["originalPath"] = "content/tone_v1.mov"
+    clip = project["tracks"][0]["layers"][0]
+    clip.update(mediaStartFrame=20, mediaOutFrame=140)
+    PROJECT.write_text(json.dumps(project), encoding="utf-8")
+    silent = [*PLAYS[:-1], {"type": "AssertAudioCaptureRms", "minRms": -1, "maxRms": 0.0001}]
+
+    def pin(path: str) -> dict:
+        return {"type": "SetClipsMedia", "clips": [[0, 0]], "filepath": path}
+
+    lands = threading.Timer(4.0, lambda: shutil.copy(WORK / "tone_v2.mov", content / "tone_v2.mov"))
+    lands.start()
+    run(editor, "a new version lands", [
+        *silent, {"type": "WaitSeconds", "count": 9.0}, *PLAYS, SAVED,
+        pin("content/tone_v1.mov"), *silent, UNSAVED, {"type": "SaveProject"},
+        {"type": "Undo"}, *PLAYS, {"type": "Redo"}, *silent])
+    lands.join()
+    check(saved_clip()["filepath"] == "content/tone_v1.mov", "the pin is saved")
+    check((saved_clip()["mediaStartFrame"], saved_clip()["mediaOutFrame"]) == (20, 140),
+          "another version keeps the in and out points")
+    run(editor, "pinned after loading", [*silent, pin("content/tone.mov"), *PLAYS])
+
 
 if __name__ == "__main__":
     main()

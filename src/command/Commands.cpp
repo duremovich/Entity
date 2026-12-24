@@ -1,5 +1,6 @@
 #include "entity/core/PathUtf8.hpp"
 #include "entity/command/Commands.hpp"
+#include "entity/project/MediaVersioning.hpp"
 #include "entity/audio/AudioMixer.hpp"
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/core/Engine.hpp"
@@ -8313,6 +8314,11 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     // totalMediaFrames, so clipFromCatalog reconstructs a Clip with
     // totalMediaFrames=0, and effectivePlaybackLength falls back to 1 —
     // every frame maps to source frame 0 ("frozen on first frame").
+    // Another version of the same file keeps the in and out points.
+    const bool sameMedia = groupKeyOf(clip->filepath) == groupKeyOf(m_filepath) &&
+                           std::abs(clip->framerate - newDecoder->getFrameRate()) < 0.001;
+    const FrameNumber oldIn = clip->mediaStartFrame, oldOut = clip->mediaOutFrame,
+                      oldLead = clip->leadFrames, oldTotal = clip->totalMediaFrames;
     clip->filepath         = m_filepath;
     clip->mediaType        = mediaType;
     clip->width            = newDecoder->getWidth();
@@ -8324,6 +8330,12 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     clip->leadFrames       = 0;
     clip->mediaOutFrame    = clip->totalMediaFrames > 0
         ? clip->totalMediaFrames - 1 : -1;
+    if (sameMedia && oldIn < clip->totalMediaFrames) {
+        clip->mediaStartFrame = oldIn;
+        clip->leadFrames      = oldLead;
+        const bool toTheEnd   = oldOut < 0 || oldOut >= oldTotal - 1;
+        if (!toTheEnd) clip->mediaOutFrame = std::clamp(oldOut, oldIn, clip->mediaOutFrame);
+    }
     clip->decoding         = false;
 
     // Hand the freshly-opened decoder to ClipDecodeState. The old
@@ -8432,6 +8444,41 @@ nlohmann::json SetClipMediaCommand::toJson() const {
 
 std::string SetClipMediaCommand::getDescription() const {
     return "Set clip media: " + m_filepath;
+}
+
+SetClipsMediaCommand::SetClipsMediaCommand(std::vector<std::pair<int, int>> clips,
+                                           std::string filepath)
+    : m_clips(std::move(clips)), m_filepath(std::move(filepath)) {
+    for (const auto& [track, clip] : m_clips) {
+        m_steps.push_back(std::make_unique<SetClipMediaCommand>(track, clip, m_filepath));
+    }
+}
+
+bool SetClipsMediaCommand::execute(Engine& engine) {
+    m_done.clear();
+    for (std::size_t i = 0; i < m_steps.size(); ++i) {
+        if (m_steps[i]->execute(engine)) m_done.push_back(i);
+    }
+    return !m_done.empty();
+}
+
+bool SetClipsMediaCommand::undo(Engine& engine) {
+    bool any = false;
+    for (auto i = m_done.rbegin(); i != m_done.rend(); ++i) any |= m_steps[*i]->undo(engine);
+    return any;
+}
+
+nlohmann::json SetClipsMediaCommand::toJson() const {
+    return {{"type", "SetClipsMedia"}, {"clips", m_clips}, {"filepath", m_filepath}};
+}
+
+std::string SetClipsMediaCommand::getDescription() const {
+    return "Set media of " + std::to_string(m_clips.size()) + " clips: " + m_filepath;
+}
+
+CommandPtr SetClipsMediaCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetClipsMediaCommand>(
+        j.at("clips").get<std::vector<std::pair<int, int>>>(), j.value("filepath", std::string{}));
 }
 
 CommandPtr SetClipMediaCommand::fromJson(const nlohmann::json& j) {
@@ -9467,9 +9514,9 @@ bool AssertAudioCaptureRmsCommand::execute(Engine& engine) {
     }
     const auto buf = lb->capturedCopy();
     const float rms = captureRms(buf);
-    if (rms <= m_minRms) {
+    if (rms <= m_minRms || rms > m_maxRms) {
         std::cerr << "[AssertAudioCaptureRms] RMS " << rms
-                  << " <= required " << m_minRms
+                  << " is not between " << m_minRms << " and " << m_maxRms
                   << " (" << buf.size() << " samples captured)\n";
         return false;
     }
@@ -9477,7 +9524,7 @@ bool AssertAudioCaptureRmsCommand::execute(Engine& engine) {
 }
 
 nlohmann::json AssertAudioCaptureRmsCommand::toJson() const {
-    return {{"type", "AssertAudioCaptureRms"}, {"minRms", m_minRms}};
+    return {{"type", "AssertAudioCaptureRms"}, {"minRms", m_minRms}, {"maxRms", m_maxRms}};
 }
 
 std::string AssertAudioCaptureRmsCommand::getDescription() const {
@@ -9486,7 +9533,7 @@ std::string AssertAudioCaptureRmsCommand::getDescription() const {
 
 CommandPtr AssertAudioCaptureRmsCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertAudioCaptureRmsCommand>(
-        j.value("minRms", 0.01f));
+        j.value("minRms", 0.01f), j.value("maxRms", 10.0f));
 }
 
 bool AssertAudioCaptureGoertzelCommand::execute(Engine& engine) {
@@ -9793,8 +9840,8 @@ bool AssignScreenToDisplayCommand::execute(Engine& engine) {
         createdNow = true;
     }
 
-    // Capture undo state before mutating (only on first execute).
-    if (!m_executed) {
+    // Before changing it. On redo too: the output may be a new one.
+    {
         m_outputEntity  = outputEntity;
         m_createdOutput = createdNow;
         if (!createdNow) {

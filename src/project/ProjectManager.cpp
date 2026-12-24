@@ -610,6 +610,19 @@ ProjectManager::findLatestInGroup(const std::string& storedPath) const {
     return best;
 }
 
+std::vector<const ProjectManager::MediaLibraryEntry*>
+ProjectManager::versionsOf(const std::string& storedPath) const {
+    std::vector<const MediaLibraryEntry*> out;
+    const std::string group = groupKeyOf(storedPath);
+    for (const auto& e : m_loadedMediaFiles) {
+        if (!e.missingOnDisk && groupKeyOf(e.originalPath) == group) out.push_back(&e);
+    }
+    std::stable_sort(out.begin(), out.end(), [](const auto* a, const auto* b) {
+        return compareVersionTags(versionTagOf(a->originalPath), versionTagOf(b->originalPath)) > 0;
+    });
+    return out;
+}
+
 void ProjectManager::markMissingMedia() {
     for (auto& e : m_loadedMediaFiles) {
         if (e.pathKind != PathKind::Managed) continue;

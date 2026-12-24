@@ -110,9 +110,12 @@ public:
     void seek(Timecode time);
 
     // Time getters
-    // How far everything but playback has moved the playhead, all told. Two
-    // positions, each less this, differ by what was played in between.
-    Timecode getJumpedTime() const { return m_jumped.load(std::memory_order_relaxed); }
+    struct Playhead {
+        Timecode time;
+        Timecode played;  // two of these differ by what was played in between, without the jumps
+    };
+    // Both from the same moment.
+    Playhead getPlayhead() const;
     Timecode getCurrentTime() const { return m_currentTime.load(std::memory_order_relaxed); }
     Timecode getDuration() const { return m_duration.load(std::memory_order_relaxed); }
     PlaybackState getPlaybackState() const { return m_playbackState.load(); }
@@ -691,7 +694,8 @@ private:
     std::atomic<bool>    m_seekSyncGate{false};         // Set by play() (Phase 4); released by SeekSyncController when all audio workers are primed
     std::atomic<int64_t> m_seekSyncEngageTimeNs{0};    // Steady-clock ns at last gate engage (for controller timeout)
     std::atomic<int64_t> m_startedNs{0};   // Play, or the gate opening after it
-    std::atomic<Timecode> m_jumped{0};
+    Timecode           m_jumped{0};  // how far everything but playback has moved the playhead
+    mutable std::mutex m_jumpMutex;  // m_jumped, together with the jump itself
     // Every move of the playhead that is not playback.
     void jumpTo(Timecode time);
     double m_frameRate{30.0};

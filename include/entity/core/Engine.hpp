@@ -11,6 +11,7 @@
 #include "entity/ui/NoticeCenter.hpp"
 #include <entt/entt.hpp>
 #include <atomic>
+#include <deque>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -638,6 +639,8 @@ public:
                                bool transcode,
                                bool rememberStorage,
                                bool rememberTranscode);
+    /** Don't import this one after all. */
+    void cancelPendingImport();
 
     // --- Pending media duplicate (file-already-exists prompt) -----------
     //
@@ -695,6 +698,7 @@ public:
     void resolvePendingObjectImport(ImportMode mode,
                                     const std::string& subfolder,
                                     bool rememberStorage);
+    void cancelPendingObjectImport();
 
     // --- Pending object duplicate (file-already-exists prompt) ----------
     //
@@ -868,6 +872,8 @@ public:
 
     /** Open the media of these clips (again), with all that a clip needs to show it. */
     void reopenClips(const std::vector<entt::entity>& clips);
+    /** Clips of these files play the version that is the latest now (ADR-0010). */
+    void rollToLatest(const std::vector<std::string>& storedPaths);
 
     // Test hook: close the project, stay in launcher mode until the renderer
     // has freed everything the project used (false on timeout), then open
@@ -1184,6 +1190,7 @@ private:
     // Replacing a media file that clips may have open: close it on every clip
     // that resolves to it, move the files, reopen the same clips.
     std::vector<entt::entity> closeMediaFile(const std::filesystem::path& absPath);
+    void closeClips(const std::vector<entt::entity>& clips);
     void reprobeMedia(const std::string& storedPath);
 
     // Finished Managed transcodes that could not be moved into place yet.
@@ -1621,7 +1628,9 @@ private:
 
     // Set when onVideoFileSelected runs into a non-HAP source with policy =
     // Ask. MediaBinWindow renders a modal; resolvePendingImport() clears it.
-    std::optional<PendingImport> m_pendingImport;
+    // The files after the first wait for their turn.
+    std::deque<PendingImport> m_pendingImports;
+    void clearPendingImports();
 
     // Set when resolvePendingImport notices the chosen Copy target
     // collides with an existing file. MediaBinWindow renders the
@@ -1631,10 +1640,8 @@ private:
 
     // Set when onModelFileSelected sees Settings::importStoragePolicy = Ask.
     // ModelBinWindow renders the unified Copy/Link modal;
-    // resolvePendingObjectImport() clears it. Same single-pending-decision
-    // pattern as PendingImport — additional drops while one is pending are
-    // dropped with a log line.
-    std::optional<PendingObjectImport> m_pendingObjectImport;
+    // resolvePendingObjectImport() clears it.
+    std::deque<PendingObjectImport> m_pendingObjectImports;
 
     // Set when resolvePendingObjectImport notices the chosen Copy target
     // collides with an existing file. ModelBinWindow renders the second
