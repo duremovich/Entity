@@ -412,8 +412,8 @@ bool ProjectManager::load(const std::filesystem::path& filepath,
             // path. That lazy allocation was the cause of the section-break
             // stutter (a queued-at-break clip whose first-frame upload
             // landed on the show thread blocked ~30-100ms at the break).
-            // Default to RGBA8_UNORM — ensureTexture handles format-change
-            // recreation if the decoder later produces something different.
+            // In the format the decoder delivers: another one is made again at
+            // the first frame, with the output waiting for the GPU.
             if (videoTex.descriptorSlot != UINT32_MAX) {
                 // #90: stamp the slot's reuse generation so the bake threads it
                 // through the snapshot (same as the ResourcesProvisioned path).
@@ -423,7 +423,7 @@ bool ProjectManager::load(const std::filesystem::path& filepath,
                     videoTex.descriptorSlot,
                     videoTex.width,
                     videoTex.height,
-                    TextureFormat::RGBA8_UNORM);
+                    decoder->getTextureFormat());
             }
         }
 

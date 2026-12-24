@@ -1,4 +1,5 @@
-"""Writes hap_q.mov and hap_q_alpha_{opaque,clear,left}.mov next to this file.
+"""Writes hap_q.mov and hap_q_alpha_{opaque,clear,left}.mov next to this file,
+and hap_unreadable.mov: plain Hap that opens, with frames nothing can decode.
 
 FFmpeg can read Hap Q Alpha (HapM) but not write it, so the packets are made by
 hand: ten 64x64 frames of white; alpha 1, 0, or 1 in the left half only. FFmpeg
@@ -64,11 +65,12 @@ def main():
                         f"color=white:s={SIZE}x{SIZE}:r=30", "-frames:v", str(FRAMES),
                         "-c:v", "mjpeg", str(source)], check=True)
         parts = dict(atoms(source.read_bytes()))
-    for name, tag, alpha in (("hap_q", b"HapY", None),
-                             ("hap_q_alpha_opaque", b"HapM", lambda x: 1),
-                             ("hap_q_alpha_clear", b"HapM", lambda x: 0),
-                             ("hap_q_alpha_left", b"HapM", lambda x: int(x < BLOCKS // 2))):
-        data = packet(alpha)
+    for name, tag, data in (
+            ("hap_q", b"HapY", packet(None)),
+            ("hap_q_alpha_opaque", b"HapM", packet(lambda x: 1)),
+            ("hap_q_alpha_clear", b"HapM", packet(lambda x: 0)),
+            ("hap_q_alpha_left", b"HapM", packet(lambda x: int(x < BLOCKS // 2))),
+            ("hap_unreadable", b"Hap1", bytes([255]) * 64)):
         head = atom(b"ftyp", parts[b"ftyp"])
         (here / f"{name}.mov").write_bytes(
             head + atom(b"mdat", data * FRAMES) +

@@ -6304,11 +6304,13 @@ void Engine::drainRendererToDirector() {
                         if (m_renderer) {
                             if (auto* clip = m_registry.try_get<Clip>(entity);
                                 clip && clip->width > 0 && clip->height > 0) {
+                                const auto* state = m_registry.try_get<ClipDecodeState>(entity);
                                 m_renderer->prepareVideoTextureSlot(
                                     videoTex->descriptorSlot,
                                     clip->width,
                                     clip->height,
-                                    TextureFormat::RGBA8_UNORM);
+                                    state && state->decoder ? state->decoder->getTextureFormat()
+                                                            : TextureFormat::RGBA8_UNORM);
                             }
                         }
                     } else {

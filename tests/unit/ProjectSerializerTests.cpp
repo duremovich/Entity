@@ -2664,6 +2664,26 @@ TEST(ProjectSerializer, FingerprintSeesEditsButNotPlayback) {
     EXPECT_EQ(fingerprint(), quieter);
 }
 
+// An undone delete puts a screen back behind the others.
+TEST(ProjectSerializer, FingerprintIgnoresTheOrderOfStageObjects) {
+    entt::registry registry;
+    entity::Timeline timeline(registry);
+    const auto fingerprint = [&] {
+        return entity::ProjectSerializer::contentFingerprint(timeline, nullptr);
+    };
+    const auto left  = registry.create();
+    const auto right = registry.create();
+    registry.emplace<entity::Screen>(left).name  = "Left";
+    registry.emplace<entity::Screen>(right).name = "Right";
+    const std::string saved = fingerprint();
+
+    const entity::Screen kept = registry.get<entity::Screen>(left);
+    registry.remove<entity::Screen>(left);
+    EXPECT_NE(fingerprint(), saved);
+    registry.emplace<entity::Screen>(left, kept);
+    EXPECT_EQ(fingerprint(), saved);
+}
+
 TEST(ProjectSerializer, ClipLeadFramesRoundTrip) {
     TempFile tf("lead_frames_roundtrip");
     {

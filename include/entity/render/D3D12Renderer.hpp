@@ -132,6 +132,7 @@ public:
     uint32_t   videoTextureSlotGeneration(uint32_t slot) const override;
     uint64_t   videoTextureStaleGenerationSkips() const override;
     uint64_t   videoTextureStaleGenerationDrawSkips() const override;
+    uint64_t   videoTextureRebuilds() const override { return m_videoTextureRebuilds.load(std::memory_order_relaxed); }
     bool       prepareVideoTextureSlot(uint32_t slot,
                                        uint32_t width,
                                        uint32_t height,
@@ -669,6 +670,7 @@ private:
     // Show thread. True = the slot's texture may be destroyed and recreated
     // now; false = retry next tick.
     bool beginVideoSlotRecreate(uint32_t slot);
+    std::atomic<uint64_t> m_videoTextureRebuilds{0};
 
     // Serializes (increment m_uploadFenceValue, Signal m_uploadFence) pairs.
     // Without it the editor's immediate-upload path and the show thread's

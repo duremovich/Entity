@@ -2554,8 +2554,11 @@ bool D3D12Renderer::beginVideoSlotRecreate(uint32_t slot) {
     // Editor ImGui lists may still hold the old SRV, and queued GPU work may
     // still read the old texture. Blocks on a GPU drain, which is acceptable
     // only because a mid-clip dimension change is rare.
-    return m_videoSlots[slot].tryBeginRecreate(m_editorFrameTracker) &&
-           gpuIdleForDestroy();
+    if (!m_videoSlots[slot].tryBeginRecreate(m_editorFrameTracker) || !gpuIdleForDestroy()) {
+        return false;
+    }
+    m_videoTextureRebuilds.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 uint32_t D3D12Renderer::getVideoTextureSlotsAllocated() const {

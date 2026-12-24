@@ -81,6 +81,7 @@ public:
 private:
     void runEffectChain(bus::ContentLayerSnapshot& cl);
     void drawPrecomps(bus::RenderFrame& rf);
+    bool awaitsFirstFrame(const bus::ContentLayerSnapshot& cl) const;
     void drawLayer(const bus::ContentLayerSnapshot& cl, std::span<const glm::vec4> crops,
                    QuadSource::Target target);
 

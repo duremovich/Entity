@@ -184,6 +184,8 @@ public:
     // Separate counter so tests can prove the draw guard fired independently of
     // the upload guard. Default 0.
     virtual uint64_t   videoTextureStaleGenerationDrawSkips() const { return 0; }
+    // How often a frame didn't fit its texture and the output had to wait for the GPU.
+    virtual uint64_t   videoTextureRebuilds() const { return 0; }
     // 2026-05-23 — Proactively create the slot's GPU texture + upload buffer
     // so the first uploadVideoFrameToSlot doesn't pay two CreateCommittedResource
     // calls (~33MB each for 4K) on the show thread. Closes the section-break

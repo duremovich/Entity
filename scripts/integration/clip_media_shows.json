@@ -4,11 +4,13 @@
     "commands": [
         {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
         {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
         {"type": "WaitSeconds", "count": 0.5},
         {"type": "CaptureHash", "hashFilepath": "test_output/clip_media_shows/bg.hash", "screen": "S"},
         {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
         {"type": "DeleteClip"},
         {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
         {"type": "WaitSeconds", "count": 0.5},
         {"type": "CaptureHash", "hashFilepath": "test_output/clip_media_shows/quadrants.hash", "screen": "S"},
         {"type": "SetClipMedia", "trackIndex": 0, "clipIndex": 0, "filepath": "test_media/blend_bg/frame_000.png"},
@@ -19,6 +21,7 @@
         {"type": "CreateClipLayer", "trackIndex": 0, "startFrame": 0, "duration": 100},
         {"type": "WaitSeconds", "count": 0.2},
         {"type": "SetClipMedia", "trackIndex": 0, "clipIndex": 0, "filepath": "test_media/quadrants/frame_000.png"},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
         {"type": "WaitSeconds", "count": 0.5},
         {"type": "CaptureHash", "hashFilepath": "test_output/clip_media_shows/empty.hash", "screen": "S", "goldenFilepath": "test_output/clip_media_shows/quadrants.hash"},
         {"type": "Exit"}

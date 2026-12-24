@@ -493,6 +493,8 @@ entity_add_integration_test(clip_media_shows clip_media_shows.json)
 
 # #6: the alpha plane of Hap Q Alpha.
 entity_add_integration_test(hap_q_alpha hap_q_alpha.json)
+entity_add_integration_test(hap_prepared_texture hap_prepared_texture.json)
+entity_add_integration_test(clip_without_a_frame clip_without_a_frame.json)
 
 # #7: two overlapping projectors add up to one.
 entity_add_integration_test(soft_edge_light soft_edge_light.json)

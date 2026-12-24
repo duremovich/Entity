@@ -317,6 +317,7 @@ void CompositorSystem::runEffectChain(bus::ContentLayerSnapshot& cl) {
     // Compose sources (generative/solid RTs) were written by PASS 1
     // THIS frame — sample the write sub, not the one-frame-old
     // stable sub.
+    if (awaitsFirstFrame(cl)) return;
     TextureRef sourceRef =
         (cl.sourceSlot < 0) ? TextureRef::invalid()
         : (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video)
@@ -463,11 +464,22 @@ void CompositorSystem::drawPrecomps(bus::RenderFrame& rf) {
     }
 }
 
+// The clip's texture exists before its first frame does, and an empty BC1 one is
+// opaque black.
+bool CompositorSystem::awaitsFirstFrame(const bus::ContentLayerSnapshot& cl) const {
+    if (cl.sourceKind != bus::ContentLayerSnapshot::SourceKind::Video || !m_playbackPresenter) {
+        return false;
+    }
+    const auto& d = m_playbackPresenter->displayState(static_cast<entt::entity>(cl.entity));
+    return d.lastUploadedFrame == INVALID_FRAME || d.slot != cl.sourceSlot ||
+           d.slotGeneration != cl.sourceGeneration;
+}
+
 // Draws a layer into the current target, once per crop of its picture.
 void CompositorSystem::drawLayer(const bus::ContentLayerSnapshot& cl,
                                  std::span<const glm::vec4> crops, QuadSource::Target target) {
     const float drawOpacity = cl.opacity * cl.sectionFadeMultiplier;
-    if (drawOpacity <= 0.0f) return;
+    if (drawOpacity <= 0.0f || awaitsFirstFrame(cl)) return;
 
     glm::mat4 transformMatrix;
     std::memcpy(glm::value_ptr(transformMatrix),
@@ -476,11 +488,7 @@ void CompositorSystem::drawLayer(const bus::ContentLayerSnapshot& cl,
 
     // Bind the right texture pool by source kind. Bad / unready
     // slots produce TextureRef::invalid() → drawTexturedQuad
-    // drops the call silently. Fall back to a tinted colored
-    // quad only for the Video kind (clip-decode underrun feedback);
-    // an unallocated Compose slot just means PASS 1 hasn't
-    // produced output yet for that layer, so we skip rather
-    // than flash a debug color over the screen.
+    // drops the call silently.
     TextureRef tex = TextureRef::invalid();
     QuadSource source;  // defaults fit every compose-target source
     source.target = target;
@@ -539,19 +547,6 @@ void CompositorSystem::drawLayer(const bus::ContentLayerSnapshot& cl,
         return;
     }
 
-    if (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video) {
-        // Fallback colored quad for video slots not yet uploaded —
-        // gives the user *something* to see while the decoder warms.
-        // Fallback ignores uvRect — it's a debug-color placeholder.
-        const uint32_t entityId = static_cast<uint32_t>(cl.entity);
-        glm::vec4 color(
-            ((entityId * 137) % 256) / 255.0f,
-            ((entityId * 211) % 256) / 255.0f,
-            ((entityId * 97)  % 256) / 255.0f,
-            1.0f
-        );
-        m_renderer->drawColoredQuad(transformMatrix, color, drawOpacity);
-    }
     // Compose-source with no texture = PASS 1 hasn't rendered
     // this frame yet (RT allocation pending the R2D ack). Skip.
 }

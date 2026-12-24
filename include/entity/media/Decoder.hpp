@@ -86,6 +86,12 @@ public:
     virtual bool hasAlpha() const = 0;
 
     /**
+     * What decodeFrame() will deliver. Known once the file is open, so the clip's
+     * texture can be made before the first frame.
+     */
+    virtual TextureFormat getTextureFormat() const { return TextureFormat::RGBA8_UNORM; }
+
+    /**
      * Check if decoder is currently open.
      */
     virtual bool isOpen() const = 0;

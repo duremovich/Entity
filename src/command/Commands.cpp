@@ -4449,6 +4449,26 @@ bool AssertVideoTextureStaleGenerationSkipsCommand::execute(Engine& engine) {
     return false;
 }
 
+bool AssertVideoTextureRebuildsCommand::execute(Engine& engine) {
+    auto* renderer = engine.getRenderer();
+    const uint64_t actual = renderer ? renderer->videoTextureRebuilds() : 0;
+    if (renderer && actual == m_count) {
+        std::cout << "[AssertVideoTextureRebuilds] OK " << actual << std::endl;
+        return true;
+    }
+    std::cerr << "[AssertVideoTextureRebuilds] FAIL: expected " << m_count << ", got " << actual
+              << std::endl;
+    return false;
+}
+
+nlohmann::json AssertVideoTextureRebuildsCommand::toJson() const {
+    return {{"type", "AssertVideoTextureRebuilds"}, {"count", m_count}};
+}
+
+CommandPtr AssertVideoTextureRebuildsCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<AssertVideoTextureRebuildsCommand>(j.value("count", uint64_t{0}));
+}
+
 nlohmann::json AssertVideoTextureStaleGenerationSkipsCommand::toJson() const {
     return {{"type", "AssertVideoTextureStaleGenerationSkips"},
             {"min", m_min},

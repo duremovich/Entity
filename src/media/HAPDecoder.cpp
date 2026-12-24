@@ -27,6 +27,7 @@ namespace {
 struct VariantInfo {
     MediaType mediaType;
     bool hasAlpha;
+    TextureFormat format;
     const char* name;
 };
 
@@ -37,14 +38,14 @@ VariantInfo describeCodecTag(uint32_t codecTag) {
     tag[2] = static_cast<char>((codecTag >> 16) & 0xFF);
     tag[3] = static_cast<char>((codecTag >> 24) & 0xFF);
 
-    if (std::memcmp(tag, "Hap1", 4) == 0) return {MediaType::VideoHAP,      false, "Hap (BC1 RGB)"};
-    if (std::memcmp(tag, "Hap5", 4) == 0) return {MediaType::VideoHAPAlpha, true,  "Hap Alpha (BC3 RGBA)"};
-    if (std::memcmp(tag, "HapY", 4) == 0) return {MediaType::VideoHAPQ,    false, "Hap Q (YCoCg BC3)"};
-    if (std::memcmp(tag, "HapM", 4) == 0) return {MediaType::VideoHAPQ,    true,  "Hap Q Alpha (YCoCg+A)"};
-    if (std::memcmp(tag, "Hap7", 4) == 0) return {MediaType::VideoHAPR,    true,  "Hap R (BC7 RGBA)"};
-    if (std::memcmp(tag, "HapA", 4) == 0) return {MediaType::VideoHAP,      false, "Hap Alpha-only (BC4)"};
-    if (std::memcmp(tag, "HapH", 4) == 0) return {MediaType::VideoHAP,      false, "Hap HDR (BC6H)"};
-    return {MediaType::VideoHAP, false, "unknown-HAP-variant"};
+    if (std::memcmp(tag, "Hap1", 4) == 0) return {MediaType::VideoHAP,      false, TextureFormat::BC1_UNORM, "Hap (BC1 RGB)"};
+    if (std::memcmp(tag, "Hap5", 4) == 0) return {MediaType::VideoHAPAlpha, true,  TextureFormat::BC3_UNORM, "Hap Alpha (BC3 RGBA)"};
+    if (std::memcmp(tag, "HapY", 4) == 0) return {MediaType::VideoHAPQ,    false, TextureFormat::BC3_UNORM, "Hap Q (YCoCg BC3)"};
+    if (std::memcmp(tag, "HapM", 4) == 0) return {MediaType::VideoHAPQ,    true,  TextureFormat::BC3_BC4_UNORM, "Hap Q Alpha (YCoCg+A)"};
+    if (std::memcmp(tag, "Hap7", 4) == 0) return {MediaType::VideoHAPR,    true,  TextureFormat::BC7_UNORM, "Hap R (BC7 RGBA)"};
+    if (std::memcmp(tag, "HapA", 4) == 0) return {MediaType::VideoHAP,      false, TextureFormat::BC4_UNORM, "Hap Alpha-only (BC4)"};
+    if (std::memcmp(tag, "HapH", 4) == 0) return {MediaType::VideoHAP,      false, TextureFormat::BC6H_UF16, "Hap HDR (BC6H)"};
+    return {MediaType::VideoHAP, false, TextureFormat::BC1_UNORM, "unknown-HAP-variant"};
 }
 
 // Convert HapFormat's pixel format into the renderer-facing TextureFormat.
@@ -179,6 +180,7 @@ Result HAPDecoder::open(const std::string& filepath) {
     VariantInfo vi = describeCodecTag(codecpar->codec_tag);
     m_mediaType = vi.mediaType;
     m_hasAlpha = vi.hasAlpha;
+    m_textureFormat = vi.format;
 
     // Allocate reusable packet
     m_packet = av_packet_alloc();
@@ -226,6 +228,7 @@ void HAPDecoder::close() {
     m_height = 0;
     m_duration = 0;
     m_hasAlpha = false;
+    m_textureFormat = TextureFormat::RGBA8_UNORM;
     m_mediaType = MediaType::VideoHAP;
     m_currentFrame = -1;
     m_videoStreamIndex = -1;

@@ -49,6 +49,7 @@ public:
     double getFrameRate() const override { return m_frameRate; }
     FrameNumber getDuration() const override { return m_duration; }
     bool hasAlpha() const override { return m_hasAlpha; }
+    TextureFormat getTextureFormat() const override { return m_textureFormat; }
     bool isOpen() const override { return m_isOpen; }
     const std::string& getFilePath() const override { return m_filepath; }
     void setAllocator(IDecodeBufferAllocator* allocator) override { m_allocator = allocator; }
@@ -88,6 +89,7 @@ private:
     double m_frameRate{30.0};
     FrameNumber m_duration{0};
     bool m_hasAlpha{false};
+    TextureFormat m_textureFormat{TextureFormat::RGBA8_UNORM};
 
     // FFmpeg resources (may be nullptr if HAVE_FFMPEG not defined)
     AVFormatContext* m_formatContext{nullptr};

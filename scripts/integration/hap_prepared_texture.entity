@@ -1,0 +1,151 @@
+{
+ "version": 33,
+ "format": "entity_project",
+ "timeline": {
+  "currentTime": 0,
+  "duration": 600000000,
+  "framerate": 30.0,
+  "hideShyTracks": false
+ },
+ "tracks": [
+  {
+   "index": 0,
+   "layers": [
+    {
+     "animatedProperties": [],
+     "audio": {
+      "gain": 1.0,
+      "mute": false,
+      "solo": false
+     },
+     "duration": 10,
+     "effects": [],
+     "filepath": "tests/fixtures/color/hap_q.mov",
+     "frameBlending": false,
+     "framerate": 30.0,
+     "hasAlpha": false,
+     "height": 64,
+     "kind": "clip",
+     "layer": {
+      "blendMode": "normal",
+      "opacity": 1.0,
+      "visible": true,
+      "zOrder": 1000
+     },
+     "leadFrames": 0,
+     "mediaOutFrame": 9,
+     "mediaStartFrame": 0,
+     "mediaType": "hap_q",
+     "playbackMode": 0,
+     "sectionBehavior": "Normal",
+     "startFrame": 0,
+     "totalMediaFrames": 10,
+     "transform": {
+      "position": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     "width": 64
+    }
+   ]
+  },
+  {
+   "index": 1,
+   "layers": [
+    {
+     "animatedProperties": [],
+     "audio": {
+      "gain": 1.0,
+      "mute": false,
+      "solo": false
+     },
+     "duration": 10,
+     "effects": [],
+     "filepath": "tests/fixtures/color/hap_q_alpha_left.mov",
+     "frameBlending": false,
+     "framerate": 30.0,
+     "hasAlpha": true,
+     "height": 64,
+     "kind": "clip",
+     "layer": {
+      "blendMode": "normal",
+      "opacity": 1.0,
+      "visible": true,
+      "zOrder": 999
+     },
+     "leadFrames": 0,
+     "mediaOutFrame": 9,
+     "mediaStartFrame": 0,
+     "mediaType": "hap_q",
+     "playbackMode": 0,
+     "sectionBehavior": "Normal",
+     "startFrame": 0,
+     "totalMediaFrames": 10,
+     "transform": {
+      "position": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     "width": 64
+    }
+   ]
+  }
+ ],
+ "screens": [
+  {
+   "height": 1080,
+   "modelName": "Default 16:9 Plane",
+   "name": "Main Screen",
+   "opacity": 1.0,
+   "position": [
+    0.0,
+    1.125,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    4.0,
+    2.25,
+    0.0
+   ],
+   "type": "LEDWall",
+   "visible": true,
+   "width": 1920,
+   "zOrder": 0
+  }
+ ],
+ "models": [
+  {
+   "filepath": "",
+   "name": "Default 16:9 Plane"
+  }
+ ]
+}

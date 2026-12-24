@@ -2227,7 +2227,8 @@ std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
             }
         }
         // Undoing a delete puts these back at the end.
-        for (const char* unordered : {"models", "objectLibrary"}) {
+        for (const char* unordered : {"models", "objectLibrary", "screens", "props", "outputs",
+                                      "projectors", "mappingSurfaces", "contentRoutingAssets"}) {
             if (!project.contains(unordered)) continue;
             auto& entries = project[unordered].get_ref<json::array_t&>();
             std::sort(entries.begin(), entries.end());

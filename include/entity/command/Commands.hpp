@@ -2122,6 +2122,23 @@ private:
 };
 
 /**
+ * Assert how often a video frame didn't fit the texture made for its clip, so
+ * that the output waited for the GPU to make another one. Counts from the start.
+ * JSON: { "type": "AssertVideoTextureRebuilds", "count": 0 }
+ */
+class AssertVideoTextureRebuildsCommand : public Command {
+public:
+    explicit AssertVideoTextureRebuildsCommand(uint64_t count) : m_count(count) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertVideoTextureRebuilds"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Assert video texture rebuilds"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    uint64_t m_count;
+};
+
+/**
  * Assert that the engine-global FrameCache currently holds an exact entry
  * for (clipEntity at trackIndex/clipIndex, sourceFrame). This is the gate
  * for the click-to-recently-viewed-frame fast path — Phase C.10's promise
