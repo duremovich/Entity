@@ -270,6 +270,24 @@ struct SignalLayerSnapshot {
     std::vector<BakedTrack> tracks;
 };
 
+/** Placement of the precomp instance a clip belongs to (PrecompInstanceParams on the wire). */
+struct PrecompClockSnapshot {
+    std::uint64_t instance{UINT64_MAX};   // UINT64_MAX: an ordinary layer, the rest is unused
+    FrameNumber   startFrame{0};
+    FrameNumber   duration{0};            // including the fade of a break at its end
+    FrameNumber   innerStartFrame{0};
+    FrameNumber   leadFrames{0};
+    FrameNumber   definitionDuration{0};
+    double        definitionFrameRate{30.0};
+    double        speed{1.0};
+    int           playbackMode{0};
+    // For the picture in a precomp's tab (PrecompPreview): on that instance itself
+    // and on what is in it. Not on the screens, and nothing waits for it.
+    bool          preview{false};
+
+    bool inUse() const { return instance != UINT64_MAX; }
+};
+
 // One-frame snapshot of a Generative layer (Muncher v1; future kinds add
 // optional fields here, never rename existing ones — bus rule 3). Baked by
 // the editor thread in buildSceneSnapshot; consumed by CompositorSystem on
@@ -293,6 +311,8 @@ struct GenerativeLayerSnapshot {
 
     std::uint64_t entity{0};
     Kind          kind{Kind::Muncher};
+    // Set for a layer in a precomp instance, as in ClipCatalogEntry.
+    PrecompClockSnapshot precomp;
     std::uint64_t targetScreen{UINT64_MAX};
 
     // Layer render-target size, mirrored from GenerativeLayer::renderWidth/
@@ -524,7 +544,9 @@ struct ContentLayerSnapshot {
     std::uint32_t sourceHeight{0};
 
     // The precomp instance this layer is drawn into instead of a screen
-    // (UINT64_MAX = none). PASS 1.6 draws it, PASS 2 skips it.
+    // (UINT64_MAX = none). PASS 1.6 draws it, PASS 2 skips it. NO_SCREEN: drawn
+    // into nothing, its own render target is what is looked at.
+    static constexpr std::uint64_t NO_SCREEN = UINT64_MAX - 1;
     std::uint64_t precompTarget{UINT64_MAX};
 
     // Optional colour-pipeline hints. PlaybackPresenter caches the
@@ -606,21 +628,6 @@ struct RenderFrame {
 //   clips without animation. The show thread evaluates these on every
 //   render frame at the current Timeline frame, so animation stays
 //   alive during editor stalls (NEW-07).
-/** Placement of the precomp instance a clip belongs to (PrecompInstanceParams on the wire). */
-struct PrecompClockSnapshot {
-    std::uint64_t instance{UINT64_MAX};   // UINT64_MAX: an ordinary clip, the rest is unused
-    FrameNumber   startFrame{0};
-    FrameNumber   duration{0};            // including the fade of a break at its end
-    FrameNumber   innerStartFrame{0};
-    FrameNumber   leadFrames{0};
-    FrameNumber   definitionDuration{0};
-    double        definitionFrameRate{30.0};
-    double        speed{1.0};
-    int           playbackMode{0};
-
-    bool inUse() const { return instance != UINT64_MAX; }
-};
-
 struct ClipCatalogEntry {
     std::uint64_t entity{0};
 

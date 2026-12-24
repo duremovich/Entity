@@ -102,7 +102,7 @@ void PrecompLibrary::put(std::unique_ptr<PrecompDefinition> definition) {
 
 std::size_t PrecompLibrary::instanceCount(const std::string& id) const {
     std::size_t n = 0;
-    for (auto [e, pre] : m_registry.view<PrecompInstance>().each()) n += pre.definitionId == id;
+    for (auto [e, pre] : m_registry.view<PrecompInstance>(entt::exclude<PrecompPreview>).each()) n += pre.definitionId == id;
     return n;
 }
 

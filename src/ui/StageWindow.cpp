@@ -183,6 +183,7 @@ void StageWindow::render2DView() {
 
             // Display the composited texture (transforms already applied by CompositorSystem)
             ImGui::SetCursorScreenPos(imagePos);
+            renderer->beginPicture(drawList);
             ImGui::Image(
                 textureID,
                 imageSize,
@@ -191,6 +192,7 @@ void StageWindow::render2DView() {
                 ImVec4(1.0f, 1.0f, 1.0f, 1.0f),  // Full opacity (compositing already done)
                 ImVec4(0.0f, 0.0f, 0.0f, 0.0f)   // Border (none)
             );
+            renderer->endPicture(drawList);
 
             // Thin border over the image to mark the output surface edge
             drawList->AddRect(

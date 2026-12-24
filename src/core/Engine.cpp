@@ -91,6 +91,7 @@
 #include <cmath>
 
 #include <iostream>
+#include <limits>
 #include <fstream>
 #include <filesystem>
 #include <cassert>
@@ -316,8 +317,8 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     m_commandDispatcher->setNotInPrecompCallback([this] {
         m_notices.post(NoticeCenter::Severity::Info, NoticeCenter::Presentation::Toast,
                        "Not in a precomp",
-                       "A precomp holds clips. Section breaks, cues and other kinds of layers go on "
-                       "the main timeline.",
+                       "A precomp holds clips, text and solids. Section breaks, cues and other "
+                       "kinds of layers go on the main timeline.",
                        "precomp-main-only");
     });
     m_precompInstancer = std::make_unique<PrecompInstancer>(
@@ -821,6 +822,10 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             auto view = reg->view<Clip, FrameBuffer>();
             for (auto [entity, clip] : view.each()) {
                 if (!clip.loaded) continue;
+                if (const auto* shadow = reg->try_get<PrecompShadow>(entity);
+                    shadow && reg->all_of<PrecompPreview>(shadow->instance)) {
+                    continue;  // the show doesn't wait for it
+                }
                 const auto showing = timeAuthority->mediaFrameAt(entity, clip, currentFrame);
                 if (!showing) continue;
                 const FrameNumber mediaFrame = *showing;
@@ -901,7 +906,8 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             const double fps = m_timeline->getFrameRate();
             const auto nowNs = static_cast<std::int64_t>(m_timeAuthority->rateNow() * 1e9);
             for (const auto& ce : m_cachedSceneSnapshot.clipCatalog) {
-                const LayerClock clock = catalogClock(ce, frame, fps);
+                if (ce.precomp.preview) continue;
+                const LayerClock clock = catalogClock(ce.precomp, frame, fps);
                 if (!isShowing(ce, clock)) continue;
                 const auto e = static_cast<entt::entity>(static_cast<std::uint32_t>(ce.entity));
                 if (!ready(e, mapToMediaFrameFromCatalog(ce, clock.frame, clock.fps, nowNs))) return false;
@@ -1427,6 +1433,7 @@ void Engine::run() {
             m_commandDispatcher->processQueue(*this, Affinity::Editor);
         }
         updatePrecompTabs();
+        updatePrecompPreview();
         if (m_precompInstancer) m_precompInstancer->update(m_openPrecomp);
         // Re-stamp the heartbeat right before the editor's own system tick.
         // The iteration-top stamp ages through processEvents + processQueue,
@@ -4542,8 +4549,9 @@ entt::entity Engine::createTextLayer(entt::entity targetScreen,
                                      int trackIndex,
                                      FrameNumber startFrame,
                                      FrameNumber duration) {
-    if (!m_timeline) return entt::null;
-    const auto& tracks = m_timeline->getTracks();
+    Timeline* const timeline = editTimeline();
+    if (!timeline) return entt::null;
+    const auto& tracks = timeline->getTracks();
     if (trackIndex < 0 || static_cast<size_t>(trackIndex) >= tracks.size()) {
         std::cerr << "[Engine::createTextLayer] trackIndex "
                   << trackIndex << " out of range" << std::endl;
@@ -4571,11 +4579,18 @@ entt::entity Engine::createTextLayer(entt::entity targetScreen,
     // for sharper text on a high-res screen.
     gl.renderWidth  = 1280;
     gl.renderHeight = 720;
+    if (m_editedPrecomp) {  // fills the precomp's canvas, without being stretched
+        gl.targetScreen = entt::null;
+        gl.renderWidth  = m_editedPrecomp->canvasWidth;
+        gl.renderHeight = m_editedPrecomp->canvasHeight;
+    }
 
     m_registry.emplace<TextLayerState>(layerEntity);
     m_registry.emplace<MediaLayer>(layerEntity).zOrder =
         Timeline::zOrderForTrack(static_cast<uint32_t>(trackIndex));
     m_registry.emplace<Transform>(layerEntity);
+
+    if (m_editedPrecomp) adoptPrecompMember(m_registry, layerEntity, m_editedPrecomp->id);
 
     track->addLayer(layerEntity);
     track->sortLayers(m_registry);
@@ -4592,8 +4607,9 @@ entt::entity Engine::createSolidLayer(entt::entity targetScreen,
                                       int trackIndex,
                                       FrameNumber startFrame,
                                       FrameNumber duration) {
-    if (!m_timeline) return entt::null;
-    const auto& tracks = m_timeline->getTracks();
+    Timeline* const timeline = editTimeline();
+    if (!timeline) return entt::null;
+    const auto& tracks = timeline->getTracks();
     if (trackIndex < 0 || static_cast<size_t>(trackIndex) >= tracks.size()) {
         std::cerr << "[Engine::createSolidLayer] trackIndex "
                   << trackIndex << " out of range" << std::endl;
@@ -4618,11 +4634,18 @@ entt::entity Engine::createSolidLayer(entt::entity targetScreen,
     gl.targetScreen = targetScreen;
     gl.renderWidth  = 1920;
     gl.renderHeight = 1080;
+    if (m_editedPrecomp) {  // fills the precomp's canvas, without being stretched
+        gl.targetScreen = entt::null;
+        gl.renderWidth  = m_editedPrecomp->canvasWidth;
+        gl.renderHeight = m_editedPrecomp->canvasHeight;
+    }
 
     m_registry.emplace<SolidLayerState>(layerEntity);
     m_registry.emplace<MediaLayer>(layerEntity).zOrder =
         Timeline::zOrderForTrack(static_cast<uint32_t>(trackIndex));
     m_registry.emplace<Transform>(layerEntity);
+
+    if (m_editedPrecomp) adoptPrecompMember(m_registry, layerEntity, m_editedPrecomp->id);
 
     track->addLayer(layerEntity);
     track->sortLayers(m_registry);
@@ -4681,6 +4704,30 @@ void Engine::closePrecompTabs() {
     while (!m_precompTabs.empty()) closePrecompTab(m_precompTabs.back());
 }
 
+void Engine::updatePrecompPreview() {
+    // Loading a project clears the registry.
+    if (!m_registry.valid(m_precompPreview) || !m_registry.all_of<PrecompPreview>(m_precompPreview)) {
+        m_precompPreview = entt::null;
+    }
+    const std::string wanted = m_precompPreviewOpen ? m_openPrecomp : std::string{};
+    if (m_precompPreview != entt::null &&
+        m_registry.get<PrecompInstance>(m_precompPreview).definitionId != wanted) {
+        destroyLayerEntities(m_registry, m_precompPreview);  // its copies follow
+        m_precompPreview = entt::null;
+    }
+    if (wanted.empty()) return;
+    if (m_precompPreview == entt::null) {
+        m_precompPreview = m_registry.create();
+        auto& lay = m_registry.emplace<Layer>(m_precompPreview);
+        lay.kind     = Layer::Kind::Precomp;
+        lay.duration = std::numeric_limits<std::int32_t>::max();
+        m_registry.emplace<GenerativeLayer>(m_precompPreview);
+        m_registry.emplace<PrecompInstance>(m_precompPreview).definitionId = wanted;
+        m_registry.emplace<PrecompPreview>(m_precompPreview);
+    }
+    m_registry.get<PrecompPreview>(m_precompPreview).frame = openTimeline()->getCurrentFrame();
+}
+
 void Engine::updatePrecompTabs() {
     for (const std::string& id : std::vector<std::string>(m_precompTabs)) {
         const auto* def = m_precompLibrary->findDefinition(id);
@@ -4732,8 +4779,12 @@ entt::entity Engine::createPrecompInstance(const std::string& definitionId, int 
               << " duration=" << duration << std::endl;
 
     // Every screen and generative layer can need a render target of its own.
+    // What sits in a precomp has none, its copies do.
+    std::size_t members = 0;
+    for ([[maybe_unused]] auto m : m_registry.view<GenerativeLayer, PrecompMember>()) ++members;
     const std::size_t targets =
-        m_registry.view<Screen>().size() + m_registry.view<GenerativeLayer>().size();
+        m_registry.view<Screen>().size() + m_registry.view<GenerativeLayer>().size() -
+        members;
     if (targets >= IRenderer::MAX_COMPOSE_TARGETS * 3 / 4) {
         m_notices.post(NoticeCenter::Severity::Warning, NoticeCenter::Presentation::Toast,
                        "Many render targets in use",

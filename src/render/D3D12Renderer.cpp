@@ -454,6 +454,8 @@ void D3D12Renderer::shutdown() {
     m_stageMeshPipelineState.Reset();
     m_stageMeshPipelineStateTransparent.Reset();
     m_stageMeshRootSignature.Reset();
+    m_pictureKinds = {};
+    m_pictureRootSignature.Reset();
     m_stageDePremulPipelineState.Reset();
     m_stageDePremulRootSignature.Reset();
 
@@ -5646,6 +5648,8 @@ bool D3D12Renderer::loadOcioShaderSources() {
     m_compositeBlendPsSource  = loadShaderSourceFromExeDir("composite_blend_ps.hlsl");
     m_mappingSurfacePsSource  = loadShaderSourceFromExeDir("mapping_surface_ps.hlsl");
     m_meshTrianglePsSource    = loadShaderSourceFromExeDir("mesh_triangle_ps.hlsl");
+    m_stageMeshPsSource       = loadShaderSourceFromExeDir("stage_mesh_ps.hlsl");
+    m_picturePsSource         = loadShaderSourceFromExeDir("editor_picture_ps.hlsl");
     m_acesCapturePsSource     = loadShaderSourceFromExeDir("aces_capture_ps.hlsl");
     return !m_compositePsSource.empty()
         && !m_compositeBlendPsSource.empty()
@@ -5669,6 +5673,9 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
     m_ocioCompositePsoCache.clear();
     m_ocioMappingSurfacePsoCache.clear();
     m_meshTriPipelineState.Reset();  // rebuilt lazily with the new display transform
+    m_stageMeshPipelineState.Reset();
+    m_stageMeshPipelineStateTransparent.Reset();
+    m_pictureKinds = {};
     m_ocioCapturePipelineState.Reset();
     m_activeInputProcessor.reset();
     m_activeDisplayProcessor.reset();
@@ -5701,6 +5708,8 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
         auto dispProc = mgr->buildDisplayProcessor("ACEScg", display, view);
         if (dispProc) {
             m_activeDisplayProcessor = dispProc;
+            m_pictureKinds[0].display = dispProc;
+            m_pictureKinds[1].display = mgr->buildDisplayProcessor(kLayerColorSpace, display, view);
             if (!getOrBuildOcioMappingSurfacePso(*dispProc)) {
                 std::cerr << "[OCIO/PSO] failed to build default mapping_surface PSO\n";
             }
@@ -6147,39 +6156,14 @@ bool D3D12Renderer::createMeshTrianglePSO() {
     }
     // Same display transform as the mapping-surface path. The offline .cso
     // (gamma only) is the fallback, as it is there.
-    ComPtr<IDxcBlob> ocioPs;
-    D3D12_SHADER_BYTECODE psBytecode = {};
-    if (m_activeDisplayProcessor && !m_meshTrianglePsSource.empty()) {
-        namespace fs = std::filesystem;
-        wchar_t exeBuf[MAX_PATH] = {};
-        const DWORD n = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
-        const fs::path includeDir = (n > 0 && n < MAX_PATH)
-            ? fs::path(exeBuf).parent_path() / L"shaders" : fs::path();
-        const std::vector<std::wstring> includeDirs{ includeDir.wstring() };
-        const std::vector<std::wstring> defines{
-            makeDxcDefineFlag("ENTITY_OCIO_DISPLAY_FN", m_activeDisplayProcessor->functionName()) };
-        auto blob = m_runtimeCompiler.compileAndCache(
-            spliceOcioFunction(m_activeDisplayProcessor->shaderText(), m_meshTrianglePsSource),
-            "PSMain", "ps_6_0", includeDirs, defines);
-        if (blob.success) {
-            ocioPs = blob.blob;
-            psBytecode = { ocioPs->GetBufferPointer(), ocioPs->GetBufferSize() };
-        } else {
-            std::cerr << "[MeshTri] OCIO compile failed; projector meshes will have no "
-                         "display transform:\n" << blob.errors << "\n";
-        }
-    }
-    if (!ocioPs) {
-        if (loadCompiledShader(L"shaders/mesh_triangle_ps.cso", &ps) != Result::Success) {
-            std::cerr << "[MeshTri] missing mesh_triangle_ps.cso\n"; return false;
-        }
-        psBytecode = { ps->GetBufferPointer(), ps->GetBufferSize() };
-    }
+    ps = displayPixelShader(m_activeDisplayProcessor.get(), m_meshTrianglePsSource,
+                            L"shaders/mesh_triangle_ps.cso");
+    if (!ps) return false;
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
     psoDesc.pRootSignature  = m_meshTriRootSignature.Get();
     psoDesc.VS              = { vs->GetBufferPointer(), vs->GetBufferSize() };
-    psoDesc.PS              = psBytecode;
+    psoDesc.PS              = { ps->GetBufferPointer(), ps->GetBufferSize() };
     psoDesc.RasterizerState.FillMode              = D3D12_FILL_MODE_SOLID;
     psoDesc.RasterizerState.CullMode              = D3D12_CULL_MODE_NONE; // CPU does backface check
     psoDesc.RasterizerState.FrontCounterClockwise = FALSE;
@@ -6724,6 +6708,134 @@ void D3D12Renderer::endStageTarget() {
     tl_activeCmdList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
 }
 
+ComPtr<ID3DBlob> D3D12Renderer::displayPixelShader(
+    const OcioGpuProcessor* display, const std::string& source, const wchar_t* cso) {
+    ComPtr<ID3DBlob> out;
+    if (display && !source.empty()) {
+        wchar_t     exe[MAX_PATH] = {};
+        const DWORD n             = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        const std::filesystem::path includes = (n > 0 && n < MAX_PATH)
+            ? std::filesystem::path(exe).parent_path() / L"shaders"
+            : std::filesystem::path{};
+        const auto compiled = m_runtimeCompiler.compileAndCache(
+            spliceOcioFunction(display->shaderText(), source), "PSMain", "ps_6_0",
+            {includes.wstring()},
+            {makeDxcDefineFlag("ENTITY_OCIO_DISPLAY_FN", display->functionName())});
+        if (compiled.success && SUCCEEDED(compiled.blob.As(&out))) return out;
+        std::wcerr << L"[OCIO/PSO] no display transform for " << cso << L":\n";
+        std::cerr << compiled.errors << "\n";
+    }
+    if (loadCompiledShader(cso, &out) != Result::Success) {
+        std::wcerr << L"[OCIO/PSO] missing " << cso << L"\n";
+        return {};
+    }
+    return out;
+}
+
+// =============================================================================
+// Compose targets in ImGui windows
+// =============================================================================
+
+bool D3D12Renderer::createPicturePSO(PictureKind& kind) {
+    kind.failed = true;  // don't try again every frame
+    if (!m_pictureRootSignature) {
+        // Parameter 1 has to be the texture: ImGui's backend sets it for every
+        // draw, also under our root signature.
+        D3D12_DESCRIPTOR_RANGE texture{};
+        texture.RangeType      = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        texture.NumDescriptors = 1;
+        D3D12_ROOT_PARAMETER params[2]{};
+        params[0].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[0].Constants.Num32BitValues = 4;
+        params[0].ShaderVisibility         = D3D12_SHADER_VISIBILITY_VERTEX;
+        params[1].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[1].DescriptorTable          = {1, &texture};
+        params[1].ShaderVisibility         = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_STATIC_SAMPLER_DESC sampler{};
+        sampler.Filter   = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.ComparisonFunc   = D3D12_COMPARISON_FUNC_NEVER;
+        sampler.MaxLOD           = D3D12_FLOAT32_MAX;
+        sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        const D3D12_ROOT_SIGNATURE_DESC desc{
+            2, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+        ComPtr<ID3DBlob> blob, errors;
+        if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
+            FAILED(m_gpu->device()->CreateRootSignature(0, blob->GetBufferPointer(),
+                                                        blob->GetBufferSize(),
+                                                        IID_PPV_ARGS(&m_pictureRootSignature)))) {
+            std::cerr << "[Picture] could not create the root signature\n";
+            return false;
+        }
+    }
+
+    ComPtr<ID3DBlob> vs;
+    if (loadCompiledShader(L"shaders/editor_picture_vs.cso", &vs) != Result::Success) return false;
+    const ComPtr<ID3DBlob> ps = displayPixelShader(kind.display.get(), m_picturePsSource,
+                                                   L"shaders/editor_picture_ps.cso");
+    if (!ps) return false;
+
+    const D3D12_INPUT_ELEMENT_DESC layout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(ImDrawVert, pos),
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(ImDrawVert, uv),
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(ImDrawVert, col),
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+    };
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+    d.pRootSignature  = m_pictureRootSignature.Get();
+    d.VS              = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    d.PS              = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    d.InputLayout     = {layout, _countof(layout)};
+    d.RasterizerState.FillMode        = D3D12_FILL_MODE_SOLID;
+    d.RasterizerState.CullMode        = D3D12_CULL_MODE_NONE;
+    d.RasterizerState.DepthClipEnable = TRUE;
+    auto& blend                 = d.BlendState.RenderTarget[0];
+    blend.BlendEnable           = TRUE;
+    blend.SrcBlend              = D3D12_BLEND_SRC_ALPHA;
+    blend.DestBlend             = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOp               = D3D12_BLEND_OP_ADD;
+    blend.SrcBlendAlpha         = D3D12_BLEND_ONE;
+    blend.DestBlendAlpha        = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOpAlpha          = D3D12_BLEND_OP_ADD;
+    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    d.SampleMask            = UINT_MAX;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets      = 1;
+    d.RTVFormats[0]         = DXGI_FORMAT_R8G8B8A8_UNORM;  // as given to ImGui_ImplDX12_Init
+    d.SampleDesc.Count      = 1;
+    if (FAILED(m_gpu->device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&kind.pipeline)))) {
+        std::cerr << "[Picture] could not create the pipeline\n";
+        return false;
+    }
+    kind.failed = false;
+    return true;
+}
+
+// Runs inside ImGui_ImplDX12_RenderDrawData.
+void D3D12Renderer::bindPicture(const ImDrawList*, const ImDrawCmd* cmd) {
+    const auto& kind = *static_cast<const PictureKind*>(cmd->UserCallbackData);
+    const ImDrawData* data = ImGui::GetDrawData();
+    const float sx = 2.0f / data->DisplaySize.x, sy = -2.0f / data->DisplaySize.y;
+    const float projection[4] = {sx, sy, -1.0f - data->DisplayPos.x * sx,
+                                 1.0f - data->DisplayPos.y * sy};
+    tl_activeCmdList->SetGraphicsRootSignature(kind.renderer->m_pictureRootSignature.Get());
+    tl_activeCmdList->SetPipelineState(kind.pipeline.Get());
+    tl_activeCmdList->SetGraphicsRoot32BitConstants(0, 4, projection, 0);
+}
+
+void D3D12Renderer::beginPicture(ImDrawList* list, bool layer) {
+    PictureKind& kind = m_pictureKinds[layer ? 1 : 0];
+    if (!kind.pipeline && (kind.failed || !createPicturePSO(kind))) return;  // plain ImGui
+    kind.renderer = this;
+    list->AddCallback(&D3D12Renderer::bindPicture, &kind);
+}
+
+void D3D12Renderer::endPicture(ImDrawList* list) {
+    list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+}
+
 // =============================================================================
 // Stage mesh PSO — depth-buffered, cull-none, RGBA16F + D32_FLOAT
 // Root signature:
@@ -6804,9 +6916,9 @@ bool D3D12Renderer::createStageMeshPSO() {
     if (loadCompiledShader(L"shaders/stage_mesh_vs.cso", &vs) != Result::Success) {
         std::cerr << "[StageMesh] missing stage_mesh_vs.cso\n"; return false;
     }
-    if (loadCompiledShader(L"shaders/stage_mesh_ps.cso", &ps) != Result::Success) {
-        std::cerr << "[StageMesh] missing stage_mesh_ps.cso\n"; return false;
-    }
+    ps = displayPixelShader(m_activeDisplayProcessor.get(), m_stageMeshPsSource,
+                            L"shaders/stage_mesh_ps.cso");
+    if (!ps) return false;
 
     // --- Input layout matching MeshVertex: pos float3 @ 0, uv float2 @ 12, nrm float3 @ 20 ---
     D3D12_INPUT_ELEMENT_DESC inputElements[] = {

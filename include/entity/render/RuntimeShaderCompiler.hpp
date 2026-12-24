@@ -93,6 +93,7 @@ private:
     Microsoft::WRL::ComPtr<IDxcIncludeHandler> m_includeHandler;
     bool                                       m_initialized{false};
 
+    std::mutex                                          m_compileMutex;  // DXC objects are not thread-safe
     mutable std::mutex                                  m_cacheMutex;
     std::unordered_map<uint64_t, CompileResult>         m_cache;
 };

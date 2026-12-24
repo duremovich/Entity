@@ -124,17 +124,20 @@ private:
     EntityEdit m_edit;
 };
 
-/** { "type": "OpenPrecompTab", "definition": "Lower third" }. Without one: the main timeline. */
+/** { "type": "OpenPrecompTab", "definition": "Lower third" }. Without one: the main timeline.
+ *  "preview": true opens the preview window with it, false closes it. */
 class OpenPrecompTabCommand : public Command {
 public:
-    explicit OpenPrecompTabCommand(std::string definition) : m_definition(std::move(definition)) {}
+    explicit OpenPrecompTabCommand(std::string definition, std::optional<bool> preview = {})
+        : m_definition(std::move(definition)), m_preview(preview) {}
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "OpenPrecompTab"; }
     nlohmann::json toJson() const override;
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
-    std::string m_definition;
+    std::string         m_definition;
+    std::optional<bool> m_preview;  // open or close the preview window
 };
 
 /** JSON: { "type": "AssertPrecompTabs", "open": "P", "count": 1 }. `open` is empty for the main timeline. */

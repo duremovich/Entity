@@ -36,6 +36,8 @@
 
 // Forward declarations
 struct GLFWwindow;
+struct ImDrawList;
+struct ImDrawCmd;
 
 namespace entity {
 
@@ -175,6 +177,8 @@ public:
     void       endComposeTarget() override;
     TextureRef getComposeTargetTexture(uint32_t slot = 0) const override;
     void*      getComposeTargetTextureID(uint32_t slot = 0) const override;
+    void       beginPicture(ImDrawList* list, bool layer = false) override;
+    void       endPicture(ImDrawList* list) override;
     uint32_t   getComposeTargetWidth(uint32_t slot = 0) const override;
     uint32_t   getComposeTargetHeight(uint32_t slot = 0) const override;
     bool       isComposeTargetReady(uint32_t slot = 0) const override;
@@ -1078,6 +1082,26 @@ private:
     ComPtr<ID3D12RootSignature>  m_meshTriRootSignature;
     ComPtr<ID3D12PipelineState>  m_meshTriPipelineState;
     std::string m_meshTrianglePsSource;
+
+    // `source` with the display transform spliced in, or `cso` if there is none
+    // or it doesn't compile.
+    ComPtr<ID3DBlob> displayPixelShader(const OcioGpuProcessor* display, const std::string& source,
+                                        const wchar_t* cso);
+
+    // beginPicture: ImGui's pipeline, with the display transform. One for
+    // screens (ACEScg), one for layers (kLayerColorSpace).
+    struct PictureKind {
+        D3D12Renderer*                          renderer{nullptr};
+        ComPtr<ID3D12PipelineState>             pipeline;
+        std::shared_ptr<const OcioGpuProcessor> display;
+        bool                                    failed{false};
+    };
+    std::array<PictureKind, 2>  m_pictureKinds;
+    ComPtr<ID3D12RootSignature> m_pictureRootSignature;
+    std::string                 m_picturePsSource;
+    std::string                 m_stageMeshPsSource;
+    bool        createPicturePSO(PictureKind& kind);
+    static void bindPicture(const ImDrawList* list, const ImDrawCmd* cmd);
     bool createMeshTrianglePSO();
     bool createCalibrationOverlayPSO();
     bool tonemapAndReadbackComposeTarget(uint32_t slot,

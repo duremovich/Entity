@@ -3062,6 +3062,17 @@ void PropertyWindow::renderPrecompSection(PrecompInstance& pre) {
         pre.innerStartFrame = start;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("First frame of the precomp that plays");
+    int lead = static_cast<int>(pre.leadFrames);
+    if (entity::ui::DragInt("Start offset##precomp", &lead, 1.0f, 0,
+                            std::numeric_limits<int>::max(), "%d frames",
+                            ImGuiSliderFlags_AlwaysClamp)) {
+        pre.leadFrames = lead;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Frames of the main timeline it has already played when it starts.\n"
+                          "Splitting sets this. Unlike \"Start at\", a loop still returns to\n"
+                          "its first frame.");
+    }
 }
 
 void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
@@ -3257,7 +3268,8 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
         }
     }
 
-    if (ImGui::CollapsingHeader("Content Routing", ImGuiTreeNodeFlags_DefaultOpen)) {
+    const bool inPrecomp = registry.all_of<PrecompMember>(entity);
+    if (!inPrecomp && ImGui::CollapsingHeader("Content Routing", ImGuiTreeNodeFlags_DefaultOpen)) {
         // Shared picker (ADR-0022). renderContentRoutingPicker handles the
         // combo, ContentRoutingRef write, kind badge, and Edit link.
         // Generative side additionally keeps gen->targetScreen in sync with
@@ -3336,7 +3348,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
                 }
             }
         }
-        ImGui::TextDisabled("Slot: %d", gen->renderTargetSlot);
+        if (!inPrecomp) ImGui::TextDisabled("Slot: %d", gen->renderTargetSlot);
     }
 
     // ---- Solid layer properties (Solid sub-kind only) ----
@@ -3519,7 +3531,9 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
             ImGui::Spacing();
 
             // Bake info (read-only)
-            if (tls->bakedWidth > 0 && tls->bakedHeight > 0) {
+            if (inPrecomp) {
+                // Its copies have the textures.
+            } else if (tls->bakedWidth > 0 && tls->bakedHeight > 0) {
                 ImGui::TextDisabled("Baked: %u x %u  slot %d",
                                     tls->bakedWidth, tls->bakedHeight,
                                     tls->textureSlot);
@@ -3530,7 +3544,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
     }
 
     // Remote Control section (ADR-0028).
-    if (ImGui::CollapsingHeader("Remote Control")) {
+    if (!inPrecomp && ImGui::CollapsingHeader("Remote Control")) {
         renderRemoteControlSection(entity);
     }
 

@@ -86,6 +86,7 @@ RuntimeShaderCompiler::CompileResult RuntimeShaderCompiler::compile(
     std::string_view                 targetProfile,
     const std::vector<std::wstring>& includeDirs,
     const std::vector<std::wstring>& extraArgs) {
+    const std::lock_guard lock(m_compileMutex);
     CompileResult out;
     if (!ensureInstances()) {
         out.errors = "DXC instance creation failed (dxcompiler.dll missing?)";

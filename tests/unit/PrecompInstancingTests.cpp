@@ -6,7 +6,10 @@
 #include "entity/command/Commands.hpp"
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
+#include "entity/components/MunchersGameState.hpp"
 #include "entity/components/Precomp.hpp"
+#include "entity/components/SolidLayerState.hpp"
+#include "entity/components/TextLayerState.hpp"
 #include "entity/components/TimelineTrack.hpp"
 #include "entity/director/CatalogClipMath.hpp"
 #include "entity/director/PlaybackTimeAuthority.hpp"
@@ -62,6 +65,36 @@ protected:
         registry.get<TimelineTrack>(def->timeline->getTracks()[track]).addLayer(e);
         library.touch(def->id);
         return e;
+    }
+
+    template <typename State>
+    entt::entity addGenerativeMember(int track, FrameNumber start, FrameNumber duration) {
+        const auto e = registry.create();
+        auto& lay = registry.emplace<Layer>(e);
+        lay.kind       = Layer::Kind::Generative;
+        lay.startFrame = start;
+        lay.duration   = duration;
+        registry.emplace<GenerativeLayer>(e);
+        registry.emplace<State>(e);
+        registry.emplace<Transform>(e);
+        registry.emplace<MediaLayer>(e).zOrder = Timeline::zOrderForTrack(track);
+        adoptPrecompMember(registry, e, def->id);
+        registry.get<TimelineTrack>(def->timeline->getTracks()[track]).addLayer(e);
+        library.touch(def->id);
+        return e;
+    }
+
+    bus::RenderFrame frameAt(FrameNumber at) {
+        PlaybackTimeAuthority auth(registry, &main);
+        main.seekToFrame(at);
+        bus::SceneSnapshot scene;
+        auth.buildSceneSnapshot(scene);
+        // As it arrives over the bus.
+        const auto sent = std::get<bus::SceneSnapshot>(
+            *bus::deserialize(bus::serialize(bus::Message{scene})));
+        bus::RenderFrame rf;
+        auth.buildRenderFrame(rf, sent);
+        return rf;
     }
 
     entt::entity addInstance(int track, FrameNumber start, FrameNumber duration,
@@ -237,6 +270,108 @@ TEST_F(PrecompInstancingTest, TwoInstancesShowTheirOwnFrames) {
     (void)b;
 }
 
+TEST_F(PrecompInstancingTest, TextIsOnlyDrawnAgainWhenItChanged) {
+    const auto member = addGenerativeMember<TextLayerState>(0, 0, 60);
+    addGenerativeMember<MunchersGameState>(1, 0, 60);  // not in a precomp
+    const auto a = addInstance(0, 0, 60);
+    instancer.update();
+    ASSERT_EQ(copiesIn(a).size(), 1u);
+    const auto copy = copiesIn(a)[0];
+    EXPECT_FALSE(registry.all_of<PrecompMember>(copy));
+    auto& text = registry.get<TextLayerState>(copy);
+    EXPECT_TRUE(text.dirty);
+    text.dirty       = false;  // TextSystem drew it
+    text.textureSlot = 7;
+    registry.get<GenerativeLayer>(copy).renderTargetSlot = 3;
+
+    registry.get<MediaLayer>(member).opacity = 0.5f;
+    instancer.update(def->id);
+    EXPECT_FLOAT_EQ(registry.get<MediaLayer>(copy).opacity, 0.5f);
+    EXPECT_FALSE(registry.get<TextLayerState>(copy).dirty);
+
+    registry.get<TextLayerState>(member).text = "other";
+    instancer.update(def->id);
+    EXPECT_EQ(registry.get<TextLayerState>(copy).text, "other");
+    EXPECT_TRUE(registry.get<TextLayerState>(copy).dirty);
+    EXPECT_EQ(registry.get<TextLayerState>(copy).textureSlot, 7);
+    EXPECT_EQ(registry.get<GenerativeLayer>(copy).renderTargetSlot, 3);
+
+    registry.get<TextLayerState>(copy).dirty = false;
+    registry.get<GenerativeLayer>(member).renderWidth = 100;
+    instancer.update(def->id);
+    EXPECT_TRUE(registry.get<TextLayerState>(copy).dirty) << "another size";
+    EXPECT_EQ(registry.get<GenerativeLayer>(copy).renderWidth, 100u);
+}
+
+TEST_F(PrecompInstancingTest, SolidsShowAtTheFramesOfThePrecomp) {
+    const auto member = addGenerativeMember<SolidLayerState>(0, 10, 20);
+    auto& fade = registry.emplace<AnimatedProperties>(member).getOrCreateTrack(AnimatableProperty::Opacity);
+    fade.addKeyframe(0, 0.0f);
+    fade.addKeyframe(10, 1.0f);
+    const auto a = addInstance(0, 100, 300, PlaybackMode::Loop);  // 60 frames
+    const auto b = addInstance(1, 105, 300, PlaybackMode::Loop);
+    main.addSectionBreak(110, 0xFFFFFFFF, 0.5);
+    instancer.update();
+    const auto opacityIn = [&](entt::entity instance, FrameNumber at) {
+        const bus::RenderFrame rf = frameAt(at);
+        float opacity = -1.0f;
+        for (const auto& cl : rf.contentLayers) {
+            EXPECT_NE(cl.entity, static_cast<std::uint64_t>(member));
+            if (cl.precompTarget != static_cast<std::uint64_t>(instance)) continue;
+            EXPECT_FLOAT_EQ(cl.sectionFadeMultiplier, 1.0f);
+            opacity = cl.opacity;
+        }
+        return opacity;
+    };
+    EXPECT_FLOAT_EQ(opacityIn(a, 109), -1.0f);
+    EXPECT_FLOAT_EQ(opacityIn(a, 115), 0.5f);
+    EXPECT_FLOAT_EQ(opacityIn(b, 115), 0.0f);
+    EXPECT_FLOAT_EQ(opacityIn(a, 129), 1.0f);
+    EXPECT_FLOAT_EQ(opacityIn(a, 130), -1.0f);
+    EXPECT_FLOAT_EQ(opacityIn(a, 175), 0.5f) << "second round";
+}
+
+TEST_F(PrecompInstancingTest, ThePreviewStandsAtTheTabsPlayhead) {
+    addMember(0, 0, 60);
+    const auto shown = addInstance(0, 0, 60);
+    const auto preview = registry.create();
+    registry.emplace<Layer>(preview).duration = 1 << 30;
+    registry.emplace<GenerativeLayer>(preview);
+    registry.emplace<PrecompInstance>(preview).definitionId = def->id;
+    registry.emplace<PrecompPreview>(preview, 25);
+    main.addSectionBreak(0, 0xFFFFFFFF, 0.5);
+    instancer.update();
+    ASSERT_EQ(copiesIn(preview).size(), 1u);
+
+    const auto check = [&](FrameNumber at, FrameNumber frame) {
+        const bus::RenderFrame rf = frameAt(at);
+        bool instance = false, content = false;
+        for (const auto& cl : rf.contentLayers) {
+            if (cl.entity == static_cast<std::uint64_t>(preview)) {
+                EXPECT_EQ(cl.precompTarget, bus::ContentLayerSnapshot::NO_SCREEN);
+                EXPECT_TRUE(cl.routes.empty());
+                EXPECT_FLOAT_EQ(cl.opacity * cl.sectionFadeMultiplier, 1.0f);
+                instance = true;
+            }
+        }
+        for (const auto& c : rf.activeClips) {
+            if (c.entity != static_cast<std::uint64_t>(copiesIn(preview)[0])) continue;
+            EXPECT_EQ(c.mediaFrame, frame);
+            content = true;
+        }
+        EXPECT_TRUE(instance && content) << at;
+    };
+    check(0, 25);
+    check(5000, 25);
+    registry.get<PrecompPreview>(preview).frame = 9999;  // past its end
+    check(10, 59);
+
+    // It doesn't keep the precomp from being deleted.
+    EXPECT_FALSE(library.canDelete(def->id));
+    main.parkLayer(shown);
+    EXPECT_TRUE(library.canDelete(def->id));
+}
+
 TEST_F(PrecompInstancingTest, SectionBreaksLeaveThePrecompAlone) {
     addMember(0, 0, 60);
     addInstance(0, 0, 300, PlaybackMode::Loop);
@@ -383,8 +518,8 @@ TEST_F(PrecompInstancingTest, SurvivesTheBus) {
     const auto back = bus::deserialize(bus::serialize(bus::Message{scene}));
     ASSERT_TRUE(back.has_value());
     const auto& got  = std::get<bus::SceneSnapshot>(*back);
-    const auto  want = catalogClock(scene.clipCatalog[0], 100, 30.0);
-    const auto  have = catalogClock(got.clipCatalog[0], 100, 30.0);
+    const auto  want = catalogClock(scene.clipCatalog[0].precomp, 100, 30.0);
+    const auto  have = catalogClock(got.clipCatalog[0].precomp, 100, 30.0);
     EXPECT_TRUE(have.active);
     EXPECT_EQ(have.frame, want.frame);
     EXPECT_EQ(got.generativeLayers.at(0).kind, bus::GenerativeLayerSnapshot::Kind::Precomp);

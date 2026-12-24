@@ -219,6 +219,9 @@ entity_add_integration_test(precomp_section_park     precomp_section_park.json)
 entity_add_integration_test(precomp_keyframes_reference precomp_keyframes_reference.json)
 entity_add_integration_test(precomp_keyframes        precomp_keyframes.json)
 entity_add_integration_test(precomp_tabs             precomp_tabs.json)
+# Text and solids in a precomp, and the preview, against the same layers on the
+# main timeline in the same run: no golden, text depends on the machine's fonts.
+entity_add_integration_test(precomp_text_solid       precomp_text_solid.json)
 # Alpha / layer order / effect input decoding. Several captures share one golden
 # on purpose: they are different routes to the same picture.
 entity_add_integration_test(layer_alpha_solid     layer_alpha_solid.json)

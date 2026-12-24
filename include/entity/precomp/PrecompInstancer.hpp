@@ -14,6 +14,9 @@ class PrecompLibrary;
 void adoptPrecompMember(entt::registry& registry, entt::entity layer,
                         const std::string& definitionId);
 
+/** Clips, text and solids (ADR-0029 Decision 7). */
+bool canBeInPrecomp(const entt::registry& registry, entt::entity layer);
+
 /**
  * Keeps every precomp instance on the main timeline filled with copies of its
  * precomp's layers (PrecompShadow, ADR-0029 Decisions 1 and 9). Editor thread,

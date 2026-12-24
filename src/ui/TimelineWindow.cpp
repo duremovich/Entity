@@ -1,8 +1,11 @@
 #include "entity/ui/TimelineWindow.hpp"
 
+#include "entity/components/GenerativeLayer.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/precomp/PrecompLibrary.hpp"
+#include "entity/render/IRenderer.hpp"
 
+#include <algorithm>
 #include <vector>
 
 namespace entity {
@@ -72,7 +75,39 @@ void TimelineWindow::render() {
         ImGui::PushID(open.c_str());
         it->second->render();
         ImGui::PopID();
+        if (m_engine->precompPreviewOpen()) renderPrecompPreview();
     }
+}
+
+void TimelineWindow::renderPrecompPreview() {
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 300.0f), ImGuiCond_FirstUseEver);
+    bool keep = true;
+    if (ImGui::Begin("Precomp Preview", &keep, ImGuiWindowFlags_NoScrollbar)) {
+        auto& registry = m_engine->getRegistry();
+        auto* renderer = m_engine->getRenderer();
+        const entt::entity e = m_engine->precompPreview();
+        const auto* gen = registry.valid(e) ? registry.try_get<GenerativeLayer>(e) : nullptr;
+        void* picture = gen && renderer && gen->renderTargetSlot >= 0
+            ? renderer->getComposeTargetTextureID(static_cast<std::uint32_t>(gen->renderTargetSlot))
+            : nullptr;
+        const ImVec2 space = ImGui::GetContentRegionAvail();
+        if (picture && space.x > 1.0f && space.y > 1.0f) {
+            const float w = static_cast<float>(gen->renderWidth);
+            const float h = static_cast<float>(gen->renderHeight);
+            const float scale = std::min(space.x / w, space.y / h);
+            const ImVec2 size(w * scale, h * scale);
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const ImVec2 min(at.x + (space.x - size.x) * 0.5f, at.y + (space.y - size.y) * 0.5f);
+            const ImVec2 max(min.x + size.x, min.y + size.y);
+            // Black behind it, like a screen.
+            ImGui::GetWindowDrawList()->AddRectFilled(min, max, IM_COL32(0, 0, 0, 255));
+            renderer->beginPicture(ImGui::GetWindowDrawList(), true);
+            ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(picture), min, max);
+            renderer->endPicture(ImGui::GetWindowDrawList());
+        }
+    }
+    ImGui::End();
+    if (!keep) m_engine->setPrecompPreviewOpen(false);
 }
 
 } // namespace entity

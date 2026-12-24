@@ -167,6 +167,12 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
             if (!clip.loaded) continue;
             // A clip in a precomp instance may be needed anywhere in it.
             if (const auto* shadow = registry.try_get<PrecompShadow>(entity)) {
+                if (registry.all_of<PrecompPreview>(shadow->instance)) {
+                    // As if it came up last: the show gets the decoders first.
+                    spans.push_back({entity, currentTimelineFrame + static_cast<FrameNumber>(
+                                                 wp.lookaheadSeconds * wp.timelineFps), 1});
+                    continue;
+                }
                 if (const auto p = precompParams(registry, *m_timeline, shadow->instance)) {
                     spans.push_back({entity, p->instanceStartFrame, p->instanceDuration});
                 }
@@ -499,7 +505,7 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         if (!worker->running.load(std::memory_order_relaxed)) continue;
 
         const Clip clip = clipFromCatalog(ce);
-        const LayerClock clock = catalogClock(ce, currentTimelineFrame, timelineFps);
+        const LayerClock clock = catalogClock(ce.precomp, currentTimelineFrame, timelineFps);
 
         // Continuation steering is included explicitly (a parked-at-break
         // Loop/PingPong clip must keep cycling through the stall, NEW-08);

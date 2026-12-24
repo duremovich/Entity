@@ -1,3 +1,5 @@
+#include "editor_display.hlsli"
+
 Texture2D    g_tex : register(t0);
 SamplerState g_smp : register(s0);
 
@@ -15,7 +17,9 @@ float4 PSMain(PSIn i) : SV_TARGET {
     if (renderMode == 0u) {
         // Multiply by tint so callers can fade textured screens (stage-view
         // opacity). Textured callers default tint=(1,1,1,1) — no visual change.
-        c = g_tex.Sample(g_smp, i.uv) * tint;
+        c = g_tex.Sample(g_smp, i.uv);
+        c.rgb = toEditorDisplay(c.rgb);
+        c *= tint;
     } else {
         float3 L = normalize(float3(0.5, 1.0, 0.3));
         float  ndotl = saturate(dot(normalize(i.wn), L));

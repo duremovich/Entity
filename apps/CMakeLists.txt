@@ -122,6 +122,9 @@ entity_compile_shader(mesh_triangle_ps.hlsl       ps PSMain 6_0)
 # Stage mesh PSO — depth-buffered GPU rendering for the editor 3D stage view.
 entity_compile_shader(stage_mesh_vs.hlsl          vs VSMain 6_0)
 entity_compile_shader(stage_mesh_ps.hlsl          ps PSMain 6_0)
+# Compose targets drawn by ImGui (stage, calibration, precomp preview).
+entity_compile_shader(editor_picture_vs.hlsl      vs VSMain 6_0)
+entity_compile_shader(editor_picture_ps.hlsl      ps PSMain 6_0)
 # Stage de-premul pass — converts the premul stage RT back to straight
 # alpha so ImGui's downstream composite reads the right pixels.
 entity_compile_shader(stage_depremul_vs.hlsl      vs VSMain 6_0)
@@ -151,7 +154,7 @@ entity_compile_shader(effects/comb_blend_ps.hlsl            ps PSMain 6_0)
 entity_compile_shader(effects/comb_mask_ps.hlsl             ps PSMain 6_0)
 entity_compile_shader(effects/comb_displace_ps.hlsl         ps PSMain 6_0)
 
-message(STATUS "Configured offline HLSL compilation for 34 shaders")
+message(STATUS "Configured offline HLSL compilation for 36 shaders")
 
 # =============================================================================
 # Deploy HLSL source files alongside the exe so RuntimeShaderCompiler
@@ -165,6 +168,9 @@ set(_ENTITY_RUNTIME_SHADER_SOURCES
     composite_blend_ps.hlsl
     mapping_surface_ps.hlsl
     mesh_triangle_ps.hlsl
+    stage_mesh_ps.hlsl
+    editor_picture_ps.hlsl
+    editor_display.hlsli
     aces_capture_ps.hlsl
     common.hlsli
     mapping_surface.hlsli

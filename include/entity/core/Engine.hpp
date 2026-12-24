@@ -169,6 +169,11 @@ public:
     const std::string& openPrecomp() const { return m_openPrecomp; }
     const std::vector<std::string>& precompTabs() const { return m_precompTabs; }
 
+    /** The picture of the open precomp at its tab's playhead, in a window of its own. */
+    void setPrecompPreviewOpen(bool open) { m_precompPreviewOpen = open; }
+    bool precompPreviewOpen() const { return m_precompPreviewOpen; }
+    entt::entity precompPreview() const { return m_precompPreview; }  // null: none
+
     /** The timeline the user is looking at. */
     Timeline* openTimeline();
 
@@ -1286,6 +1291,9 @@ private:
     // Precomp tabs. Editor thread.
     void updatePrecompTabs();
     void closePrecompTabs();  // before their timelines go
+    void updatePrecompPreview();
+    bool                     m_precompPreviewOpen{false};
+    entt::entity             m_precompPreview{entt::null};
     entt::entity             m_precompSelection{entt::null};
     std::string              m_openPrecomp;
     std::vector<std::string> m_precompTabs;

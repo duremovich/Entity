@@ -22,7 +22,7 @@ struct PrecompMember {
 };
 
 /**
- * PrecompShadow - on such a copy. It is an ordinary clip for decoding, upload and
+ * PrecompShadow - on such a copy. It is an ordinary layer for decoding, upload and
  * drawing, on no track, and runs on the clock of its instance (PrecompClock.hpp)
  * instead of the main playhead. PrecompInstancer makes and removes them; they
  * never get a ClipPlaybackPhase or AudioSource and are never saved.
@@ -49,6 +49,15 @@ struct PrecompInstance {
     std::uint64_t materializedVersion{0};
     FrameNumber   definitionDuration{0};
     double        definitionFrameRate{30.0};
+};
+
+/**
+ * PrecompPreview - on the instance that makes the picture for the tab a precomp is
+ * edited in. It is on no track, on no screen and never saved, and it stands still at
+ * the tab's playhead (`frame`) instead of following the main one.
+ */
+struct PrecompPreview {
+    FrameNumber frame{0};
 };
 
 } // namespace entity

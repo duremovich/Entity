@@ -257,15 +257,18 @@ bool SetPrecompInstanceCommand::execute(Engine& engine) {
     }
     const double speed      = m_changes->value("speed", pre->speed);
     const FrameNumber start = m_changes->value("innerStartFrame", pre->innerStartFrame);
+    const FrameNumber lead  = m_changes->value("leadFrames", pre->leadFrames);
     const auto mode = modeFrom(m_changes->value("playbackMode", modeName(pre->playbackMode)));
-    if (!std::isfinite(speed) || speed < 0.01 || speed > 100.0 || start < 0 || !mode) {
-        std::cerr << "[SetPrecompInstance] speed, innerStartFrame or playbackMode out of range"
+    if (!std::isfinite(speed) || speed < 0.01 || speed > 100.0 || start < 0 || lead < 0 ||
+        !mode) {
+        std::cerr << "[SetPrecompInstance] speed, innerStartFrame, leadFrames or playbackMode out of range"
                   << std::endl;
         return false;
     }
     const auto before = EntityEdit::capture(registry, e);
     pre->speed           = speed;
     pre->innerStartFrame = start;
+    pre->leadFrames      = lead;
     pre->playbackMode    = *mode;
     m_edit.add(before, EntityEdit::capture(registry, e));
     m_layerPin = e;
@@ -290,7 +293,7 @@ json SetPrecompInstanceCommand::toJson() const {
 
 CommandPtr SetPrecompInstanceCommand::fromJson(const json& j) {
     json changes = json::object();
-    for (const char* key : {"speed", "innerStartFrame", "playbackMode"}) {
+    for (const char* key : {"speed", "innerStartFrame", "leadFrames", "playbackMode"}) {
         if (j.contains(key)) changes[key] = j.at(key);
     }
     return std::make_unique<SetPrecompInstanceCommand>(j.value("trackIndex", 0),
@@ -301,6 +304,7 @@ CommandPtr SetPrecompInstanceCommand::fromJson(const json& j) {
 // ---------------------------------------------------------------------------
 
 bool OpenPrecompTabCommand::execute(Engine& engine) {
+    if (m_preview) engine.setPrecompPreviewOpen(*m_preview);
     if (m_definition.empty()) {
         engine.openPrecompTab({});
         return true;
@@ -311,11 +315,15 @@ bool OpenPrecompTabCommand::execute(Engine& engine) {
 }
 
 json OpenPrecompTabCommand::toJson() const {
-    return {{"type", "OpenPrecompTab"}, {"definition", m_definition}};
+    json j = {{"type", "OpenPrecompTab"}, {"definition", m_definition}};
+    if (m_preview) j["preview"] = *m_preview;
+    return j;
 }
 
 CommandPtr OpenPrecompTabCommand::fromJson(const json& j) {
-    return std::make_unique<OpenPrecompTabCommand>(j.value("definition", ""));
+    std::optional<bool> preview;
+    if (j.contains("preview")) preview = j.at("preview").get<bool>();
+    return std::make_unique<OpenPrecompTabCommand>(j.value("definition", ""), preview);
 }
 
 bool AssertPrecompTabsCommand::execute(Engine& engine) {
@@ -372,6 +380,7 @@ bool AssertPrecompInstanceCommand::execute(Engine& engine) {
     got["shadows"]         = shadows;
     got["resolved"]        = pre->definitionDuration > 0;
     got["innerStartFrame"] = pre->innerStartFrame;
+    got["leadFrames"]      = pre->leadFrames;
     got["speed"]           = pre->speed;
     got["playbackMode"]    = modeName(pre->playbackMode);
     const Timeline& timeline = *engine.getTimeline();

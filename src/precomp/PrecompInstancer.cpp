@@ -1,6 +1,8 @@
 #include "entity/precomp/PrecompInstancer.hpp"
 
 #include "entity/components/ClipDecodeState.hpp"
+#include "entity/components/SolidLayerState.hpp"
+#include "entity/components/TextLayerState.hpp"
 #include "entity/media/Decoder.hpp"
 #include "entity/components/Precomp.hpp"
 #include "entity/components/TimelineTrack.hpp"
@@ -81,7 +83,41 @@ void copyClip(const Clip& from, Clip& to) {
     to = std::move(c);
 }
 
+void copyGenerative(entt::registry& registry, entt::entity from, entt::entity to) {
+    copyComponent<Layer>(registry, from, to);
+    copyComponent<SolidLayerState>(registry, from, to);
+
+    GenerativeLayer gen = registry.get<GenerativeLayer>(from);
+    const GenerativeLayer* old = registry.try_get<GenerativeLayer>(to);
+    gen.targetScreen     = entt::null;
+    gen.renderTargetSlot = old ? old->renderTargetSlot : -1;
+    const bool resized = !old || old->renderWidth != gen.renderWidth ||
+                         old->renderHeight != gen.renderHeight;
+    registry.emplace_or_replace<GenerativeLayer>(to, gen);
+
+    if (const auto* src = registry.try_get<TextLayerState>(from)) {
+        TextLayerState wanted = *src;
+        // The copy has its own texture, and is only drawn again when it differs.
+        const auto* has = registry.try_get<TextLayerState>(to);
+        const TextLayerState now = has ? *has : TextLayerState{};
+        wanted.textureSlot       = now.textureSlot;
+        wanted.textureGeneration = now.textureGeneration;
+        wanted.bakedWidth        = now.bakedWidth;
+        wanted.bakedHeight       = now.bakedHeight;
+        wanted.dirty = !has || now.dirty || resized || now.text != wanted.text ||
+                       now.fontFamily != wanted.fontFamily || now.fontSize != wanted.fontSize ||
+                       now.color != wanted.color || now.alignment != wanted.alignment ||
+                       now.bold != wanted.bold || now.italic != wanted.italic;
+        // Assigned, not replaced: TextSystem frees the texture when it is destroyed.
+        registry.get_or_emplace<TextLayerState>(to) = std::move(wanted);
+    }
+}
+
 } // namespace
+
+bool canBeInPrecomp(const entt::registry& registry, entt::entity layer) {
+    return registry.any_of<Clip, TextLayerState, SolidLayerState>(layer);
+}
 
 void adoptPrecompMember(entt::registry& registry, entt::entity layer,
                         const std::string& definitionId) {
@@ -143,13 +179,15 @@ void PrecompInstancer::sync(entt::entity instance, const PrecompDefinition& def)
         if (!comp) continue;
         const std::vector<entt::entity> layers = comp->layers;
         for (entt::entity master : layers) {
-            if (!m_registry.all_of<Clip>(master)) continue;  // Decision 7: clips only
+            if (!canBeInPrecomp(m_registry, master)) continue;
+            const bool isClip = m_registry.all_of<Clip>(master);
 
             entt::entity e = entt::null;
             if (const auto it = shadowOf.find(master); it != shadowOf.end()) {
                 e = it->second;
                 shadowOf.erase(it);
-                if (m_registry.get<Clip>(e).filepath != m_registry.get<Clip>(master).filepath) {
+                if (isClip &&
+                    m_registry.get<Clip>(e).filepath != m_registry.get<Clip>(master).filepath) {
                     destroyLayerEntities(m_registry, e);
                     e = entt::null;
                 }
@@ -157,12 +195,16 @@ void PrecompInstancer::sync(entt::entity instance, const PrecompDefinition& def)
             const bool isNew = e == entt::null;
             if (isNew) {
                 e = m_registry.create();
-                m_registry.emplace<Clip>(e);
                 m_registry.emplace<PrecompShadow>(e, instance, master);
             }
 
-            copyClip(m_registry.get<Clip>(master), m_registry.get<Clip>(e));
-            m_registry.get<Clip>(e).targetScreen = entt::null;
+            if (isClip) {
+                if (isNew) m_registry.emplace<Clip>(e);
+                copyClip(m_registry.get<Clip>(master), m_registry.get<Clip>(e));
+                m_registry.get<Clip>(e).targetScreen = entt::null;
+            } else {
+                copyGenerative(m_registry, master, e);
+            }
             // Only what authoring changes. TimelineTrack, routing and remote
             // control are the main timeline's business.
             copyComponent<Transform>(m_registry, master, e);
@@ -170,7 +212,7 @@ void PrecompInstancer::sync(entt::entity instance, const PrecompDefinition& def)
             copyComponent<AnimatedProperties>(m_registry, master, e);
             copyEffects(m_registry, master, e);
 
-            if (isNew && m_provision) {
+            if (isNew && isClip && m_provision) {
                 const std::string filepath = m_registry.get<Clip>(e).filepath;
                 if (!filepath.empty()) m_provision(e, filepath);
             }

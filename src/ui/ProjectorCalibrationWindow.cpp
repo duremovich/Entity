@@ -441,15 +441,18 @@ void ProjectorCalibrationWindow::renderScenePane(ImVec2 panePos, ImVec2 paneSize
                 mesh = model->mesh.isValid() ? &model->mesh : nullptr;
         }
         void* texID = nullptr;
-        if (auto* renderer = m_engine->getRenderer())
+        auto* renderer = m_engine->getRenderer();
+        if (renderer)
             texID = renderer->getComposeTargetTextureID(screen->renderTargetSlot);
 
         const auto eff = computeEffectiveScale(screen->size, mesh);
+        if (texID) renderer->beginPicture(dl);
         m_renderer.drawScreen(dl, panePos, paneSize,
             glm::vec3(screen->position[0], screen->position[1], screen->position[2]),
             glm::vec3(screen->rotation[0], screen->rotation[1], screen->rotation[2]),
             glm::vec3(eff[0], eff[1], eff[2]),
             reinterpret_cast<ImTextureID>(texID), false, mesh);
+        if (texID) renderer->endPicture(dl);
 
         if (m_showWireframe && mesh) {
             // Match Stage3DRenderer::drawScreen exactly — screen position is
@@ -657,15 +660,18 @@ void ProjectorCalibrationWindow::renderProjectorPane(ImVec2 panePos, ImVec2 pane
                 mesh = model->mesh.isValid() ? &model->mesh : nullptr;
         }
         void* texID = nullptr;
-        if (auto* renderer = m_engine->getRenderer())
+        auto* renderer = m_engine->getRenderer();
+        if (renderer)
             texID = renderer->getComposeTargetTextureID(screen->renderTargetSlot);
 
         const auto eff = computeEffectiveScale(screen->size, mesh);
+        if (texID) renderer->beginPicture(dl);
         m_renderer.drawScreen(dl, viewPos, viewSize,
             glm::vec3(screen->position[0], screen->position[1], screen->position[2]),
             glm::vec3(screen->rotation[0], screen->rotation[1], screen->rotation[2]),
             glm::vec3(eff[0], eff[1], eff[2]),
             reinterpret_cast<ImTextureID>(texID), false, mesh);
+        if (texID) renderer->endPicture(dl);
     }
     m_renderer.endRender(dl, viewPos, viewSize);
 

@@ -53,7 +53,9 @@ public:
                             std::string goldenFilepath);
     bool requestScreenshotCapture(int slot,
                                   std::string pngFilepath,
-                                  bool fullWindow);
+                                  bool fullWindow,
+                                  std::string compareWith = {},
+                                  int maxDifference = 1);
 
     // Called from Engine::run()'s R2D drain. Looks up the parked entry and
     // applies the resolution logic (write hash file, golden compare, or
@@ -77,6 +79,8 @@ private:
         std::string hashFilepath;
         std::string goldenFilepath;
         std::string screenshotFilepath;
+        std::string compareWith{};  // another picture; empty = none
+        int         maxDifference{1};
     };
 
     bus::IMessageTransport* m_transport{nullptr};

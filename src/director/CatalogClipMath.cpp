@@ -25,17 +25,17 @@ Clip clipFromCatalog(const bus::ClipCatalogEntry& e) {
     return c;
 }
 
-LayerClock catalogClock(const bus::ClipCatalogEntry& e, FrameNumber mainFrame, double mainFps) {
-    if (!e.precomp.inUse()) return {true, mainFrame, mainFps, false};
+LayerClock catalogClock(const bus::PrecompClockSnapshot& c, FrameNumber mainFrame, double mainFps) {
+    if (!c.inUse()) return {true, mainFrame, mainFps, false};
     PrecompInstanceParams p;
-    p.instanceStartFrame  = e.precomp.startFrame;
-    p.instanceDuration    = e.precomp.duration;
-    p.innerStartFrame     = e.precomp.innerStartFrame;
-    p.leadFrames          = e.precomp.leadFrames;
-    p.definitionDuration  = e.precomp.definitionDuration;
-    p.definitionFrameRate = e.precomp.definitionFrameRate;
-    p.speed               = e.precomp.speed;
-    p.playbackMode        = static_cast<PlaybackMode>(e.precomp.playbackMode);
+    p.instanceStartFrame  = c.startFrame;
+    p.instanceDuration    = c.duration;
+    p.innerStartFrame     = c.innerStartFrame;
+    p.leadFrames          = c.leadFrames;
+    p.definitionDuration  = c.definitionDuration;
+    p.definitionFrameRate = c.definitionFrameRate;
+    p.speed               = c.speed;
+    p.playbackMode        = static_cast<PlaybackMode>(c.playbackMode);
     const PrecompFrameResult r = mapOuterToInnerFrame(p, mainFrame, mainFps);
     return {r.active, r.innerFrame, p.definitionFrameRate, r.pingPongReverse};
 }

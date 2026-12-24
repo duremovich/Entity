@@ -136,12 +136,12 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     {
         ZoneScopedN("Compositor::pass1_5_effects");
 
-        // Clips inside precomps first: PASS 1.6 needs them for its picture.
+        // Layers inside precomps first: PASS 1.6 needs them for its picture.
         for (auto& cl : rf.contentLayers) {
             if (cl.precompTarget != UINT64_MAX) runEffectChain(cl);
         }
 
-        // PASS 1.6 — draw each precomp instance from its clips.
+        // PASS 1.6 — draw each precomp instance from its layers.
         drawPrecomps(rf);
 
         for (auto& cl : rf.contentLayers) {

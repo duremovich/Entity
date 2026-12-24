@@ -19,6 +19,7 @@
 
 // Forward declarations
 struct GLFWwindow;
+struct ImDrawList;
 
 namespace entity {
 
@@ -291,6 +292,11 @@ public:
     // callers and are not gated). StageWindow / ProjectorCalibrationWindow
     // are the reference callers.
     virtual void*      getComposeTargetTextureID(uint32_t slot = 0) const = 0;
+    // Compose targets hold linear light. ImGui draws between these two calls go
+    // through the output's display transform; without them the picture is too
+    // dark. `layer`: a layer's target (kLayerColorSpace), not a screen's.
+    virtual void       beginPicture(ImDrawList* /*list*/, bool /*layer*/ = false) {}
+    virtual void       endPicture(ImDrawList* /*list*/) {}
     virtual uint32_t   getComposeTargetWidth(uint32_t slot = 0) const = 0;
     virtual uint32_t   getComposeTargetHeight(uint32_t slot = 0) const = 0;
     virtual bool       isComposeTargetReady(uint32_t slot = 0) const = 0;

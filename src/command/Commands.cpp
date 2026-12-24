@@ -1556,6 +1556,13 @@ static bool capture(Engine& engine, const std::string& what, const std::string& 
     // A screen has no render target until the show thread has drawn it once.
     const auto slotOf = [screen, slot](Engine& e) -> std::optional<std::uint32_t> {
         if (screen.empty()) return slot;
+        if (screen == "<precomp preview>") {
+            const entt::entity p = e.precompPreview();
+            const auto* gen = p != entt::null && e.getRegistry().valid(p)
+                ? e.getRegistry().try_get<GenerativeLayer>(p) : nullptr;
+            if (!gen || gen->renderTargetSlot < 0) return std::nullopt;
+            return static_cast<std::uint32_t>(gen->renderTargetSlot);
+        }
         for (auto [entity, s] : e.getRegistry().view<Screen>().each()) {
             if (s.name == screen && s.renderTargetValid) return s.renderTargetSlot;
         }
@@ -1589,8 +1596,10 @@ static bool capture(Engine& engine, const std::string& what, const std::string& 
 bool CaptureScreenshotCommand::execute(Engine& engine) {
     std::cout << "[CaptureScreenshot] Queuing capture to: " << m_filepath << std::endl;
     return capture(engine, getDescription(), m_region == Region::FullWindow ? "" : m_screen,
-                   m_composeSlot, [path = m_filepath, region = m_region](CaptureBroker& b, int slot) {
-                       return b.requestScreenshotCapture(slot, path, region == Region::FullWindow);
+                   m_composeSlot, [path = m_filepath, region = m_region, with = m_compareWith,
+                                    diff = m_maxDifference](CaptureBroker& b, int slot) {
+                       return b.requestScreenshotCapture(slot, path, region == Region::FullWindow,
+                                                         with, diff);
                    });
 }
 
@@ -1603,6 +1612,10 @@ nlohmann::json CaptureScreenshotCommand::toJson() const {
         {"composeSlot", m_composeSlot}
     };
     if (!m_screen.empty()) j["screen"] = m_screen;
+    if (!m_compareWith.empty()) {
+        j["compareWith"]   = m_compareWith;
+        j["maxDifference"] = m_maxDifference;
+    }
     return j;
 }
 
@@ -1618,7 +1631,8 @@ CommandPtr CaptureScreenshotCommand::fromJson(const nlohmann::json& j) {
         region = Region::FullWindow;
     }
     return std::make_unique<CaptureScreenshotCommand>(
-        filepath, region, j.value("composeSlot", 0u), j.value("screen", ""));
+        filepath, region, j.value("composeSlot", 0u), j.value("screen", ""),
+        j.value("compareWith", ""), j.value("maxDifference", 1));
 }
 
 bool CaptureHashCommand::execute(Engine& engine) {
@@ -8144,8 +8158,9 @@ bool PasteClipCommand::execute(Engine& engine) {
 
     m_created.clear();
     for (const auto& snap : group) {
-        if (engine.editedPrecomp() && !snap.layer.has<Clip>()) {
-            std::cerr << "[PasteClip] Skipped one entry: only clips can go in a precomp"
+        if (engine.editedPrecomp() && !snap.layer.has<Clip>() &&
+            !snap.layer.has<TextLayerState>() && !snap.layer.has<SolidLayerState>()) {
+            std::cerr << "[PasteClip] Skipped one entry: only clips, text and solids can go in a precomp"
                       << std::endl;
             continue;
         }

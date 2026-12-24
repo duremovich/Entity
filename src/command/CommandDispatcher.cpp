@@ -27,7 +27,7 @@ CommandDispatcher::CommandDispatcher() {
 CommandDispatcher::~CommandDispatcher() = default;
 
 bool CommandDispatcher::worksInPrecomp(const Command& command) {
-    // Not here: sections, cues, layers other than clips, screens, routing and
+    // Not here: sections, cues, most kinds of layers, screens, routing and
     // remote control, which a precomp doesn't have.
     static const std::unordered_set<std::string_view> kNames{
         "SelectClip", "DeselectAll", "SplitClip", "DuplicateClip", "DeleteClip", "DeleteClips",
@@ -43,7 +43,11 @@ bool CommandDispatcher::worksInPrecomp(const Command& command) {
         "AddEffect", "RemoveEffect", "SetEffectEnabled", "SetEffectFloatParam", "SetEffectParam",
         "ConnectEffect", "DisconnectEffect", "SetEffectGraphTopology", "ReorderEffect",
         "AssertLayerPlacement", "AssertTrackLayerCount", "AssertKeyframeCount",
-        "AssertKeyframeInterpolation", "AssertEffectKeyframeCount", "AssertLayerProperties"};
+        "AssertKeyframeInterpolation", "AssertEffectKeyframeCount", "AssertLayerProperties",
+        "CreateTextLayer", "CreateSolidLayer", "SetTextContent", "SetTextFont", "SetTextFontSize",
+        "SetTextColor", "SetTextAlignment", "SetTextBold", "SetTextItalic",
+        "SetTextLayerProperties", "AssertTextLayerState", "SetSolidColor",
+        "SetGenerativeRenderSize"};
     return kNames.contains(command.getTypeName());
 }
 
@@ -84,8 +88,7 @@ void CommandDispatcher::enqueue(CommandPtr command) {
     // Track numbers and frames in these come from the tab the user is looking at.
     static const std::unordered_set<std::string_view> kMainOnly{
         "AddSectionBreak", "AddCueAt", "CreateObjectAnimationLayer", "CreateMuncherLayer",
-        "CreateTextLayer", "CreateSolidLayer", "CreateSignalLayer", "CreateClipLayer",
-        "CreatePrecompInstance", "SetClipTargetScreen", "SetContentRouting", "PatchLayerRemote",
+        "CreateSignalLayer", "CreateClipLayer", "CreatePrecompInstance", "SetClipTargetScreen", "SetContentRouting", "PatchLayerRemote",
         "UnpatchLayerRemote", "SetClipSectionBehavior"};
     if (!m_openPrecomp.empty() && !m_commandRunning &&
         kMainOnly.contains(command->getTypeName())) {

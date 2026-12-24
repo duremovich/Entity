@@ -378,8 +378,13 @@ Where these differ from the text above, these hold.
   not `DeletedLayerKind`.
 - **Tabs.** One `TimelineWidget` per tab, so each keeps its scroll and zoom. A tab
   has its own edit playhead; Space and K stay on the show's transport.
-- **Preview.** The fallback was taken: the picture is seen through instances on the
-  main timeline, at the main playhead. A precomp without an instance shows nothing.
+- **Preview.** A window next to the tab shows the precomp at the tab's own playhead.
+  It is an instance on no track and no screen (`PrecompPreview`), so it goes through
+  the same render path as the others. It is off until switched on, because it decodes
+  a second time.
+- **Text and solids (7).** Both are allowed inside. A copy of a text layer has its own
+  texture and is only drawn again when the text or its size changes. Muncher, object
+  animation and signals stay out, for the reasons in Decision 7.
 - **Snapshot size** was not measured separately. A copy costs one catalogue entry,
   the same as an ordinary clip.
 

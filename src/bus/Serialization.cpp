@@ -397,6 +397,37 @@ OutputSnapshot decodeOutputSnapshot(const json& j) {
 ojson encode(const BakedTrack& t);
 BakedTrack decodeBakedTrack(const json& j);
 
+void encodePrecomp(ojson& j, const PrecompClockSnapshot& c) {
+    if (!c.inUse() && !c.preview) return;
+    ojson p = ojson::object();
+    p["instance"]            = c.instance;
+    p["startFrame"]          = c.startFrame;
+    p["duration"]            = c.duration;
+    p["innerStartFrame"]     = c.innerStartFrame;
+    p["leadFrames"]          = c.leadFrames;
+    p["definitionDuration"]  = c.definitionDuration;
+    p["definitionFrameRate"] = c.definitionFrameRate;
+    p["speed"]               = c.speed;
+    p["playbackMode"]        = c.playbackMode;
+    p["preview"]             = c.preview;
+    j["precomp"]             = std::move(p);
+}
+
+void decodePrecomp(const json& j, PrecompClockSnapshot& c) {
+    if (!j.contains("precomp")) return;
+    const auto& p = j.at("precomp");
+    c.instance            = p.value("instance", std::uint64_t{UINT64_MAX});
+    c.startFrame          = p.value("startFrame", FrameNumber{0});
+    c.duration            = p.value("duration", FrameNumber{0});
+    c.innerStartFrame     = p.value("innerStartFrame", FrameNumber{0});
+    c.leadFrames          = p.value("leadFrames", FrameNumber{0});
+    c.definitionDuration  = p.value("definitionDuration", FrameNumber{0});
+    c.definitionFrameRate = p.value("definitionFrameRate", 30.0);
+    c.speed               = p.value("speed", 1.0);
+    c.playbackMode        = p.value("playbackMode", 0);
+    c.preview             = p.value("preview", false);
+}
+
 ojson encode(const GenerativeLayerSnapshot& g) {
     ojson j = ojson::object();
     j["entity"]            = g.entity;
@@ -473,6 +504,7 @@ ojson encode(const GenerativeLayerSnapshot& g) {
     for (const auto& t : g.tracks) tracksArr.push_back(encode(t));
     j["tracks"]            = std::move(tracksArr);
     j["remoteSlot"]        = g.remoteSlot;
+    encodePrecomp(j, g.precomp);
     return j;
 }
 
@@ -484,6 +516,7 @@ GenerativeLayerSnapshot decodeGenerativeLayerSnapshot(const json& j) {
                         : (kindInt == 2) ? GenerativeLayerSnapshot::Kind::Solid
                         : (kindInt == 3) ? GenerativeLayerSnapshot::Kind::Precomp
                         : GenerativeLayerSnapshot::Kind::Muncher;  // forward-compat: unknown ↦ Muncher
+    decodePrecomp(j, g.precomp);
     g.targetScreen      = j.value("targetScreen",      std::uint64_t{UINT64_MAX});
     int gModeRaw        = j.value("mode",              0);
     g.mode              = (gModeRaw == 1) ? 1 : 0;
@@ -887,19 +920,7 @@ LayerEffectsSnapshot decodeLayerEffectsSnapshot(const json& j) {
 ojson encode(const ClipCatalogEntry& e) {
     ojson j = ojson::object();
     j["entity"]               = e.entity;
-    if (e.precomp.inUse()) {
-        ojson p = ojson::object();
-        p["instance"]            = e.precomp.instance;
-        p["startFrame"]          = e.precomp.startFrame;
-        p["duration"]            = e.precomp.duration;
-        p["innerStartFrame"]     = e.precomp.innerStartFrame;
-        p["leadFrames"]          = e.precomp.leadFrames;
-        p["definitionDuration"]  = e.precomp.definitionDuration;
-        p["definitionFrameRate"] = e.precomp.definitionFrameRate;
-        p["speed"]               = e.precomp.speed;
-        p["playbackMode"]        = e.precomp.playbackMode;
-        j["precomp"]             = std::move(p);
-    }
+    encodePrecomp(j, e.precomp);
     j["startFrame"]           = e.startFrame;
     j["duration"]             = e.duration;
     j["mediaStartFrame"]      = e.mediaStartFrame;
@@ -955,18 +976,7 @@ ojson encode(const ClipCatalogEntry& e) {
 ClipCatalogEntry decodeClipCatalogEntry(const json& j) {
     ClipCatalogEntry e;
     e.entity          = j.at("entity").get<std::uint64_t>();
-    if (j.contains("precomp")) {
-        const auto& p = j.at("precomp");
-        e.precomp.instance            = p.value("instance", std::uint64_t{UINT64_MAX});
-        e.precomp.startFrame          = p.value("startFrame", FrameNumber{0});
-        e.precomp.duration            = p.value("duration", FrameNumber{0});
-        e.precomp.innerStartFrame     = p.value("innerStartFrame", FrameNumber{0});
-        e.precomp.leadFrames          = p.value("leadFrames", FrameNumber{0});
-        e.precomp.definitionDuration  = p.value("definitionDuration", FrameNumber{0});
-        e.precomp.definitionFrameRate = p.value("definitionFrameRate", 30.0);
-        e.precomp.speed               = p.value("speed", 1.0);
-        e.precomp.playbackMode        = p.value("playbackMode", 0);
-    }
+    decodePrecomp(j, e.precomp);
     e.startFrame      = j.at("startFrame").get<FrameNumber>();
     e.duration        = j.at("duration").get<FrameNumber>();
     e.mediaStartFrame = j.at("mediaStartFrame").get<FrameNumber>();

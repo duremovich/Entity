@@ -5,6 +5,8 @@
 #include "entity/timeline/Timeline.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 namespace entity {
 
@@ -17,6 +19,14 @@ std::optional<PrecompInstanceParams> precompParams(const entt::registry& registr
     if (!pre || !layer || pre->definitionDuration <= 0) return std::nullopt;
 
     PrecompInstanceParams p;
+    if (const auto* preview = registry.try_get<PrecompPreview>(instance)) {
+        // Whatever the main playhead does: a precomp of one frame.
+        p.instanceDuration    = std::numeric_limits<std::int32_t>::max();
+        p.innerStartFrame     = std::clamp<FrameNumber>(preview->frame, 0, pre->definitionDuration - 1);
+        p.definitionDuration  = p.innerStartFrame + 1;
+        p.definitionFrameRate = pre->definitionFrameRate;
+        return p;
+    }
     p.instanceStartFrame = layer->startFrame;
     // Like any other layer it stays for the fade of a break at its end.
     const FrameNumber end = layer->startFrame + layer->duration;

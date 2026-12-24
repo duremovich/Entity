@@ -102,6 +102,30 @@ inline std::uint64_t resolveTargetScreen(const entt::registry& reg,
         : entityToU64(legacyTargetScreen);
 }
 
+// For a layer in a precomp instance: what its frames come from. False = nothing to
+// show, the precomp is missing.
+bool bakePrecompClock(const entt::registry& reg, const Timeline* timeline, entt::entity layer,
+                      bus::PrecompClockSnapshot& out) {
+    const auto* shadow = reg.try_get<PrecompShadow>(layer);
+    if (!shadow) {
+        out.preview = reg.all_of<PrecompPreview>(layer);
+        return true;
+    }
+    out.preview = reg.all_of<PrecompPreview>(shadow->instance);
+    const auto p = timeline ? precompParams(reg, *timeline, shadow->instance) : std::nullopt;
+    if (!p) return false;
+    out.instance            = entityToU64(shadow->instance);
+    out.startFrame          = p->instanceStartFrame;
+    out.duration            = p->instanceDuration;
+    out.innerStartFrame     = p->innerStartFrame;
+    out.leadFrames          = p->leadFrames;
+    out.definitionDuration  = p->definitionDuration;
+    out.definitionFrameRate = p->definitionFrameRate;
+    out.speed               = p->speed;
+    out.playbackMode        = static_cast<int>(p->playbackMode);
+    return true;
+}
+
 // Bake a layer's resolved routing → bus route list (ADR-0021 wire format,
 // ADR-0022 resolution path). `mode` mirrors entity::RouteMode (0=Direct,
 // 1=Tiled). Empty `targets` is left empty so the show side expands it to
@@ -767,20 +791,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
 
         bus::ClipCatalogEntry ce;
         ce.entity          = static_cast<std::uint64_t>(entity);
-        if (const auto* shadow = m_registry.try_get<PrecompShadow>(entity)) {
-            if (!m_timeline) continue;
-            const auto p = precompParams(m_registry, *m_timeline, shadow->instance);
-            if (!p) continue;
-            ce.precomp.instance            = static_cast<std::uint64_t>(shadow->instance);
-            ce.precomp.startFrame          = p->instanceStartFrame;
-            ce.precomp.duration            = p->instanceDuration;
-            ce.precomp.innerStartFrame     = p->innerStartFrame;
-            ce.precomp.leadFrames          = p->leadFrames;
-            ce.precomp.definitionDuration  = p->definitionDuration;
-            ce.precomp.definitionFrameRate = p->definitionFrameRate;
-            ce.precomp.speed               = p->speed;
-            ce.precomp.playbackMode        = static_cast<int>(p->playbackMode);
-        }
+        if (!bakePrecompClock(m_registry, m_timeline, entity, ce.precomp)) continue;
         ce.startFrame      = clip.startFrame;
         ce.duration        = clip.duration;
         ce.mediaStartFrame = clip.mediaStartFrame;
@@ -912,9 +923,10 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     // MunchersGameState.
     out.generativeLayers.clear();
     for (auto [entity, layer, gen] :
-            m_registry.view<Layer, GenerativeLayer>().each()) {
+            m_registry.view<Layer, GenerativeLayer>(entt::exclude<PrecompMember>).each()) {
         bus::GenerativeLayerSnapshot snap;
         snap.entity       = static_cast<std::uint64_t>(entity);
+        if (!bakePrecompClock(m_registry, m_timeline, entity, snap.precomp)) continue;
         snap.targetScreen = resolveTargetScreen(m_registry, entity, gen.targetScreen);
         bakeRoutes(m_registry, entity, snap.routes, snap.mode);
         snap.startFrame   = layer.startFrame;
@@ -1251,7 +1263,7 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
 
     // Show thread reads ONLY the clip catalog — zero registry access.
     for (const auto& ce : scene.clipCatalog) {
-        const LayerClock clock = catalogClock(ce, currentFrame, timelineFrameRate);
+        const LayerClock clock = catalogClock(ce.precomp, currentFrame, timelineFrameRate);
         if (!isShowing(ce, clock)) continue;
         const Clip clip = clipFromCatalog(ce);
 
@@ -1482,7 +1494,7 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
             if (ce) {
                 reEvaluateEffectTracks(
                     c, ce->startFrame,
-                    catalogClock(*ce, currentFrame, timelineFrameRate).frame);
+                    catalogClock(ce->precomp, currentFrame, timelineFrameRate).frame);
             }
         }
         // Move — `c` carries routes + effect paramBlobs/tracks; a copy
@@ -1501,15 +1513,23 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
     // [startFrame, layerEnd + sectionFadeTailFrames(layerEnd)).
     std::erase_if(out.generativeLayers, [&](const bus::GenerativeLayerSnapshot& gl) {
         const FrameNumber layerEnd = gl.startFrame + gl.duration;
+        if (gl.precomp.inUse()) {  // no section breaks in there
+            const LayerClock clock = catalogClock(gl.precomp, currentFrame, timelineFrameRate);
+            return !clock.active || clock.frame < gl.startFrame || clock.frame >= layerEnd;
+        }
         return currentFrame < gl.startFrame ||
                currentFrame >= layerEnd + sectionFadeTailFrames(layerEnd);
     });
 
     for (const auto& gl : out.generativeLayers) {
         bus::ContentLayerSnapshot c;
+        const FrameNumber glFrame =
+            catalogClock(gl.precomp, currentFrame, timelineFrameRate).frame;
         c.entity                = gl.entity;
         c.targetScreen          = gl.targetScreen;
-        fillRoutes(c, gl.routes, gl.mode, gl.targetScreen);
+        if (gl.precomp.inUse()) c.precompTarget = gl.precomp.instance;
+        else if (gl.precomp.preview) c.precompTarget = bus::ContentLayerSnapshot::NO_SCREEN;
+        else fillRoutes(c, gl.routes, gl.mode, gl.targetScreen);
         c.transformMatrix       = gl.transformMatrix;
         c.opacity               = gl.opacity;
         // NEW-07 + ADR-0028: re-evaluate baked animation and apply remote
@@ -1525,8 +1545,8 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
             }
             if (!gl.tracks.empty() || remotePtr) {
                 const FrameNumber localFrame =
-                    (currentFrame >= gl.startFrame)
-                        ? (currentFrame - gl.startFrame)
+                    (glFrame >= gl.startFrame)
+                        ? (glFrame - gl.startFrame)
                         : FrameNumber{0};
                 evaluateBakedTransform(gl.tracks, gl.position, gl.rotation, gl.scale,
                                        gl.opacity, localFrame,
@@ -1537,8 +1557,10 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
         // via the layer-agnostic overload. Without this Text / Muncher layers
         // queued at a section break pop on at full opacity instead of waiting
         // invisible until GO + fading in.
-        c.sectionFadeMultiplier = computeSectionFadeMultiplier(
-            gl.startFrame, gl.startFrame + gl.duration);
+        if (c.precompTarget == UINT64_MAX) {  // an instance fades as a whole
+            c.sectionFadeMultiplier = computeSectionFadeMultiplier(
+                gl.startFrame, gl.startFrame + gl.duration);
+        }
         c.blendMode             = gl.blendMode;
         c.zOrder                = gl.zOrder;
         c.sourceKind            = bus::ContentLayerSnapshot::SourceKind::Compose;
@@ -1553,7 +1575,7 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
             c.effectChainSlotB   = le->slotB;
             c.effectsOutputIndex = le->outputIndex;
             // NEW-07 for effect params — see the clip branch above.
-            reEvaluateEffectTracks(c, gl.startFrame, currentFrame);
+            reEvaluateEffectTracks(c, gl.startFrame, glFrame);
         }
         out.contentLayers.push_back(std::move(c));  // see clip branch
     }

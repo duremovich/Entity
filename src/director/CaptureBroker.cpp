@@ -4,6 +4,11 @@
 #include "entity/bus/Serialization.hpp"
 #include "entity/command/CommandDispatcher.hpp"
 
+#include "entity/core/PathUtf8.hpp"
+#include <stb_image.h>
+#include <algorithm>
+#include <cstdlib>
+#include <vector>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -21,6 +26,45 @@ void publishRequest(bus::IMessageTransport& transport,
 }
 
 } // anonymous namespace
+
+namespace {
+
+// Empty if no channel of any pixel differs by more than maxDifference.
+std::string comparePictures(const std::string& a, const std::string& b, int maxDifference) {
+    struct Picture {
+        int w{0}, h{0};
+        std::vector<unsigned char> rgba;
+    };
+    const auto load = [](const std::string& path) {
+        Picture p;
+        std::ifstream in(utf8ToPath(path), std::ios::binary);
+        const std::vector<unsigned char> file((std::istreambuf_iterator<char>(in)),
+                                              std::istreambuf_iterator<char>());
+        int channels = 0;
+        if (auto* data = stbi_load_from_memory(file.data(), static_cast<int>(file.size()), &p.w,
+                                               &p.h, &channels, 4)) {
+            p.rgba.assign(data, data + static_cast<size_t>(p.w) * p.h * 4);
+            stbi_image_free(data);
+        }
+        return p;
+    };
+    const Picture pa = load(a), pb = load(b);
+    if (pa.rgba.empty()) return "Can't read " + a;
+    if (pb.rgba.empty()) return "Can't read " + b;
+    if (pa.w != pb.w || pa.h != pb.h) return a + " and " + b + " differ in size";
+    size_t different = 0;
+    int    most      = 0;
+    for (size_t i = 0; i < pa.rgba.size(); ++i) {
+        const int d = std::abs(int(pa.rgba[i]) - int(pb.rgba[i]));
+        most = std::max(most, d);
+        different += d > maxDifference;
+    }
+    if (different == 0) return {};
+    return a + " and " + b + " differ in " + std::to_string(different) + " channels, by up to " +
+           std::to_string(most);
+}
+
+} // namespace
 
 bool CaptureBroker::requestHashCapture(int slot,
                                        std::string hashFilepath,
@@ -53,7 +97,9 @@ bool CaptureBroker::requestHashCapture(int slot,
 
 bool CaptureBroker::requestScreenshotCapture(int slot,
                                              std::string pngFilepath,
-                                             bool fullWindow) {
+                                             bool fullWindow,
+                                             std::string compareWith,
+                                             int maxDifference) {
     if (!m_transport) {
         if (m_dispatcher) {
             m_dispatcher->addErrorToResults(
@@ -74,7 +120,9 @@ bool CaptureBroker::requestScreenshotCapture(int slot,
                           PendingCapture{Kind::Screenshot,
                                          {},
                                          {},
-                                         std::move(pngFilepath)});
+                                         std::move(pngFilepath),
+                                         std::move(compareWith),
+                                         maxDifference});
     }
     publishRequest(*m_transport, msg);
     return true;
@@ -105,6 +153,16 @@ void CaptureBroker::handleCaptureCompleted(const bus::CaptureCompleted& reply) {
     if (entry.kind == Kind::Screenshot) {
         if (m_dispatcher) {
             m_dispatcher->addScreenshotToResults(entry.screenshotFilepath);
+        }
+        if (!entry.compareWith.empty()) {
+            const std::string error = comparePictures(entry.screenshotFilepath, entry.compareWith,
+                                                      entry.maxDifference);
+            if (error.empty()) {
+                std::cout << "[CaptureScreenshot] PASS against " << entry.compareWith << std::endl;
+            } else {
+                std::cerr << "[CaptureScreenshot] FAIL: " << error << std::endl;
+                if (m_dispatcher) m_dispatcher->addErrorToResults(error);
+            }
         }
         return;
     }

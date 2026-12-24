@@ -4,6 +4,7 @@
 #include "entity/render/TextRasterizer.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/GenerativeLayer.hpp"
+#include "entity/components/Precomp.hpp"
 #include "entity/components/TextLayerState.hpp"
 #include "entity/components/RemotePatch.hpp"
 #include "entity/remote/RemoteControlStore.hpp"
@@ -70,7 +71,8 @@ void TextSystem::update(entt::registry& registry, float /*deltaTime*/) {
         }
     }
 
-    auto view = registry.view<Layer, GenerativeLayer, TextLayerState>();
+    // What is in a precomp isn't drawn itself, its copies are.
+    auto view = registry.view<Layer, GenerativeLayer, TextLayerState>(entt::exclude<PrecompMember>);
 
     // Early-out when nothing is dirty.
     bool anyDirty = false;

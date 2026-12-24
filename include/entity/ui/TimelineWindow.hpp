@@ -50,6 +50,7 @@ public:
 
 private:
     void renderTabs();
+    void renderPrecompPreview();
 
     std::unique_ptr<TimelineWidget> m_widget;
     std::map<std::string, std::unique_ptr<TimelineWidget>> m_precompWidgets;

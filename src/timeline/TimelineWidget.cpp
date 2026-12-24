@@ -105,6 +105,15 @@ void TimelineWidget::renderPrecompSettings() {
         std::snprintf(m_precompName, sizeof(m_precompName), "%s", def->name.c_str());
         ImGui::OpenPopup("PrecompSettings");
     }
+    if (def) {
+        ImGui::SameLine();
+        bool preview = m_engine->precompPreviewOpen();
+        if (ImGui::Checkbox("Preview", &preview)) m_engine->setPrecompPreviewOpen(preview);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Shows the precomp at this tab's playhead, also when it isn't\n"
+                              "used on the main timeline. Not on the outputs.");
+        }
+    }
     if (def && ImGui::BeginPopup("PrecompSettings")) {
         const auto set = [&](const char* key, auto value) {
             m_commandDispatcher->enqueue(std::make_unique<SetPrecompDefinitionCommand>(
