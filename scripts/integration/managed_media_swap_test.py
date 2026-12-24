@@ -120,7 +120,7 @@ def main() -> None:
     sys.stdout.reconfigure(errors="replace")  # the editor prints more than cp1252 has
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
-    parser.add_argument("part", choices=["files", "versions", "locks"])
+    parser.add_argument("part", choices=["files", "versions", "import", "locks"])
     editor = parser.parse_args().editor.resolve()
     if not SOURCE.exists():
         sys.exit(f"FAIL: {SOURCE} is missing; run scripts/perf/setup-audio-fixtures.ps1")
@@ -128,6 +128,9 @@ def main() -> None:
     write_project()
     if PART == "versions":
         versions(editor)
+        return
+    if PART == "import":
+        imports(editor)
         return
     if PART == "locks":
         locks(editor)
@@ -237,6 +240,55 @@ def locks(editor: Path) -> None:
     with MEDIA.open("ab"):
         pass
     print("ok: nothing is locked once the editor is closed")
+
+
+def imports(editor: Path) -> None:
+    """New versions imported by hand, and files found after Save As."""
+    content = SHOW / "content"
+    # v1 has no sound, v2 is the tone.
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(SOURCE), "-an", "-c", "copy",
+                    str(content / "tone_v1.mov")], check=True)
+    MEDIA.unlink()
+    version = WORK / "tone_v2.mov"
+    shutil.copy(SOURCE, version)
+    project = json.loads(PROJECT.read_text(encoding="utf-8"))
+    project["mediaLibrary"][0]["originalPath"] = "content/tone_v1.mov"
+    project["nonHapImportPolicy"] = 2  # never transcode
+    PROJECT.write_text(json.dumps(project), encoding="utf-8")
+    copies = {"importStoragePolicy": 1}
+    quiet = {"type": "AssertAudioCaptureRms", "minRms": -1, "maxRms": 0.0001}
+    silent = [*PLAYS[:-1], quiet]
+    imported = {"type": "ImportFiles", "files": [version.as_posix()]}
+
+    log = run(editor, "a new version is imported", [
+        *silent, {"type": "WaitSeconds", "count": 2.0}, imported, *PLAYS], copies)
+    check((content / "tone_v2.mov").exists(), "it was copied in")
+    check("now plays" in log, "the clip plays it, not only its sound")
+    (content / "tone_v2.mov").unlink()
+
+    log = run(editor, "a new version is imported during playback", [
+        *silent, {"type": "Play"}, imported, *keep_playing(2), {"type": "ClearAudioCapture"},
+        {"type": "WaitSeconds", "count": 1.0}, quiet,
+        {"type": "Pause"}, {"type": "WaitSeconds", "count": 2.0}, *PLAYS], copies)
+    check(after_pause(log, "now plays"), "it waited until playback stopped")
+
+    # The folder that is watched is the project's, also after it moved.
+    moved = WORK / "moved"
+    (moved / "content").mkdir(parents=True)
+    flag = WORK / "moved.hash"
+
+    def copy() -> None:
+        while not flag.exists():
+            time.sleep(0.05)
+        shutil.copy(ROOT / "test_media" / "blend_bg" / "frame_000.png",
+                    moved / "content" / "later.png")
+
+    threading.Thread(target=copy, daemon=True).start()
+    log = run(editor, "a file lands after Save As", [
+        {"type": "SaveProject", "filepath": (moved / "show.entity").as_posix()},
+        {"type": "CaptureHash", "hashFilepath": flag.as_posix()},
+        {"type": "WaitSeconds", "count": 8.0}])
+    check("discovered content/later.png" in log, "it is in the library")
 
 
 def versions(editor: Path) -> None:

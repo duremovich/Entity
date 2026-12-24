@@ -238,9 +238,19 @@ TEST(UndoStack, SkipsStepsOfWhatIsGone) {
     d.enqueue(std::make_unique<Step>(log, 'c', gone));
     d.processQueue(engine, Affinity::Editor);
     gone = true;
+    EXPECT_TRUE(d.canUndo(engine));
     EXPECT_TRUE(d.undo(engine));
     EXPECT_EQ(log, "a");
     EXPECT_FALSE(d.undo(engine));
+
+    // With only such steps left the menu has nothing to offer.
+    gone = false;
+    d.enqueue(std::make_unique<Step>(log, 'd', gone));
+    d.processQueue(engine, Affinity::Editor);
+    EXPECT_TRUE(d.canUndo(engine));
+    gone = true;
+    EXPECT_EQ(d.getUndoDepth(), 1u);
+    EXPECT_FALSE(d.canUndo(engine));
 }
 
 // #139: a drag in the Properties window that has no command of its own.

@@ -1,0 +1,25 @@
+{
+    "version": 1,
+    "description": "Pipelines that take tens of milliseconds to build are built before a frame needs them (#142): for the colour space of a clip's file (a PNG and a ProRes file, neither in the default one), for one chosen in the media bin, for a clip with an effect (drawn into a layer target first), and for the first projector.",
+    "commands": [
+        {"type": "AddScreen", "name": "PipelineScreen", "width": 64, "height": 64},
+        {"type": "WaitFrames", "count": 5},
+        {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/audio/tone_1khz.mov", "trackIndex": 1, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 1, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitFrames", "count": 10},
+        {"type": "AssertPipelinesBuiltWhileDrawing", "maxCount": 0},
+        {"type": "SetInputColorSpace", "filepath": "test_media/quadrants/frame_000.png", "colorSpace": "ACEScg"},
+        {"type": "SetInputColorSpace", "filepath": "tests/fixtures/audio/tone_1khz.mov", "colorSpace": "ACEScct"},
+        {"type": "SeekToFrame", "frame": 5},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 1, "clipIndex": 0, "expected": 5, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitFrames", "count": 10},
+        {"type": "AssertPipelinesBuiltWhileDrawing", "maxCount": 0},
+        {"type": "AddEffect", "trackIndex": 0, "clipIndex": 0, "kindStableId": "core.gaussian_blur"},
+        {"type": "AddProjectorOutput", "screenName": "Main Screen", "displayIndex": 0, "width": 320, "height": 180},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "AssertPipelinesBuiltWhileDrawing", "maxCount": 0},
+        {"type": "Exit"}
+    ]
+}

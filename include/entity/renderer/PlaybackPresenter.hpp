@@ -62,7 +62,8 @@ public:
         // stale while the picture is moving perfectly well.
         FrameNumber       lastUploadedFrame{INVALID_FRAME};
         TextureColorSpace colorSpace{TextureColorSpace::Linear};
-        std::string       ocioColorSpace;
+        std::string       fileColorSpace;  // as decoded
+        std::string       ocioColorSpace;  // that, or the media bin's choice
         bool              premultiplied{true};  // DecodedFrame::premultiplied
     };
 

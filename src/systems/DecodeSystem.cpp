@@ -672,6 +672,7 @@ void DecodeSystem::createWorker(entt::entity entity, entt::registry& registry, F
     worker->cache     = m_frameCache;
     worker->allocator = m_bufferAllocator; // may be nullptr; worker falls back to per-frame malloc
     worker->entity   = entity;
+    worker->prepareColorSpace = m_prepareColorSpace;
     worker->running.store(true);
     worker->currentFrame.store(initialFrame);
     worker->targetFrame.store(initialFrame + DECODE_AHEAD_FRAMES);
@@ -858,6 +859,7 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
     DecodedFrame frame;
     FrameNumber nextFrame = 0;
 
+    std::string preparedColorSpace;
     while (worker->running.load()) {
         if (worker->paused.load()) {
             std::unique_lock<std::mutex> lock(worker->mutex);
@@ -965,6 +967,11 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
 
         if (result == Result::Success && frame.valid.load(std::memory_order_acquire)) {
             frame.frameNumber = nextFrame;
+            if (worker->prepareColorSpace && frame.ocioColorSpace != preparedColorSpace) {
+                ZoneScopedN("Prepare colour space");
+                preparedColorSpace = frame.ocioColorSpace;
+                worker->prepareColorSpace(preparedColorSpace);
+            }
 
             worker->cache->put(worker->entity, nextFrame, std::move(frame));
             // After move, frame.data is empty — top of loop re-allocates.

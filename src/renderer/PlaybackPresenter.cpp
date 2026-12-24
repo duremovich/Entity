@@ -90,6 +90,10 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
             display.lastUploadedFrame = INVALID_FRAME;
         }
 
+        // Also without a new frame: a still, or a clip that is paused.
+        display.ocioColorSpace =
+            ac.ocioOverride.empty() ? display.fileColorSpace : ac.ocioOverride;
+
         // getWorker copies the shared_ptr under DecodeSystem's worker-map mutex
         // (issue #74), so this show-thread read can't race an editor-thread
         // retire/reap.
@@ -144,9 +148,9 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
                     // Per-clip MediaBin OCIO override wins over the decoder
                     // tag when set (Phase C.12 #9). Director side already
                     // resolved the override string in the message body.
-                    display.ocioColorSpace = ac.ocioOverride.empty()
-                        ? f.ocioColorSpace
-                        : ac.ocioOverride;
+                    display.fileColorSpace = f.ocioColorSpace;
+                    display.ocioColorSpace =
+                        ac.ocioOverride.empty() ? f.ocioColorSpace : ac.ocioOverride;
                     display.lastDecodedFrame  = ac.mediaFrame;
                     display.lastUploadedFrame = ac.mediaFrame;
                     uploadCount++;
@@ -201,9 +205,9 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
                     if (ok) {
                         display.colorSpace = f.colorSpace;
                     display.premultiplied = f.premultiplied;
-                        display.ocioColorSpace = ac.ocioOverride.empty()
-                            ? f.ocioColorSpace
-                            : ac.ocioOverride;
+                        display.fileColorSpace = f.ocioColorSpace;
+                        display.ocioColorSpace =
+                            ac.ocioOverride.empty() ? f.ocioColorSpace : ac.ocioOverride;
                         // Don't bump lastDecodedFrame -- we want to re-try
                         // the exact frame next tick now that decoder has
                         // more time. lastUploadedFrame DOES move: this

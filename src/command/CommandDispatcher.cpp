@@ -505,6 +505,8 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("AssertScreenCount", AssertScreenCountCommand::fromJson);
     registerFactory("AssertVideoTextureSlotsAllocated", AssertVideoTextureSlotsAllocatedCommand::fromJson);
     registerFactory("AssertVideoTextureRebuilds", AssertVideoTextureRebuildsCommand::fromJson);
+    registerFactory("AssertPipelinesBuiltWhileDrawing", AssertPipelinesBuiltWhileDrawingCommand::fromJson);
+    registerFactory("SetInputColorSpace", SetInputColorSpaceCommand::fromJson);
     registerFactory("AssertVideoTextureStaleGenerationSkips", AssertVideoTextureStaleGenerationSkipsCommand::fromJson);
     registerFactory("AssertFrameCached", AssertFrameCachedCommand::fromJson);
     registerFactory("SetFrameCacheBudget", SetFrameCacheBudgetCommand::fromJson);
@@ -822,6 +824,16 @@ bool CommandDispatcher::redo(Engine& engine) {
         m_undoStack.push_back(std::move(cmd));
     }
     return ok;
+}
+
+bool CommandDispatcher::canUndo(Engine& engine) const {
+    return std::any_of(m_undoStack.begin(), m_undoStack.end(),
+                       [&](const auto& step) { return !step->targetGone(engine); });
+}
+
+bool CommandDispatcher::canRedo(Engine& engine) const {
+    return std::any_of(m_redoStack.begin(), m_redoStack.end(),
+                       [&](const auto& step) { return !step->targetGone(engine); });
 }
 
 void CommandDispatcher::clearHistory() {

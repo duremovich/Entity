@@ -1192,6 +1192,9 @@ private:
     void        syncAudioMasterForSave();
     std::string projectFingerprint();
     void        markProjectSaved();
+    /** Every import dialog ends here, once the file is in place. */
+    void        finishImport(const std::string& canonicalPath, ProjectManager::PathKind kind,
+                             MediaType mediaType, bool transcode);
     void        onProjectMoved();  // after a save, which may be to another folder
     void        renderUnsavedChangesPrompt();
 
@@ -1219,6 +1222,14 @@ private:
     // New versions that wait for the end of playback. Not in the library until
     // then, so nothing that opens a file in the meantime finds them.
     std::vector<std::string> m_heldVersions;
+    /** Files imported by hand that wait in the same way; not in the library yet. */
+    struct HeldImport {
+        std::string              path;
+        ProjectManager::PathKind kind;
+        MediaType                mediaType;
+        bool                     transcode;
+    };
+    std::vector<HeldImport> m_heldImports;
     std::uint32_t m_framesInsidePoll{0};
     void holdVersion(const std::string& storedPath);
     // Another version, or a changed file, of a model in the project.

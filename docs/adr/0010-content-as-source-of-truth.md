@@ -187,7 +187,9 @@ The same goes for 3D models: another version of a model in the project waits, be
 would change a mapped surface in the middle of a show.
 
 What the operator does by hand (Replace on import, Restore Original, choosing a
-version) still happens at once.
+version) still happens at once. Importing a new version of a file that clips use is not
+that: like one copied into the folder, it is taken into the library, and by those clips,
+once playback stops.
 
 ## Amendment (2026-12): files of the open project are locked (#143)
 

@@ -4380,7 +4380,7 @@ void* D3D12Renderer::getVideoTextureIDForSlot(uint32_t slot) const {
     // the slot for the rest of this editor frame (see GpuRetire.hpp).
     if (!m_videoSlots.isReadable(slot)) return nullptr;
     if (!m_textureUploader) return nullptr;
-    if (!m_textureUploader->hasTexture(slot)) return nullptr;
+    if (!m_textureUploader->hasPicture(slot)) return nullptr;
     const D3D12_GPU_DESCRIPTOR_HANDLE h = m_textureUploader->gpuHandle(slot);
     return h.ptr ? reinterpret_cast<void*>(h.ptr) : nullptr;
 }
@@ -5713,7 +5713,7 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
     m_ocioManager = mgr;
     m_ocioCompositePsoCache.clear();
     m_ocioMappingSurfacePsoCache.clear();
-    m_meshTriPipelineState.Reset();  // rebuilt lazily with the new display transform
+    m_meshTriPipelineState.Reset();
     m_stageMeshPipelineState.Reset();
     m_stageMeshPipelineStateTransparent.Reset();
     m_pictureKinds = {};
@@ -5756,6 +5756,7 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
             }
         }
     }
+    createMeshTrianglePSO();  // or the first projector would wait for it
 
     // Capture PSO is pinned to the canonical "sRGB output" pair so the
     // golden tests hash a portable image regardless of whether the user
@@ -5790,11 +5791,59 @@ void D3D12Renderer::setOcioManager(OcioManager* mgr) {
     }
 }
 
+class D3D12Renderer::LateBuild {
+public:
+    LateBuild(D3D12Renderer& renderer, std::string what)
+        : m_renderer(renderer), m_what(std::move(what)), m_start(std::chrono::steady_clock::now()) {}
+    ~LateBuild() {
+        if (!tl_activeCmdList || tl_activeCmdList != m_renderer.m_showCmdList.Get()) return;
+        m_renderer.m_pipelinesBuiltWhileDrawing.fetch_add(1, std::memory_order_relaxed);
+        const std::chrono::duration<double, std::milli> took =
+            std::chrono::steady_clock::now() - m_start;
+        std::cout << "[Pipeline] a frame waited " << took.count() << " ms for " << m_what
+                  << std::endl;
+    }
+    LateBuild(const LateBuild&) = delete;
+    LateBuild& operator=(const LateBuild&) = delete;
+
+private:
+    D3D12Renderer&                        m_renderer;
+    std::string                           m_what;
+    std::chrono::steady_clock::time_point m_start;
+};
+
+void D3D12Renderer::prepareInputColorSpace(const std::string& colorSpace) {
+    if (!m_ocioManager || colorSpace.empty()) return;
+    // As drawTexturedQuad picks them: onto a screen, and into a layer target.
+    for (const char* target : {"ACEScg", kLayerColorSpace}) {
+        if (target == kLayerColorSpace && colorSpace == target) continue;
+        if (const auto input = m_ocioManager->buildInputProcessor(colorSpace, target)) {
+            getOrBuildOcioCompositePsoSet(*input);
+        }
+    }
+}
+
+const D3D12Renderer::OcioCompositePsoSet*
+D3D12Renderer::findOcioCompositePsoSet(const std::string& key) {
+    const std::lock_guard lock(m_ocioCompositeMutex);
+    const auto it = m_ocioCompositePsoCache.find(key);
+    return it != m_ocioCompositePsoCache.end() ? &it->second : nullptr;
+}
+
+const D3D12Renderer::OcioCompositePsoSet*
+D3D12Renderer::keepOcioCompositePsoSet(const std::string& key, OcioCompositePsoSet set) {
+    const std::lock_guard lock(m_ocioCompositeMutex);
+    const auto it = m_ocioCompositePsoCache.try_emplace(key, std::move(set)).first;
+    return it->second.psoNormal ? &it->second : nullptr;
+}
+
 const D3D12Renderer::OcioCompositePsoSet*
 D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
     const std::string& key = input.functionName();
-    auto it = m_ocioCompositePsoCache.find(key);
-    if (it != m_ocioCompositePsoCache.end()) return &it->second;
+    if (const auto* built = findOcioCompositePsoSet(key)) return built->psoNormal ? built : nullptr;
+    const LateBuild late(*this, key);
+    const std::lock_guard building(m_ocioCompositeBuildMutex);
+    if (const auto* built = findOcioCompositePsoSet(key)) return built->psoNormal ? built : nullptr;
 
     namespace fs = std::filesystem;
     wchar_t exeBuf[MAX_PATH] = {};
@@ -5817,14 +5866,14 @@ D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
         if (!compositeBlendBlob.success)
             std::cerr << "[OCIO/PSO] composite_blend_ps compile failed for '" << key
                       << "':\n" << compositeBlendBlob.errors << "\n";
-        return nullptr;
+        return keepOcioCompositePsoSet(key, {});  // or every draw would try again
     }
 
     // Re-use the existing offline VS — only the PS changes for OCIO.
     ComPtr<ID3DBlob> vsBlob;
     if (loadCompiledShader(L"shaders/composite_vs.cso", &vsBlob) != Result::Success) {
         std::cerr << "[OCIO/PSO] missing composite_vs.cso\n";
-        return nullptr;
+        return keepOcioCompositePsoSet(key, {});  // or every draw would try again
     }
 
     D3D12_INPUT_ELEMENT_DESC inputLayout[] = {
@@ -5928,11 +5977,10 @@ D3D12Renderer::getOrBuildOcioCompositePsoSet(const OcioGpuProcessor& input) {
     ok &= makePsoBase(m_blendRootSignature.Get(),    rtReplace,   compositeBlendBlob.blob.Get(),  set.psoBlend);
     if (!ok) {
         std::cerr << "[OCIO/PSO] partial PSO build failure for '" << key << "'\n";
-        return nullptr;
+        return keepOcioCompositePsoSet(key, {});  // or every draw would try again
     }
 
-    auto [insertedIt, _] = m_ocioCompositePsoCache.try_emplace(key, std::move(set));
-    return &insertedIt->second;
+    return keepOcioCompositePsoSet(key, std::move(set));
 }
 
 ComPtr<ID3D12PipelineState>
@@ -6241,6 +6289,7 @@ void D3D12Renderer::drawMeshTriangles(TextureRef texture, const ProjectedVertex*
     const D3D12_GPU_DESCRIPTOR_HANDLE srv = resolveTextureHandle(texture);
     if (srv.ptr == 0) return;
     if (!m_meshTriRootSignature || !m_meshTriPipelineState) {
+        const LateBuild late(*this, "the mesh output pipeline");
         if (!createMeshTrianglePSO()) return;
     }
 

@@ -255,6 +255,29 @@ TEST_F(DirectorRendererRoundtripTest, RoundTripStampsOcioOverrideOnDisplayState)
     EXPECT_EQ(presenter.displayState(e).ocioColorSpace, "ACEScg");
 }
 
+// A still, or a clip that is paused, uploads nothing more.
+TEST_F(DirectorRendererRoundtripTest, ColorSpaceChangesWithoutANewFrame) {
+    auto e = primeClip(/*slot*/2, /*mediaFrame*/0, /*fill*/0x10);
+    bus::RenderFrame rf;
+    rf.playState = TransportState::Paused;
+    bus::ClipRenderState c;
+    c.entity = static_cast<uint64_t>(e);
+    c.slot = 2;
+    c.mediaFrame = 0;
+    const auto tick = [&](const char* choice) {
+        c.ocioOverride = choice;
+        rf.activeClips = {c};
+        transport.send(bus::Direction::D2R, bus::serialize(bus::Message{rf}));
+        drainAndApply(transport, presenter);
+        return presenter.displayState(e).ocioColorSpace;
+    };
+    const std::string decoded = tick("");
+    EXPECT_NE(decoded, "ACEScg");
+    EXPECT_EQ(tick("ACEScg"), "ACEScg");
+    EXPECT_EQ(tick(""), decoded);
+    EXPECT_EQ(renderer.uploads.size(), 1u);
+}
+
 TEST_F(DirectorRendererRoundtripTest, ClipsWithoutCachedFrameAreSkippedWhenNotPlaying) {
     // No cached frame at the requested mediaFrame and we are NOT playing
     // -- the nearest-fallback gate must hold. Verifies that an empty

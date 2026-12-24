@@ -95,6 +95,7 @@ void TextureUploader::freeSlot(uint32_t slot) {
     auto& s = m_slots[slot];
     std::lock_guard<std::mutex> lk(s.mutex);
     s.ready = false;
+    s.written = false;
     s.texture.Reset();
     s.uploadBuffer.Reset();
     s.alphaTexture.Reset();
@@ -149,6 +150,10 @@ bool TextureUploader::prepareTexture(uint32_t slot, uint32_t width, uint32_t hei
 bool TextureUploader::hasTexture(uint32_t slot) const {
     if (slot >= MAX_SLOTS) return false;
     return m_slots[slot].ready.load(std::memory_order_acquire);
+}
+
+bool TextureUploader::hasPicture(uint32_t slot) const {
+    return hasTexture(slot) && m_slots[slot].written.load(std::memory_order_acquire);
 }
 
 uint32_t TextureUploader::slotGeneration(uint32_t slot) const {
@@ -304,6 +309,7 @@ bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
     }
 
     slot.ready.store(false, std::memory_order_release);
+    slot.written.store(false, std::memory_order_release);
 
     // Dimensions or format changed — release old GPU resources. Caller was
     // responsible for GPU synchronization (waitForGpu) before calling us.
@@ -440,7 +446,9 @@ bool TextureUploader::upload(ID3D12GraphicsCommandList* cmdList,
     if (!ensureTexture(s, slot, width, height, format)) {
         return false;
     }
-    return copyPixelsAndRecord(cmdList, s, data, width, height, format);
+    if (!copyPixelsAndRecord(cmdList, s, data, width, height, format)) return false;
+    s.written.store(true, std::memory_order_release);
+    return true;
 }
 
 
@@ -502,6 +510,7 @@ bool TextureUploader::recordDirectCopy(ID3D12GraphicsCommandList* cmdList,
     // UPLOAD-heap source (COMMON → GENERIC_READ); DEFAULT-heap destination
     // (COMMON → COPY_DEST). Both decay back to COMMON at ExecuteCommandLists.
     cmdList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+    s.written.store(true, std::memory_order_release);
     return true;
 }
 

@@ -490,6 +490,7 @@ entity_add_integration_test(audio_follows_media_swap audio_follows_media_swap.js
 
 # Media on an empty clip, and other media on a clip the playhead is parked on.
 entity_add_integration_test(clip_media_shows clip_media_shows.json)
+entity_add_integration_test(pipelines_ready pipelines_ready.json)
 
 # #6: the alpha plane of Hap Q Alpha.
 entity_add_integration_test(hap_q_alpha hap_q_alpha.json)
@@ -953,7 +954,7 @@ if(Python3_FOUND)
     )
 
     # Files that change under a clip: transcode, restore and find; new versions.
-    foreach(part files versions locks)
+    foreach(part files versions import locks)
         add_test(
             NAME integration_managed_media_${part}
             COMMAND ${Python3_EXECUTABLE}

@@ -11,6 +11,8 @@
 #include <atomic>
 #include <mutex>
 #include <condition_variable>
+#include <functional>
+#include <string>
 #include <unordered_map>
 #include <memory>
 #include <limits>
@@ -39,6 +41,7 @@ struct DecodeWorker {
     FrameCache*               cache{nullptr};     // Engine-global cache (non-owning)
     IDecodeBufferAllocator*   allocator{nullptr}; // Pixel-buffer allocator (non-owning)
     entt::entity              entity{entt::null}; // Clip entity used as cache key
+    std::function<void(const std::string&)> prepareColorSpace; // see DecodeSystem
     std::thread              thread;
 
     // Thread control
@@ -114,6 +117,14 @@ public:
      * the zero-copy upload-heap path (Phase 4+).
      */
     void setAllocator(IDecodeBufferAllocator* allocator) { m_bufferAllocator = allocator; }
+
+    /**
+     * Called on a decode thread with the colour space of a worker's frames, before
+     * the first of them goes into the cache: drawing it must not have to wait.
+     */
+    void setPrepareColorSpace(std::function<void(const std::string&)> prepare) {
+        m_prepareColorSpace = std::move(prepare);
+    }
 
     void initialize(entt::registry& registry) override;
     void update(entt::registry& registry, float deltaTime) override;
@@ -220,6 +231,7 @@ private:
     Timeline*                m_timeline{nullptr};
     FrameCache*              m_frameCache{nullptr};
     IDecodeBufferAllocator*  m_bufferAllocator{nullptr}; // non-owning
+    std::function<void(const std::string&)> m_prepareColorSpace;
 
     // Guards the m_workers map object (find / emplace / erase / iterate).
     // Shared between the editor thread (lifecycle) and the show thread

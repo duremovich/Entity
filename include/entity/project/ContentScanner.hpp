@@ -88,6 +88,11 @@ public:
      */
     void start(const std::filesystem::path& projectRoot);
 
+    /** Between start(projectRoot) and stop(). */
+    bool isStartedFor(const std::filesystem::path& projectRoot) const {
+        return m_thread.joinable() && m_projectRoot == projectRoot;
+    }
+
     /** Stop the worker thread, joining it. Safe to call multiple times. */
     void stop();
 

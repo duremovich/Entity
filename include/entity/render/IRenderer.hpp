@@ -186,6 +186,15 @@ public:
     virtual uint64_t   videoTextureStaleGenerationDrawSkips() const { return 0; }
     // How often a frame didn't fit its texture and the output had to wait for the GPU.
     virtual uint64_t   videoTextureRebuilds() const { return 0; }
+
+    /**
+     * Builds what drawing a source in this colour space needs, which takes
+     * tens of milliseconds the first time. From any thread but the show thread,
+     * before that thread gets to see a frame in this colour space.
+     */
+    virtual void       prepareInputColorSpace(const std::string& /*colorSpace*/) {}
+    /** Colour space sets and mesh pipelines a show frame had to wait for. */
+    virtual uint64_t   pipelinesBuiltWhileDrawing() const { return 0; }
     // 2026-05-23 — Proactively create the slot's GPU texture + upload buffer
     // so the first uploadVideoFrameToSlot doesn't pay two CreateCommittedResource
     // calls (~33MB each for 4K) on the show thread. Closes the section-break

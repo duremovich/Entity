@@ -685,8 +685,8 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     });
     m_windowManager->setUndoCallback([this]() { m_commandDispatcher->undo(*this); });
     m_windowManager->setRedoCallback([this]() { m_commandDispatcher->redo(*this); });
-    m_windowManager->setCanUndoCallback([this]() { return m_commandDispatcher->getUndoDepth() > 0; });
-    m_windowManager->setCanRedoCallback([this]() { return m_commandDispatcher->getRedoDepth() > 0; });
+    m_windowManager->setCanUndoCallback([this]() { return m_commandDispatcher->canUndo(*this); });
+    m_windowManager->setCanRedoCallback([this]() { return m_commandDispatcher->canRedo(*this); });
 
     // Preferences dialog — reads from m_settings on open; OK persists +
     // re-budgets the live FrameCache so the user gets the new limit
@@ -2329,6 +2329,8 @@ void Engine::setInputColorSpaceOverride(const std::string& originalPath,
     if (!m_projectManager) return;
     auto* entry = m_projectManager->findEntry(originalPath);
     if (!entry) return;
+    // First, so that no frame has to wait for it.
+    if (auto* renderer = getRenderer()) renderer->prepareInputColorSpace(override);
     entry->inputColorSpaceOverride = override;
 }
 
@@ -2429,16 +2431,7 @@ void Engine::resolvePendingImport(ImportMode mode,
         return;
     }
 
-    if (m_projectManager) {
-        m_projectManager->addMediaFile(canonicalPath, importedKind);
-    }
-    reprobeMedia(canonicalPath);
-
-    if (p.transcodeEligible && transcode) {
-        scheduleTranscode(canonicalPath);
-    } else {
-        ingestVideoClip(canonicalPath, p.mediaType);
-    }
+    finishImport(canonicalPath, importedKind, p.mediaType, p.transcodeEligible && transcode);
 }
 
 void Engine::cancelPendingImport() {
@@ -2474,16 +2467,7 @@ void Engine::resolvePendingMediaDuplicate(DuplicateResolution resolution) {
         return;
     }
 
-    if (m_projectManager) {
-        m_projectManager->addMediaFile(canonicalPath, importedKind);
-    }
-    reprobeMedia(canonicalPath);
-
-    if (p.transcodeEligible && p.transcode) {
-        scheduleTranscode(canonicalPath);
-    } else {
-        ingestVideoClip(canonicalPath, p.mediaType);
-    }
+    finishImport(canonicalPath, importedKind, p.mediaType, p.transcodeEligible && p.transcode);
 }
 
 void Engine::cancelPendingMediaDuplicate() {
@@ -4259,15 +4243,27 @@ void Engine::onVideoFileSelected(const std::string& filePath, const std::string&
         std::cerr << "========================================\n" << std::endl;
         return;
     }
-    if (m_projectManager) {
-        m_projectManager->addMediaFile(canonicalPath, importedKind);
+    finishImport(canonicalPath, importedKind, mediaType, transcodeEligible && resolvedTranscode);
+}
+
+void Engine::finishImport(const std::string& canonicalPath, ProjectManager::PathKind kind,
+                          MediaType mediaType, bool transcode) {
+    if (!m_projectManager) return;
+    // It may be a new version of a file that clips use, as when it is copied into
+    // the folder. Once in the library, anything that opens a clip gets it.
+    if (keepMediaAsItIs() && wouldReplacePlayingFile(canonicalPath)) {
+        m_heldImports.push_back({canonicalPath, kind, mediaType, transcode});
+        holdVersion(canonicalPath);
+        return;
     }
+    m_projectManager->addMediaFile(canonicalPath, kind);
     reprobeMedia(canonicalPath);
-    if (transcodeEligible && resolvedTranscode) {
+    if (transcode) {
         scheduleTranscode(canonicalPath);
     } else {
         ingestVideoClip(canonicalPath, mediaType);
     }
+    rollToLatest({canonicalPath});
 }
 
 void Engine::ingestVideoClip(const std::string& canonicalPath, MediaType mediaType) {
@@ -5162,8 +5158,14 @@ std::string Engine::projectFingerprint() {
 }
 
 void Engine::onProjectMoved() {
-    if (!m_transcodeManager || !m_projectManager) return;
+    if (!m_projectManager) return;
     const std::filesystem::path root = m_projectManager->projectPath().parent_path();
+    // Also the first save of a new project, which has no folder until then.
+    if (m_contentScanner && !m_contentScanner->isStartedFor(root)) {
+        m_heldVersions.clear();  // of the old folder
+        m_contentScanner->start(root);
+    }
+    if (!m_transcodeManager) return;
     if (m_transcodeManager->cacheDir().parent_path().parent_path() == root) return;
 
     // Jobs write to the old project's cache, for the old project's files.
@@ -5310,6 +5312,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
         closePrecompTabs();
         clearPendingImports();
         m_heldVersions.clear();  // files of the project that was open
+        m_heldImports.clear();
         m_modelLocks.clear();
     });
     if (!ok) {
@@ -5347,6 +5350,13 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
         m_projectManager->setProjectPath(m_loadAdoptPath);
     }
     const std::filesystem::path projectFile = m_projectManager->projectPath();
+
+    // Before the new clips reach the show thread.
+    if (auto* renderer = getRenderer()) {
+        for (const auto& entry : m_projectManager->loadedMediaFiles()) {
+            renderer->prepareInputColorSpace(entry.inputColorSpaceOverride);
+        }
+    }
 
     // Jobs are keyed by library path, which can name another file in this
     // project. The policy below queues again what is still wanted.
@@ -5701,6 +5711,7 @@ void Engine::closeProject() {
         m_contentScanner->stop();
     }
     m_heldVersions.clear();
+    m_heldImports.clear();
     m_modelLocks.clear();
 
     // 7. Clear PM state (m_projectPath, mediaLibrary, policy).
@@ -5901,6 +5912,10 @@ void Engine::drainContentScannerDeltas() {
     const bool hold = keepMediaAsItIs();
     std::vector<ContentScanner::ScanDelta> deltas;
     if (!hold) {
+        for (const auto& import : std::exchange(m_heldImports, {})) {
+            std::erase(m_heldVersions, import.path);
+            finishImport(import.path, import.kind, import.mediaType, import.transcode);
+        }
         for (auto& path : std::exchange(m_heldVersions, {})) {
             const bool object = ContentScanner::isObjectExtensionStatic(
                 entity::utf8ToPath(path).extension());
@@ -6009,6 +6024,8 @@ void Engine::drainContentScannerDeltas() {
             }
             case ContentScanner::DeltaKind::Removed: {
                 std::erase(m_heldVersions, d.relativePath);
+                std::erase_if(m_heldImports,
+                              [&](const HeldImport& i) { return i.path == d.relativePath; });
                 // Soft-mark missing — never erase. Brief unlink-then-rename
                 // windows during external sync would otherwise nuke user
                 // state.

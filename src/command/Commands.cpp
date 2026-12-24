@@ -720,6 +720,11 @@ std::string ImportVideoCommand::getDescription() const {
 
 CommandPtr ImportVideoCommand::fromJson(const nlohmann::json& j) {
     std::string filepath = j.value("filepath", "");
+    // As from a dialog. A relative path means "in the project's folder" once the
+    // project is saved and loaded.
+    if (j.value("absolute", false)) {
+        filepath = pathToUtf8(std::filesystem::absolute(utf8ToPath(filepath)));
+    }
     int trackIndex = j.value("trackIndex", 0);
     Timecode position = j.value("position", Timecode{0});
     if (position > 0 && position < 10000) {
@@ -4469,6 +4474,44 @@ nlohmann::json AssertVideoTextureRebuildsCommand::toJson() const {
 
 CommandPtr AssertVideoTextureRebuildsCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertVideoTextureRebuildsCommand>(j.value("count", uint64_t{0}));
+}
+
+bool AssertPipelinesBuiltWhileDrawingCommand::execute(Engine& engine) {
+    auto* renderer = engine.getRenderer();
+    const uint64_t actual = renderer ? renderer->pipelinesBuiltWhileDrawing() : 0;
+    if (renderer && actual <= m_maxCount) {
+        std::cout << "[AssertPipelinesBuiltWhileDrawing] OK " << actual << std::endl;
+        return true;
+    }
+    std::cerr << "[AssertPipelinesBuiltWhileDrawing] FAIL: at most " << m_maxCount
+              << " expected, got " << actual << std::endl;
+    return false;
+}
+
+nlohmann::json AssertPipelinesBuiltWhileDrawingCommand::toJson() const {
+    return {{"type", "AssertPipelinesBuiltWhileDrawing"}, {"maxCount", m_maxCount}};
+}
+
+CommandPtr AssertPipelinesBuiltWhileDrawingCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<AssertPipelinesBuiltWhileDrawingCommand>(
+        j.value("maxCount", uint64_t{0}));
+}
+
+bool SetInputColorSpaceCommand::execute(Engine& engine) {
+    engine.setInputColorSpaceOverride(m_filepath, m_colorSpace);
+    if (engine.inputColorSpaceOverride(m_filepath) == m_colorSpace) return true;
+    std::cerr << "[SetInputColorSpace] FAIL: '" << m_filepath << "' is not in the library"
+              << std::endl;
+    return false;
+}
+
+nlohmann::json SetInputColorSpaceCommand::toJson() const {
+    return {{"type", "SetInputColorSpace"}, {"filepath", m_filepath}, {"colorSpace", m_colorSpace}};
+}
+
+CommandPtr SetInputColorSpaceCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetInputColorSpaceCommand>(j.value("filepath", std::string{}),
+                                                       j.value("colorSpace", std::string{}));
 }
 
 nlohmann::json AssertVideoTextureStaleGenerationSkipsCommand::toJson() const {

@@ -2141,6 +2141,41 @@ private:
 };
 
 /**
+ * No show frame waited for a pipeline that could have been built ahead
+ * (IRenderer::prepareInputColorSpace), or at most maxCount did.
+ * JSON: { "type": "AssertPipelinesBuiltWhileDrawing", "maxCount": 0 }
+ */
+class AssertPipelinesBuiltWhileDrawingCommand : public Command {
+public:
+    explicit AssertPipelinesBuiltWhileDrawingCommand(uint64_t maxCount) : m_maxCount(maxCount) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertPipelinesBuiltWhileDrawing"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Assert pipelines built while drawing"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    uint64_t m_maxCount;
+};
+
+/**
+ * The media bin's "input colour space" of a library file; "" = as decoded.
+ * JSON: { "type": "SetInputColorSpace", "filepath": "...", "colorSpace": "ACEScg" }
+ */
+class SetInputColorSpaceCommand : public Command {
+public:
+    SetInputColorSpaceCommand(std::string filepath, std::string colorSpace)
+        : m_filepath(std::move(filepath)), m_colorSpace(std::move(colorSpace)) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "SetInputColorSpace"; }
+    nlohmann::json toJson() const override;
+    std::string getDescription() const override { return "Set input colour space"; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    std::string m_filepath;
+    std::string m_colorSpace;
+};
+
+/**
  * Assert that the engine-global FrameCache currently holds an exact entry
  * for (clipEntity at trackIndex/clipIndex, sourceFrame). This is the gate
  * for the click-to-recently-viewed-frame fast path — Phase C.10's promise

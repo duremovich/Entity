@@ -134,6 +134,9 @@ Result Renderer::initialize(GLFWwindow* window,
     m_decodeSystem = std::make_unique<DecodeSystem>();
     m_decodeSystem->setFrameCache(m_frameCache.get());
     m_decodeSystem->setAllocator(m_uploadHeapAllocator.get());
+    m_decodeSystem->setPrepareColorSpace([renderer = m_d3d12Renderer.get()](const std::string& cs) {
+        renderer->prepareInputColorSpace(cs);
+    });
     m_decodeSystem->initialize(m_registry);
 
     // Renderer-side half of the old PlaybackController (Phase D entry,
