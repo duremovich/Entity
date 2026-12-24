@@ -155,7 +155,7 @@ public:
      * Pause script execution until the given time point passes.
      * processQueue() returns immediately each tick while the deadline hasn't
      * elapsed — the editor thread stays unblocked and the show thread runs
-     * freely. Called by SleepMsCommand instead of a blocking sleep.
+     * freely. Called by WaitSecondsCommand instead of a blocking sleep.
      */
     void setWaitUntil(std::chrono::steady_clock::time_point deadline) {
         if (refuseWaitOverwrite("WaitUntil")) return;

@@ -643,6 +643,8 @@ struct ClipCatalogEntry {
     // thrashed past the fade window). ADR-0012 amendment 2026-05-23
     // follow-up.
     double        endingBreakFadeSeconds{0.0};
+    // timeline::ClipWindow::activeEnd: the clip is gone from this frame.
+    FrameNumber   activeEndFrame{0};
 
     // Media pixel dimensions (Clip::width/height). 0 = unknown (media not
     // probed / failed to open). Feeds ContentLayerSnapshot::sourceWidth/
@@ -943,28 +945,6 @@ struct FrameDropped {
     std::string reason;
 };
 
-// Director → Renderer. Show thread should create a GLFW output window + D3D12
-// swap chain for the given OutputDisplay entity. Reply is `OutputWindowReady`.
-// Stage 4: bus type only. GLFW + swap chain wiring deferred until test gate.
-struct CreateOutputWindowRequest {
-    std::uint64_t entity{0};
-    std::string   title;
-    std::int32_t  x{0};
-    std::int32_t  y{0};
-    std::int32_t  width{1920};
-    std::int32_t  height{1080};
-    bool          borderless{false};
-};
-
-// Renderer → Director. Show thread finished creating the output window and
-// swap chain. `ok=false` carries the reason in `errorMessage`.
-struct OutputWindowReady {
-    std::uint64_t entity{0};
-    std::uint32_t outputWindowSlot{UINT32_MAX};
-    bool          ok{true};
-    std::string   errorMessage;
-};
-
 // Renderer → Director (NEW-08). The show thread's section-break detector
 // found the playhead crossing a Timeline section break and has already
 // snapped + paused the playhead and raised Timeline::sectionAtBreak(). The
@@ -1042,8 +1022,6 @@ using Message = std::variant<
     ApplySettings,
     DeviceLost,
     FrameDropped,
-    CreateOutputWindowRequest,
-    OutputWindowReady,
     SectionBreakDetected,
     SectionGoApplied,
     SignalEmit,

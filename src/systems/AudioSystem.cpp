@@ -291,44 +291,11 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         // prerolls its ring even while the gate holds the timeline still.
         const bool playing =
             (m_timeline->getPlaybackState() == PlaybackState::Playing);
-        const FrameNumber clipEnd = clip.startFrame + clip.duration;
-        const bool inAuthored = (currentTLFrame >= clip.startFrame &&
-                                 currentTLFrame < clipEnd);
-        // Fix 5 (2026-05-23 follow-up) — extend steering to the section
-        // fade tail so audio holds the same sample the video compositor
-        // holds during the fade, instead of cutting hard at clipEnd
-        // while video continues fading. tailFrames is 0 outside section
-        // breaks, so this is a no-op for clips not aligned with one.
-        const FrameNumber tailFrames =
-            timeline::sectionFadeTailFrames(*m_timeline, clipEnd);
-        // 2026-05-23 follow-up — Normal-mode break-aligned extension
-        // (see Clip.hpp::computeExtendedDuration). The extension window
-        // advances source frames naturally during the visible fade; audio
-        // should advance in lockstep instead of held-clamping, so we
-        // separate `inExtension` from `inTailHeld` exactly like
-        // DecodeSystem does.
-        const double endingBreakFadeSeconds = (tailFrames > 0)
-            ? timeline::sectionFadeSecondsAtBreak(*m_timeline, clipEnd)
-            : 0.0;
-        const FrameNumber extendedDuration = entity::computeExtendedDuration(
-            clip, tlFPS, /*endAlignsWithBreak*/ tailFrames > 0,
-            endingBreakFadeSeconds);
-        const FrameNumber extendedEnd = clip.startFrame + extendedDuration;
-        const bool inExtension =
-            (extendedDuration > clip.duration &&
-             currentTLFrame >= clipEnd &&
-             currentTLFrame < extendedEnd);
-        const bool inTail = (tailFrames > 0 &&
-                             currentTLFrame >= clipEnd &&
-                             currentTLFrame < clipEnd + tailFrames);
-        const bool inTailHeld = inTail && !inExtension;
-        const bool inWindow = inAuthored || inExtension || inTail;
-        bool inContinuation = false;
-        if (clip.sectionBehavior == SectionBehavior::Normal) {
-            const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
-            if (phase && phase->inContinuation)
-                inContinuation = true;
-        }
+        const timeline::ClipWindow window = timeline::clipWindow(*m_timeline, clip);
+        const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
+        const bool inWindow = currentTLFrame >= clip.startFrame &&
+                              currentTLFrame < window.activeEnd;
+        const bool inContinuation = isInContinuation(clip, phase);
         // Steering: position/preroll the worker whenever the playhead is in
         // the clip window (playing OR paused) or in continuation.
         const bool shouldSteer = inWindow || inContinuation;
@@ -347,52 +314,10 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
 
         if (!shouldSteer) continue;
 
-        // Compute expected clip-local output-rate sample, mirroring
-        // DecodeSystem's timeline→media-frame mapping.
-        // Fix 5 — in the section fade tail, clamp localTLFrame to the
-        // last authored timeline frame so the worker steers toward the
-        // held sample rather than advancing past clipEnd. Phase-steering
-        // branches below override sourceLocalFrame for continuation and
-        // post-break-anchor cases (they keep their existing semantics);
-        // this clamp matters only when neither fires.
-        //
-        // 2026-05-23 follow-up — `inTailHeld` instead of `inTail` so the
-        // Normal-mode extension window (inExtension covers it) advances
-        // naturally and audio plays through the fade in lockstep with
-        // video.
-        const double frameRateRatio = clip.framerate / tlFPS;
-        FrameNumber localTLFrame = inTailHeld
-            ? (clip.duration - 1)
-            : (currentTLFrame - clip.startFrame);
-        FrameNumber sourceLocalFrame = sourceFramesAt(clip, localTLFrame, tlFPS);
-
-        // Phase-steering (mirrors DecodeSystem phase path).
-        const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
-        if (phase && phase->inContinuation
-                && clip.sectionBehavior == SectionBehavior::Normal) {
-            sourceLocalFrame = static_cast<FrameNumber>(
-                std::floor(std::max(phase->sourcePhaseFrames, 0.0)));
-        } else if (phase && phase->postBreakMediaAnchor >= 0
-                && currentTLFrame >= phase->anchorTimelineFrame) {
-            // Defensive guard (2026-05-23) — only apply the anchor
-            // when the playhead is at or past anchorTimelineFrame. See
-            // parallel guards in PlaybackTimeAuthority + DecodeSystem
-            // for the full rationale.
-            const double timelineDelta = static_cast<double>(
-                currentTLFrame - phase->anchorTimelineFrame);
-            const double localFloat =
-                static_cast<double>(phase->postBreakMediaAnchor - clip.mediaStartFrame)
-                + timelineDelta * frameRateRatio;
-            sourceLocalFrame = static_cast<FrameNumber>(
-                std::floor(std::max(localFloat, 0.0)));
-        }
-
-        const FrameNumber sourceLength = effectivePlaybackLength(clip);
-        if (sourceLength <= 0) continue;
-
-        // Already source-local, so no mediaStartFrame offset.
-        const WrapResult wrapped =
-            wrapLocalFrame(clip.playbackMode, sourceLength, sourceLocalFrame);
+        if (effectivePlaybackLength(clip) <= 0) continue;
+        const MappedMediaFrame m = mapClipToMediaFrame(clip, phase, window.realEnd,
+                                                       currentTLFrame, tlFPS);
+        const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
 
         steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput);
     }
@@ -497,28 +422,8 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
 
         const Clip clip = clipFromCatalog(ce);
 
-        // Window/continuation gate — same shape as update()'s registry
-        // path, but driven entirely by the BAKED catalog fields (no
-        // Timeline section lock + vector copy per entry per tick, and
-        // guaranteed to agree with mapToMediaFrameFromCatalogEx's realEnd
-        // math, which uses the same baked inputs).
-        const FrameNumber clipEnd = clip.startFrame + clip.duration;
-        const FrameNumber tailFrames =
-            catalogSectionTailFrames(ce, tlFPS);
-        const FrameNumber extendedDuration = entity::computeExtendedDuration(
-            clip, tlFPS, ce.endAlignsWithSectionBreak,
-            ce.endingBreakFadeSeconds);
-        const FrameNumber extendedEnd = clip.startFrame + extendedDuration;
-        const bool inAuthored = (currentTLFrame >= clip.startFrame &&
-                                 currentTLFrame < clipEnd);
-        const bool inExtension =
-            (extendedDuration > clip.duration &&
-             currentTLFrame >= clipEnd &&
-             currentTLFrame < extendedEnd);
-        const bool inTail = (tailFrames > 0 &&
-                             currentTLFrame >= clipEnd &&
-                             currentTLFrame < clipEnd + tailFrames);
-        const bool inWindow = inAuthored || inExtension || inTail;
+        const bool inWindow = currentTLFrame >= clip.startFrame &&
+                              currentTLFrame < ce.activeEndFrame;
         const bool inContinuation = ce.hasPhase && ce.phase_inContinuation
             && clip.sectionBehavior == SectionBehavior::Normal;
 
@@ -535,7 +440,7 @@ void AudioSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
 
         // Media-frame mapping via the shared catalog math (identical to what
         // buildRenderFrame displays).
-        const CatalogMediaFrameResult m = mapToMediaFrameFromCatalogEx(
+        const MappedMediaFrame m = mapToMediaFrameFromCatalogEx(
             ce, currentTLFrame, tlFPS, rateNowNs);
         const WrapResult wrapped{m.mediaFrame - clip.mediaStartFrame, m.pingPongReverse};
         steerAudioWorker(*worker, clip, wrapped, nowNs, rate, tlFPS, shouldOutput);

@@ -238,6 +238,7 @@ target_sources(EntityMediaCore
         src/render/TextRasterizer.cpp
         src/render/D3D12Device.cpp
         src/render/OutputManager.cpp
+        src/render/OutputWindowHost.cpp
         src/render/RuntimeShaderCompiler.cpp
         src/render/Stage3DRenderer.cpp
         src/render/MeshUploader.cpp

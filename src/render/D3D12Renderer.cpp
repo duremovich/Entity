@@ -408,10 +408,8 @@ void D3D12Renderer::shutdown() {
         }
         ow.rtvHeap.Reset();
         ow.swapChain.Reset();
-        if (ow.window) {
-            glfwDestroyWindow(ow.window);
-            ow.window = nullptr;
-        }
+        m_outputWindowHost.destroy(ow.window);
+        ow.window = nullptr;
         ow.active = false;
     }
     m_outputWindows.clear();
@@ -749,6 +747,17 @@ void D3D12Renderer::endShowFrame() {
     // has committed all their work.
     for (auto& ow : m_outputWindows) {
         if (!ow.active || !ow.swapChain || ow.pendingDestroy) continue;
+        const uint32_t slot = static_cast<uint32_t>(&ow - m_outputWindows.data());
+        if (m_outputCaptureSlot == slot) {
+            OutputCapture capture{slot, ow.width, ow.height, {}};
+            if (readbackTextureToPixels(ow.renderTargets[ow.currentBackBufferIndex].Get(),
+                                        D3D12_RESOURCE_STATE_PRESENT, ow.width, ow.height,
+                                        capture.rgba)) {
+                std::lock_guard<std::mutex> lk(m_outputCaptureMutex);
+                m_outputCapture     = std::move(capture);
+                m_outputCaptureSlot = UINT32_MAX;
+            }
+        }
         HRESULT ohr = ow.swapChain->Present(1, 0);
         if (FAILED(ohr)) {
             if (ohr == DXGI_ERROR_DEVICE_REMOVED || ohr == DXGI_ERROR_DEVICE_RESET ||
@@ -2521,7 +2530,7 @@ bool D3D12Renderer::prepareVideoTextureSlot(uint32_t slot,
     // doesn't pay CreateCommittedResource on the hot path. See ADR-0014's
     // editor/show split — this is editor-thread D3D12 work. On a REUSED slot
     // index it can race an in-flight show upload of the prior occupant; made
-    // safe by m_slotMutex + the #90 generation guard (canonical rationale in
+    // safe by the slot's mutex + the #90 generation guard (canonical rationale in
     // TextureUploader::prepareTexture's threading contract).
     if (!m_initialized || !m_textureUploader) return false;
     return m_textureUploader->prepareTexture(slot, width, height, format);
@@ -2608,7 +2617,7 @@ bool D3D12Renderer::uploadVideoFrameToSlot(uint32_t slot,
         // Phase C.11: record into the COPY queue's command list. endShowFrame()
         // executes it on the copy queue and inserts a cross-queue fence wait so
         // the direct queue doesn't sample the texture until the copy completes.
-        // #90: expectedGeneration is checked under m_slotMutex inside upload().
+        // #90: expectedGeneration is checked under the slot's mutex inside upload().
         if (!m_textureUploader->upload(m_copyCommandList.Get(), slot, data,
                                        width, height, format, expectedGeneration)) {
             return false;
@@ -4393,43 +4402,26 @@ uint32_t D3D12Renderer::createOutputWindow(const char* title,
         return UINT32_MAX;
     }
 
-    // Create a borderless GLFW window that takes no focus and ignores input.
-    // Projection surface, not an editor — it exists to show pixels and nothing else.
-    glfwDefaultWindowHints();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_FOCUSED, GLFW_FALSE);
-    glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); // Position first, then show.
-
-    GLFWwindow* win = glfwCreateWindow(
-        static_cast<int>(width),
-        static_cast<int>(height),
-        title ? title : "Entity Output",
-        nullptr, nullptr);
-
-    if (!win) {
-        std::cerr << "[OutputWindow] glfwCreateWindow failed" << std::endl;
-        return UINT32_MAX;
-    }
-
-    glfwSetWindowPos(win, x, y);
-    glfwShowWindow(win);
-
-    HWND hwnd = glfwGetWin32Window(win);
+    const HWND hwnd = m_outputWindowHost.create(title ? title : "Entity Output", x, y,
+                                                static_cast<int>(width),
+                                                static_cast<int>(height));
     if (!hwnd) {
-        std::cerr << "[OutputWindow] glfwGetWin32Window returned null" << std::endl;
-        glfwDestroyWindow(win);
+        std::cerr << "[OutputWindow] CreateWindowEx failed" << std::endl;
         return UINT32_MAX;
     }
 
     OutputWindow slot;
-    slot.window = win;
-    slot.hwnd = hwnd;
+    slot.window = hwnd;
     slot.width = width;
     slot.height = height;
     slot.active = true;
+
+    // The swap chain goes before its window.
+    const auto fail = [&] {
+        for (auto& rt : slot.renderTargets) rt.Reset();
+        slot.swapChain.Reset();
+        m_outputWindowHost.destroy(hwnd);
+    };
 
     // Create a swap chain on this HWND, sharing the main command queue and factory.
     DXGI_SWAP_CHAIN_DESC1 desc = {};
@@ -4456,12 +4448,14 @@ uint32_t D3D12Renderer::createOutputWindow(const char* title,
     if (FAILED(hr)) {
         std::cerr << "[OutputWindow] CreateSwapChainForHwnd failed: 0x"
                   << std::hex << hr << std::dec << std::endl;
-        glfwDestroyWindow(win);
+        fail();
         return UINT32_MAX;
     }
-    if (FAILED(swapChain1.As(&slot.swapChain))) {
+    const bool isV3 = SUCCEEDED(swapChain1.As(&slot.swapChain));
+    swapChain1.Reset();
+    if (!isV3) {
         std::cerr << "[OutputWindow] IDXGISwapChain3 cast failed" << std::endl;
-        glfwDestroyWindow(win);
+        fail();
         return UINT32_MAX;
     }
 
@@ -4476,7 +4470,7 @@ uint32_t D3D12Renderer::createOutputWindow(const char* title,
     hr = m_gpu->device()->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&slot.rtvHeap));
     if (FAILED(hr)) {
         std::cerr << "[OutputWindow] RTV heap creation failed" << std::endl;
-        glfwDestroyWindow(win);
+        fail();
         return UINT32_MAX;
     }
 
@@ -4485,7 +4479,7 @@ uint32_t D3D12Renderer::createOutputWindow(const char* title,
         hr = slot.swapChain->GetBuffer(i, IID_PPV_ARGS(&slot.renderTargets[i]));
         if (FAILED(hr)) {
             std::cerr << "[OutputWindow] GetBuffer " << i << " failed" << std::endl;
-            glfwDestroyWindow(win);
+            fail();
             return UINT32_MAX;
         }
         {
@@ -4534,12 +4528,9 @@ bool D3D12Renderer::destroyOutputWindow(uint32_t outputSlot) {
         // GPU teardown waits — otherwise ESC-panic leaves a frozen frame on the
         // projector, and a same-tick recreate shows two windows. Hide the window
         // and mark it so Present + frame recording skip it until the retry
-        // succeeds. (glfw window calls run on this thread — see glfwDestroyWindow
-        // on the success path below.)
+        // succeeds.
         ow.pendingDestroy = true;
-        if (ow.window) {
-            glfwHideWindow(ow.window);
-        }
+        m_outputWindowHost.hide(ow.window);
         return false;
     }
 
@@ -4549,11 +4540,8 @@ bool D3D12Renderer::destroyOutputWindow(uint32_t outputSlot) {
     ow.rtvHeap.Reset();
     ow.swapChain.Reset();
 
-    if (ow.window) {
-        glfwDestroyWindow(ow.window);
-        ow.window = nullptr;
-    }
-    ow.hwnd = nullptr;
+    m_outputWindowHost.destroy(ow.window);
+    ow.window = nullptr;
     ow.active = false;
     ow.pendingDestroy = false;
     ow.width = 0;
@@ -4913,6 +4901,13 @@ bool D3D12Renderer::readbackTextureToPNG(ID3D12Resource* sourceTexture,
     }
 
     std::cout << "[Screenshot] Saved: " << filepath << " (" << width << "x" << height << ")" << std::endl;
+    return true;
+}
+
+bool D3D12Renderer::takeOutputCapture(OutputCapture& out) {
+    std::lock_guard<std::mutex> lk(m_outputCaptureMutex);
+    if (m_outputCapture.slot == UINT32_MAX) return false;
+    out = std::exchange(m_outputCapture, {});
     return true;
 }
 

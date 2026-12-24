@@ -9,7 +9,7 @@
  *
  * These tests exercise the generation protocol directly — TextureUploader is
  * default-constructible without a D3D12 device, and allocateSlot / freeSlot /
- * slotGeneration touch only m_slots + m_slotMutex (no GPU resources). The
+ * slotGeneration touch only m_slots (no GPU resources). The
  * upload() rejection itself needs a device and is covered by the integration
  * scenario (video_texture_slot_reuse_stale_snapshot). Style mirrors
  * EditorReadGateTests.cpp, including the concurrent-mutation stress test.
@@ -83,7 +83,7 @@ TEST(TextureUploaderGeneration, StaleGenerationRejectedLiveAccepted) {
 // planUpload is the locked verdict the renderer branches on (F3). It shares
 // upload()'s reject predicate, so a stale generation both rejects AND counts
 // here (F5) — the whole point of centralizing the check. No device needed:
-// planUpload touches only m_slots + m_slotMutex.
+// planUpload touches only m_slots.
 TEST(TextureUploaderGeneration, PlanUploadRejectsStaleAndCounts) {
     TextureUploader up;
     const uint32_t slot = up.allocateSlot();
@@ -110,6 +110,27 @@ TEST(TextureUploaderGeneration, PlanUploadAcceptsLiveGeneration) {
     EXPECT_EQ(up.staleGenerationSkips(), 0u);
 }
 
+// #133: the editor creating one clip's texture (tens of ms) must not hold up the
+// show thread, neither for the clips that are playing nor for that one.
+TEST(TextureUploaderGeneration, CreatingOneTextureHoldsNobodyUp) {
+    TextureUploader up;
+    const uint32_t creating = up.allocateSlot();
+    const uint32_t playing  = up.allocateSlot();
+    const auto editor = up.holdSlotForTest(creating);
+
+    std::atomic<bool> done{false};
+    std::thread show([&] {
+        EXPECT_FALSE(up.planUpload(playing, 64, 64, TextureFormat::RGBA8_UNORM, 0).reject);
+        EXPECT_TRUE(up.planUpload(creating, 64, 64, TextureFormat::RGBA8_UNORM, 0).reject);
+        EXPECT_FALSE(up.hasTexture(creating));
+        EXPECT_NE(up.allocateSlot(), TextureUploader::INVALID_SLOT);
+        done = true;
+    });
+    show.join();
+    EXPECT_TRUE(done);
+    EXPECT_EQ(up.staleGenerationSkips(), 0u) << "busy isn't stale";
+}
+
 TEST(TextureUploaderGeneration, PlanUploadSkipSentinelNeverRejects) {
     TextureUploader up;
     const uint32_t slot = up.allocateSlot();
@@ -125,7 +146,7 @@ TEST(TextureUploaderGeneration, PlanUploadSkipSentinelNeverRejects) {
 // does lock-free relaxed slotGeneration() reads. The reader asserts it never
 // observes a decreasing (torn) generation — the counter is monotonic because
 // the sole writer only ever increments it, and the store is ordered by
-// m_slotMutex in freeSlot. A non-atomic generation field would let the relaxed
+// the slot's mutex in freeSlot. A non-atomic generation field would let the relaxed
 // cross-thread read tear under load (UB), which this test is built to catch.
 TEST(TextureUploaderGeneration, StressNoTornGenerationUnderConcurrentMutation) {
     constexpr int CYCLES = 20000;

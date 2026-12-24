@@ -234,19 +234,23 @@ whose affinity doesn't match the calling thread and re-queues them in order
 for the other thread. Show thread drains `Affinity::Show` commands (Play,
 Pause, Seek, SectionGo, …) after each `buildRenderFrame`. Editor thread
 drains `Affinity::Editor` commands (everything else, including
-`WaitFrames`/`SleepMs`/`AssertShowFrameCount` which must sequence on the
+`WaitFrames`/`AssertShowFrameCount` which must sequence on the
 editor thread for script correctness) and `Affinity::Either` commands
 (ExitCommand).
 
-### 5. HWND / swap-chain handshake deferred
+### 5. Output windows have a thread of their own
 
-Output windows need a GLFW HWND created on the main thread but a D3D12
-swap chain initialized on any thread. `CreateOutputWindowRequest` and
-`OutputWindowReady` bus message types stub the handshake: Director posts
-the request (editor thread); Renderer creates the GLFW window on the
-editor thread via the D2R drain, then posts `OutputWindowReady` back. The
-GLFW/D3D12 wiring is deferred to a follow-up; the message types and
-serialization are present.
+*(Amended 2026-12-23, #132. The original plan, a bus handshake that created the
+windows on the editor thread, was never wired; its message types are gone.)*
+
+A window belongs to the thread that creates it, and that thread must handle its
+messages or Windows declares it hung. The show thread has no message loop, and on
+the editor thread the outputs would hang whenever the editor does. So
+`OutputWindowHost` owns all output windows on a thread that does nothing else.
+The show thread asks it for a window, waits for the HWND, and creates and presents
+the swap chain itself. The windows are plain Win32, not GLFW (which is main-thread
+only), and never become active, so a click on a projector doesn't take the
+keyboard (ESC is the panic stop) from the editor.
 
 ## Consequences
 
@@ -269,9 +273,8 @@ serialization are present.
   per-clip field needed on the show side must go through `ClipCatalogEntry`
   (editor bakes it into the snapshot). Adding it directly to the show path
   is a data race.
-- Two threads calling `glfwPollEvents` or creating GLFW windows. Output
-  window creation must route through the editor thread via the
-  `CreateOutputWindowRequest`/`OutputWindowReady` handshake.
+- GLFW calls outside the editor thread. Output windows come from
+  `OutputWindowHost`.
 
 **Forces:**
 - One tick of snapshot latency for any editor-side state change to reach
@@ -483,7 +486,7 @@ display-layer freezes from content-pipeline freezes.
 
 - ADR-0003 — Director/Renderer logical service split.
 - `include/entity/bus/Message.hpp` — `SceneSnapshot`, `RenderFrame`,
-  `ScreenRenderTargetAllocated`, `CreateOutputWindowRequest`, `OutputWindowReady`.
+  `ScreenRenderTargetAllocated`.
 - `src/core/Engine.cpp` — `buildSceneSnapshot`, `buildRenderFrame`,
   `showThreadMain`, `drainRendererToDirector`.
 - `src/systems/CompositorSystem.cpp` — `ensureScreenRenderTarget` R2D reply.

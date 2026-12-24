@@ -130,13 +130,6 @@ inline void bakeRoutes(const entt::registry& reg,
 // DecodeSystem/AudioSystem stall-fallback ticks can share them.
 // buildRenderFrame below still calls them unqualified — same namespace.
 //
-// The Normal-mode break-aligned extension math lives in Clip.hpp as
-// the free function `entity::computeExtendedDuration(clip, fps,
-// endAlignsWithBreak, endingBreakFadeSeconds)`. DecodeSystem and
-// AudioSystem call the same helper so their inTail-versus-extension
-// decisions stay in lockstep with PTA. See ADR-0012 amendment
-// 2026-05-23 + the 2026-05-23 follow-up.
-
 // -- Show-thread animation evaluator (NEW-07) ------------------------------
 //
 // The show thread evaluates `bus::BakedTrack`s out of the SceneSnapshot at
@@ -439,174 +432,32 @@ FrameNumber PlaybackTimeAuthority::sectionFadeTailFrames(FrameNumber endFrame) c
     return timeline::sectionFadeTailFrames(*m_timeline, endFrame);
 }
 
+timeline::ClipWindow PlaybackTimeAuthority::clipWindow(const Clip& clip) const {
+    if (m_timeline) return timeline::clipWindow(*m_timeline, clip);
+    const FrameNumber end = clip.startFrame + clip.duration;
+    return {.realEnd = end, .activeEnd = end};
+}
+
 FrameNumber PlaybackTimeAuthority::computeExtendedDuration(const Clip& clip) const {
-    if (!m_timeline) return clip.duration;
-    const FrameNumber endFrame = clip.startFrame + clip.duration;
-    const bool endAlignsWithBreak = sectionFadeTailFrames(endFrame) > 0;
-    const double endingBreakFadeSeconds =
-        timeline::sectionFadeSecondsAtBreak(*m_timeline, endFrame);
-    const double timelineFps = m_timeline->getFrameRate();
-    return entity::computeExtendedDuration(clip, timelineFps,
-                                           endAlignsWithBreak,
-                                           endingBreakFadeSeconds);
+    return clipWindow(clip).realEnd - clip.startFrame;
 }
 
 bool PlaybackTimeAuthority::isClipActiveAtFrame(const Clip& clip, FrameNumber frame) const {
     if (frame < clip.startFrame) return false;
-    const FrameNumber endFrame = clip.startFrame + clip.duration;
-    if (frame < endFrame) return true;
-    // Phase 6 — extend the active set past clipEnd by the section's
-    // fadeSeconds when the clip's end aligns with a break. This keeps
-    // the clip visible (held last frame) while the post-break fade-out
-    // ramps to zero.
-    const FrameNumber tailFrames = sectionFadeTailFrames(endFrame);
-
-    // 2026-05-23 — Normal-mode break-aligned extension. A Normal-mode clip
-    // whose end aligns with a section break (tailFrames > 0) extends its
-    // active window past clip.duration up to the source out point. Locked
-    // and non-break-aligned clips keep the original `endFrame + tail`
-    // window. The natural wrap math in mapToMediaFrame walks through the
-    // extension window naturally — Freeze/Loop/PingPong kicks in at the
-    // source-out boundary as before. See ADR-0012 amendment 2026-05-23.
-    if (clip.sectionBehavior == SectionBehavior::Normal && tailFrames > 0) {
-        const FrameNumber extendedEnd = clip.startFrame + computeExtendedDuration(clip);
-        if (extendedEnd > endFrame) {
-            if (frame < extendedEnd) return true;
-            // Section-fade tail attaches to the clip's true end. If
-            // extendedEnd itself aligns with another break, the held +
-            // fade window applies past extendedEnd; otherwise the clip
-            // simply becomes inactive at extendedEnd.
-            return frame < extendedEnd + sectionFadeTailFrames(extendedEnd);
-        }
-    }
-    return frame < endFrame + tailFrames;
+    return frame < clip.startFrame + clip.duration || frame < clipWindow(clip).activeEnd;
 }
 
 FrameNumber PlaybackTimeAuthority::mapToMediaFrame(const Clip& clip, FrameNumber timelineFrame) const {
-    const double timelineFrameRate = m_timeline ? m_timeline->getFrameRate() : 30.0;
-
-    FrameNumber sourceLength = effectivePlaybackLength(clip);
-
-    // Phase 6 — post-end tail (held last decoded frame). isClipActiveAtFrame
-    // gates entry into this window, so when timelineFrame >= realEnd we
-    // know we're inside the fade tail. Don't advance past the source.
-    //
-    // Fix 5 (2026-05-23) — clamp timelineFrame to realEnd-1 and let
-    // the wrap math below produce the correct held frame. The previous
-    // `mediaStartFrame + sourceLength - 1` formula returned the trimmed
-    // source range's end, which a clip with authored duration < trimmed
-    // source range never decoded.
-    //
-    // 2026-05-23 amendment — realEnd is the Normal-mode break-aligned
-    // extended end (== startFrame + duration for Locked / non-break-aligned
-    // clips). Inside `[clipEnd, extendedEnd)` for an extended Normal clip
-    // the timelineFrame is unclamped, so localFrame walks naturally past
-    // clip.duration; the wrap math at sourceLocalFrame >= sourceLength
-    // (Freeze/Loop/PingPong) kicks in at the source-out boundary.
-    const FrameNumber realEnd = clip.startFrame + computeExtendedDuration(clip);
-    if (timelineFrame >= realEnd) timelineFrame = realEnd - 1;
-
-    FrameNumber localFrame = timelineFrame - clip.startFrame;
-    FrameNumber sourceLocalFrame = sourceFramesAt(clip, localFrame, timelineFrameRate);
-
-    // Shared wrap primitive (ADR-0029 D3); parity output unused here — the
-    // presenter path never needed decode direction.
-    return clip.mediaStartFrame +
-           wrapLocalFrame(clip.playbackMode, sourceLength, sourceLocalFrame).frame;
+    return mapClipToMediaFrame(clip, nullptr, clipWindow(clip).realEnd, timelineFrame,
+                               m_timeline ? m_timeline->getFrameRate() : 30.0).mediaFrame;
 }
 
 FrameNumber PlaybackTimeAuthority::mapToMediaFrame(entt::entity entity,
                                                    const Clip& clip,
                                                    FrameNumber timelineFrame) const {
-    // 2026-05-23 — realEnd is the Normal-mode break-aligned extended end
-    // (== startFrame + duration for Locked / non-break-aligned clips). All
-    // "past the play window?" checks below use realEnd so an extended
-    // Normal clip plays naturally past clipEnd before tail-hold kicks in.
-    // See ADR-0012 amendment 2026-05-23.
-    const FrameNumber realEnd = clip.startFrame + computeExtendedDuration(clip);
-
-    // Continuation-phase override only applies when the component exists
-    // AND the scheduler has placed the clip in continuation AND the clip's
-    // current section behavior is still Normal. The behavior dropdown is
-    // live UI — flipping a continuing Normal clip to Locked while paused
-    // at a break must freeze it, not keep cycling. Falling through to the
-    // timeline-derived path while paused does that, since timelineFrame
-    // is frozen at the break frame.
-    const ClipPlaybackPhase* phase = m_registry.try_get<ClipPlaybackPhase>(entity);
-
-    // Phase 6 — post-end tail short-circuit. The clip's end has passed and
-    // we're inside the section-fade tail window. Prefer the snapshot
-    // tailHoldMediaFrame stashed by SectionScheduler::go() at the moment
-    // continuation cleared (so a clip that was looping at the break holds
-    // the frame the user actually saw); otherwise fall through to the
-    // 2-arg overload's last-decoded-frame clamp. For Normal-extended
-    // clips this fires only past extendedEnd — within `[clipEnd,
-    // extendedEnd)` natural playback / postBreakMediaAnchor takes over.
-    if (timelineFrame >= realEnd && phase && phase->tailHoldMediaFrame >= 0) {
-        return phase->tailHoldMediaFrame;
-    }
-
-    if (!phase || !phase->inContinuation
-            || clip.sectionBehavior != SectionBehavior::Normal) {
-        // Round-2 fixup, Phase 4 — post-break anchor. Spanning Normal-mode
-        // clips that observed an at-break pause have a source-frame
-        // anchor stamped by SectionScheduler::go(). The anchor branch
-        // fires only after continuation has ended (post-GO,
-        // !inContinuation) and only inside the clip's real play window
-        // (timelineFrame < realEnd; the tail-hold short-circuit above
-        // already handled timelineFrame >= realEnd). It maps mediaFrame
-        // as `anchor + (timelineFrame - anchorTimelineFrame) * ratio`,
-        // wrapped per playbackMode — same math as the natural-mapping
-        // path but anchored to where the user was watching at GO.
-        // Defensive guard (2026-05-23) — only apply the anchor when the
-        // playhead is at or past the anchor's reference timeline frame.
-        // See the parallel guard + rationale in
-        // mapToMediaFrameFromCatalog.
-        if (phase && phase->postBreakMediaAnchor >= 0
-                && timelineFrame >= phase->anchorTimelineFrame
-                && timelineFrame < realEnd) {
-            const double timelineFrameRate = m_timeline ? m_timeline->getFrameRate() : 30.0;
-            const double frameRateRatio = (timelineFrameRate > 0.0)
-                ? clip.framerate / timelineFrameRate : 1.0;
-            const FrameNumber sourceLength = effectivePlaybackLength(clip);
-            if (sourceLength <= 0) return clip.mediaStartFrame;
-
-            const double timelineDelta =
-                static_cast<double>(timelineFrame - phase->anchorTimelineFrame);
-            const double localFloat =
-                static_cast<double>(phase->postBreakMediaAnchor - clip.mediaStartFrame)
-                + timelineDelta * frameRateRatio;
-            const FrameNumber sourceLocalFrame = static_cast<FrameNumber>(
-                std::floor(std::max(localFloat, 0.0)));
-
-            return clip.mediaStartFrame +
-                   wrapLocalFrame(clip.playbackMode, sourceLength,
-                                  sourceLocalFrame).frame;
-        }
-        return mapToMediaFrame(clip, timelineFrame);
-    }
-
-    // Continuation path: derive the media frame from the accumulated source
-    // phase directly. Mirrors the Freeze/Loop/PingPong branches of the
-    // timeline-derived path, but operates on `sourcePhaseFrames` instead
-    // of the timeline-delta * frame-rate-ratio.
-    const FrameNumber sourceLength = effectivePlaybackLength(clip);
-
-    if (sourceLength <= 0) return clip.mediaStartFrame;
-
-    const double phaseClamped = std::max(phase->sourcePhaseFrames, 0.0);
-    const FrameNumber phaseFrame = static_cast<FrameNumber>(std::floor(phaseClamped));
-
-    // Historically this branch ran the Freeze/Loop/PingPong switch
-    // unconditionally on phaseFrame, with Freeze spelled as
-    // min(phaseFrame, sourceLength - 1) instead of an in-window
-    // early-return. That is exactly wrapLocalFrame: phaseFrame >= 0
-    // (clamped above) and sourceLength >= 1 (guarded above), so for
-    // phaseFrame < sourceLength the passthrough returns phaseFrame —
-    // which is what min/modulo/cycle-0 each produced — and past the end
-    // the Freeze/Loop/PingPong formulas are verbatim identical.
-    return clip.mediaStartFrame +
-           wrapLocalFrame(clip.playbackMode, sourceLength, phaseFrame).frame;
+    return mapClipToMediaFrame(clip, m_registry.try_get<ClipPlaybackPhase>(entity),
+                               clipWindow(clip).realEnd, timelineFrame,
+                               m_timeline ? m_timeline->getFrameRate() : 30.0).mediaFrame;
 }
 
 std::string PlaybackTimeAuthority::lookupInputColorSpaceOverride(const Clip& clip) const {
@@ -911,24 +762,12 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         ce.framerate       = clip.framerate;
         ce.playbackMode    = static_cast<int>(clip.playbackMode);
         ce.sectionBehavior = static_cast<int>(clip.sectionBehavior);
-        // 2026-05-23 — bake whether the clip's end aligns with a section
-        // break so the show side can compute the Normal-mode extended
-        // duration without reading live Timeline section state. The bake
-        // happens once per editor frame here; the show side reads it
-        // verbatim from the catalog. See ADR-0012 amendment 2026-05-23.
-        const FrameNumber clipEndFrame = clip.startFrame + clip.duration;
-        ce.endAlignsWithSectionBreak =
-            sectionFadeTailFrames(clipEndFrame) > 0;
-        // 2026-05-23 follow-up — bake the fadeSeconds of the section
-        // break at the clip's end (0.0 when no aligned break or break
-        // has no fade). Gates the Normal-mode extension on
-        // fadeSeconds == 0 so the decoder stops at the fade window end
-        // instead of running to source-out. Fixes the two-clip-meeting-
-        // at-fade-break cache thrash. See Message.hpp.
-        ce.endingBreakFadeSeconds =
-            m_timeline
-                ? timeline::sectionFadeSecondsAtBreak(*m_timeline, clipEndFrame)
-                : 0.0;
+        // The show side works out the clip's window from these, without the
+        // Timeline's sections.
+        const timeline::ClipWindow window = clipWindow(clip);
+        ce.endAlignsWithSectionBreak = window.endsAtBreak;
+        ce.endingBreakFadeSeconds    = window.breakFadeSeconds;
+        ce.activeEndFrame            = window.activeEnd;
         ce.mediaWidth      = clip.width;
         ce.mediaHeight     = clip.height;
         ce.descriptorSlot  = static_cast<int>(videoTex.descriptorSlot);

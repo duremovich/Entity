@@ -91,7 +91,7 @@ public:
      * upload()/recordDirectCopy() means the index was freed and handed to a
      * different clip since, so the upload is safely skipped.
      *
-     * Invariant: the only store is in freeSlot under m_slotMutex; this read is
+     * Invariant: the only store is in freeSlot under the slot's mutex; this read is
      * lock-free (relaxed atomic load) because it runs on the show-thread hot
      * path (resolveTextureHandle). Readers tolerate staleness — the worst case
      * is one safely-skipped upload that the presenter re-issues next tick.
@@ -127,7 +127,7 @@ public:
     }
 
     /**
-     * The upload decision for `slot`, computed atomically under m_slotMutex so
+     * The upload decision for `slot`, computed atomically under the slot's mutex so
      * the renderer branches on a consistent snapshot instead of racing
      * lock-free reads (uploadWouldResize + hasTexture) against editor-thread
      * ensureTexture writes (#90 F3).
@@ -179,11 +179,10 @@ public:
      *
      * **Threading contract:** safe to call from any thread. The intended use
      * is at project load (editor thread, before the show thread first presents
-     * this slot). The internal m_slotMutex serializes concurrent
-     * prepareTexture() calls against each other AND against upload() /
-     * recordDirectCopy() (#90 — those paths now take m_slotMutex around their
-     * whole body, so an editor prepareTexture that recreates a slot's ComPtrs
-     * can no longer race a show-thread upload reading them). The stale-cached-
+     * this slot). The slot's mutex serializes concurrent prepareTexture() calls
+     * against each other. planUpload(), upload() and recordDirectCopy() don't
+     * wait for it: while the texture is being created they fail, and the
+     * presenter tries again next tick (#90, #133). The stale-cached-
      * snapshot hazard (editor frees + reallocates a slot index while the show
      * thread holds a snapshot mapping the old clip to it) is defended
      * separately by the per-slot generation guard — see slotGeneration().
@@ -195,6 +194,11 @@ public:
                         uint32_t width,
                         uint32_t height,
                         TextureFormat format = TextureFormat::RGBA8_UNORM);
+
+    /** Tests: be the editor in the middle of prepareTexture(slot). */
+    std::unique_lock<std::mutex> holdSlotForTest(uint32_t slot) {
+        return std::unique_lock(m_slots[slot].mutex);
+    }
 
     /**
      * Perform an upload. Records copy commands into `cmdList`:
@@ -260,8 +264,14 @@ private:
         uint32_t width{0};
         uint32_t height{0};
         TextureFormat format{TextureFormat::RGBA8_UNORM};
-        bool allocated{false};
-        // #90 reuse counter. Bumped in freeSlot under m_slotMutex; read lock-
+        // Guards everything above. Held while the editor creates the texture,
+        // which can take tens of ms; only this slot's users notice (#133).
+        mutable std::mutex mutex;
+        std::atomic<bool> allocated{false};  // set under m_allocMutex
+        // There is a texture and its descriptor is written. Draws read this and
+        // gpuHandle without the lock; gpuHandle is fixed per slot.
+        std::atomic<bool> ready{false};
+        // #90 reuse counter. Bumped in freeSlot under the slot's mutex; read lock-
         // free (relaxed) via slotGeneration() from the show thread. Atomic so
         // the cross-thread read in resolveTextureHandle and the Phase-1 stress
         // test aren't UB. Slot lives only in the fixed m_slots array and is
@@ -273,7 +283,7 @@ private:
                        TextureFormat format);
 
     // The single #90 upload-reject predicate. MUST be called holding
-    // m_slotMutex. Returns true (and bumps m_staleGenerationSkips) when
+    // the slot's mutex. Returns true (and bumps m_staleGenerationSkips) when
     // expectedGeneration != the slot's current generation; UINT32_MAX skips.
     // Shared by upload(), recordDirectCopy(), and planUpload() so every
     // upload-reject site counts identically (#90 F5).
@@ -289,7 +299,7 @@ private:
     ID3D12DescriptorHeap*  m_srvHeap{nullptr};
     uint32_t               m_srvDescriptorSize{0};
     Slot                   m_slots[MAX_SLOTS];
-    mutable std::mutex     m_slotMutex;
+    std::mutex             m_allocMutex;  // taken before a slot's mutex
     // #90: count of uploads rejected on a generation mismatch. No per-frame
     // logging — polled by AssertVideoTextureStaleGenerationSkips.
     std::atomic<uint64_t>  m_staleGenerationSkips{0};

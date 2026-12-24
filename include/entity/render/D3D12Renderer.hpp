@@ -12,6 +12,7 @@
 #include "entity/media/ObjLoader.hpp"
 #include "entity/profile/Tracy.hpp"
 #include "entity/render/DescriptorHeapLayout.hpp"
+#include "entity/render/OutputWindowHost.hpp"
 #include "entity/render/FrameFenceRing.hpp"
 #include "entity/render/GpuRetire.hpp"
 #include "entity/render/IRenderer.hpp"
@@ -206,6 +207,8 @@ public:
                                float r, float g, float b, float a) override;
     void     endOutputFrame(uint32_t outputSlot) override;
 
+    void requestOutputCapture(uint32_t outputSlot) override { m_outputCaptureSlot = outputSlot; }
+    bool takeOutputCapture(OutputCapture& out) override;
     bool captureComposeTargetToPNG(const std::string& filepath, uint32_t slot = 0) override;
     bool captureBackBufferToPNG(const std::string& filepath) override;
     bool readComposeTargetPixels(uint32_t slot,
@@ -1040,6 +1043,10 @@ private:
     ComPtr<ID3D12CommandAllocator>    m_captureAllocator;
     ComPtr<ID3D12GraphicsCommandList> m_captureCmdList;
     std::mutex                        m_captureMutex;
+
+    std::atomic<uint32_t> m_outputCaptureSlot{UINT32_MAX};  // wanted; UINT32_MAX = none
+    std::mutex            m_outputCaptureMutex;             // guards m_outputCapture
+    OutputCapture         m_outputCapture;
     ComPtr<ID3D12RootSignature>  m_captureRootSignature;
     ComPtr<ID3D12PipelineState>  m_capturePipelineState;
     uint32_t                     m_captureWidth{0};
@@ -1104,8 +1111,7 @@ private:
     // Each OutputWindow owns its own borderless GLFW window, DXGI swap chain,
     // and set of back-buffer RTVs. Draws record into the thread-local active list.
     struct OutputWindow {
-        GLFWwindow* window{nullptr};       // Owned GLFW window (nullptr when freed)
-        void* hwnd{nullptr};               // HWND kept as void* to avoid leaking windows.h
+        OutputWindowHost::Window window{nullptr};  // nullptr when freed
         ComPtr<IDXGISwapChain3> swapChain;
         ComPtr<ID3D12DescriptorHeap> rtvHeap;
         ComPtr<ID3D12Resource> renderTargets[FRAME_COUNT];
@@ -1115,6 +1121,7 @@ private:
         bool active{false};                // false = freed slot, reusable
         bool pendingDestroy{false};        // #91 review: destroy deferred (drain abandoned). Window hidden, Present skipped; slot stays active so it can't be reused until the retried destroy succeeds.
     };
+    OutputWindowHost m_outputWindowHost;
     std::vector<OutputWindow> m_outputWindows;
     uint32_t m_currentOutputSlot{UINT32_MAX};  // Set during begin/endOutputFrame
 

@@ -5,6 +5,7 @@
 #include "entity/director/RateSource.hpp"
 #include "entity/director/SystemRateSource.hpp"
 #include "entity/effects/EffectKindRegistry.hpp"
+#include "entity/timeline/SectionFade.hpp"
 #include <entt/entt.hpp>
 
 #include <atomic>
@@ -111,6 +112,7 @@ public:
     // break-aligned-end Normal clips that the original spanning-check
     // would have skipped. See ADR-0012 amendment 2026-05-23.
     FrameNumber computeExtendedDuration(const Clip& clip) const;
+    timeline::ClipWindow clipWindow(const Clip& clip) const;
 
     // Entity-aware overload (Phase C — Normal continuation phase). When the
     // entity carries a ClipPlaybackPhase component with `inContinuation` set,

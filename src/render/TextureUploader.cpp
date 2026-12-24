@@ -64,6 +64,7 @@ void TextureUploader::shutdown() {
         slot.width = 0;
         slot.height = 0;
         slot.format = TextureFormat::RGBA8_UNORM;
+        slot.ready = false;
         slot.allocated = false;
     }
     m_device = nullptr;
@@ -72,13 +73,10 @@ void TextureUploader::shutdown() {
 }
 
 uint32_t TextureUploader::allocateSlot() {
-    std::lock_guard<std::mutex> lk(m_slotMutex);
+    std::lock_guard<std::mutex> lk(m_allocMutex);
     for (uint32_t i = 0; i < MAX_SLOTS; ++i) {
-        if (!m_slots[i].allocated) {
+        if (!m_slots[i].allocated) {  // freeSlot() left it empty
             m_slots[i].allocated = true;
-            m_slots[i].width = 0;
-            m_slots[i].height = 0;
-            m_slots[i].format = TextureFormat::RGBA8_UNORM;
             return i;
         }
     }
@@ -87,20 +85,21 @@ uint32_t TextureUploader::allocateSlot() {
 
 void TextureUploader::freeSlot(uint32_t slot) {
     if (slot >= MAX_SLOTS) return;
-    std::lock_guard<std::mutex> lk(m_slotMutex);
+    std::lock_guard<std::mutex> alloc(m_allocMutex);
     auto& s = m_slots[slot];
+    std::lock_guard<std::mutex> lk(s.mutex);
+    s.ready = false;
     s.texture.Reset();
     s.uploadBuffer.Reset();
-    s.gpuHandle = {};
     s.width = 0;
     s.height = 0;
     s.format = TextureFormat::RGBA8_UNORM;
-    s.allocated = false;
     // #90: one bump per free→realloc cycle. The mutex orders this store; the
     // relaxed lock-free reader in slotGeneration() then observes the new value
     // and rejects any upload still carrying the pre-free generation. allocate
     // does NOT bump — the first occupant of a fresh index sees gen 0.
     s.generation.fetch_add(1, std::memory_order_relaxed);
+    s.allocated = false;
 }
 
 bool TextureUploader::isAllocated(uint32_t slot) const {
@@ -109,7 +108,6 @@ bool TextureUploader::isAllocated(uint32_t slot) const {
 }
 
 uint32_t TextureUploader::allocatedSlotCount() const {
-    std::lock_guard<std::mutex> lk(m_slotMutex);
     uint32_t count = 0;
     for (const auto& s : m_slots) {
         if (s.allocated) count++;
@@ -124,8 +122,8 @@ bool TextureUploader::prepareTexture(uint32_t slot, uint32_t width, uint32_t hei
                   << " out of bounds (max " << MAX_SLOTS << ")" << std::endl;
         return false;
     }
-    std::lock_guard<std::mutex> lk(m_slotMutex);
     Slot& s = m_slots[slot];
+    std::lock_guard<std::mutex> lk(s.mutex);
     if (!s.allocated) {
         std::cerr << "TextureUploader::prepareTexture: slot " << slot
                   << " not allocated" << std::endl;
@@ -142,19 +140,19 @@ bool TextureUploader::prepareTexture(uint32_t slot, uint32_t width, uint32_t hei
 
 bool TextureUploader::hasTexture(uint32_t slot) const {
     if (slot >= MAX_SLOTS) return false;
-    return m_slots[slot].allocated && m_slots[slot].texture != nullptr;
+    return m_slots[slot].ready.load(std::memory_order_acquire);
 }
 
 uint32_t TextureUploader::slotGeneration(uint32_t slot) const {
     if (slot >= MAX_SLOTS) return 0;
     // Lock-free relaxed load — the store side (freeSlot) is serialized by
-    // m_slotMutex, readers tolerate staleness (see header). No lock here: this
+    // the slot's mutex, readers tolerate staleness (see header). No lock here: this
     // runs on the show-thread hot path.
     return m_slots[slot].generation.load(std::memory_order_relaxed);
 }
 
 bool TextureUploader::isGenerationStaleLocked(uint32_t slot, uint32_t expectedGeneration) {
-    // Caller holds m_slotMutex. UINT32_MAX = "any generation" (skip).
+    // Caller holds the slot's mutex. UINT32_MAX = "any generation" (skip).
     if (expectedGeneration == kSkipGenerationCheck) return false;
     if (slot >= MAX_SLOTS) return false;  // bounds handled by the caller's own checks
     if (m_slots[slot].generation.load(std::memory_order_relaxed) != expectedGeneration) {
@@ -170,8 +168,8 @@ TextureUploader::UploadPlan TextureUploader::planUpload(uint32_t slot,
                                                         uint32_t expectedGeneration) {
     UploadPlan plan;
     if (slot >= MAX_SLOTS) return plan;  // caller's upload()/recordDirectCopy() bounds-fails
-    std::lock_guard<std::mutex> lk(m_slotMutex);
-    if (isGenerationStaleLocked(slot, expectedGeneration)) {
+    std::unique_lock<std::mutex> lk(m_slots[slot].mutex, std::try_to_lock);
+    if (!lk || isGenerationStaleLocked(slot, expectedGeneration)) {
         plan.reject = true;
         return plan;
     }
@@ -194,6 +192,7 @@ bool TextureUploader::uploadWouldResize(uint32_t slot, uint32_t width, uint32_t 
                                          TextureFormat format) const {
     if (slot >= MAX_SLOTS) return false;
     const auto& s = m_slots[slot];
+    std::lock_guard<std::mutex> lk(s.mutex);
     if (!s.allocated) return false;
     if (!s.texture) return true;  // First upload allocates
     return s.width != width || s.height != height || s.format != format;
@@ -212,6 +211,8 @@ bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
     if (slot.texture && slot.width == width && slot.height == height && slot.format == format) {
         return true;
     }
+
+    slot.ready.store(false, std::memory_order_release);
 
     // Dimensions or format changed — release old GPU resources. Caller was
     // responsible for GPU synchronization (waitForGpu) before calling us.
@@ -307,6 +308,7 @@ bool TextureUploader::ensureTexture(Slot& slot, uint32_t slotIndex,
     slot.width = width;
     slot.height = height;
     slot.format = format;
+    slot.ready.store(true, std::memory_order_release);
 
     std::cout << "TextureUploader: created slot " << slotIndex << " ("
               << width << "x" << height << ", dxgi=" << static_cast<int>(dxgi) << ")" << std::endl;
@@ -391,8 +393,10 @@ bool TextureUploader::upload(ID3D12GraphicsCommandList* cmdList,
     // #90: serialize the whole body against freeSlot/prepareTexture so a
     // concurrent editor prepareTexture recreating this slot's ComPtrs can't
     // race the resource reads below (ensureTexture + copyPixelsAndRecord).
-    std::lock_guard<std::mutex> lk(m_slotMutex);
+    // Never wait for the editor to finish creating it: next tick will do.
     Slot& s = m_slots[slot];
+    std::unique_lock<std::mutex> lk(s.mutex, std::try_to_lock);
+    if (!lk) return false;
     // Generation check FIRST, before touching any resources: if the caller's
     // captured generation is stale, the index was freed + handed to a
     // different clip since the snapshot was baked — skip the upload (counted).
@@ -427,8 +431,10 @@ bool TextureUploader::recordDirectCopy(ID3D12GraphicsCommandList* cmdList,
         return false;
     }
     // #90: same whole-body lock + generation-check-first as upload().
-    std::lock_guard<std::mutex> lk(m_slotMutex);
+    // Never wait for the editor to finish creating it: next tick will do.
     Slot& s = m_slots[slot];
+    std::unique_lock<std::mutex> lk(s.mutex, std::try_to_lock);
+    if (!lk) return false;
     if (isGenerationStaleLocked(slot, expectedGeneration)) {
         return false;
     }

@@ -895,6 +895,7 @@ ojson encode(const ClipCatalogEntry& e) {
     j["sectionBehavior"]      = e.sectionBehavior;
     j["endAlignsWithSectionBreak"] = e.endAlignsWithSectionBreak;
     j["endingBreakFadeSeconds"] = e.endingBreakFadeSeconds;
+    j["activeEndFrame"] = e.activeEndFrame;
     j["mediaWidth"]           = e.mediaWidth;
     j["mediaHeight"]          = e.mediaHeight;
     j["visible"]              = e.visible;
@@ -958,6 +959,7 @@ ClipCatalogEntry decodeClipCatalogEntry(const json& j) {
     // endAlignsWithSectionBreak is true, preserving prior single-clip
     // behavior. New payloads carry the actual fadeSeconds.
     e.endingBreakFadeSeconds = j.value("endingBreakFadeSeconds", 0.0);
+    e.activeEndFrame = j.value("activeEndFrame", e.startFrame + e.duration);
     e.mediaWidth      = j.value("mediaWidth",  std::uint32_t{0});
     e.mediaHeight     = j.value("mediaHeight", std::uint32_t{0});
     e.visible         = j.value("visible", true);
@@ -1370,48 +1372,6 @@ InvalidateEffectPso decodeInvalidateEffectPso(const json& j) {
     return m;
 }
 
-ojson encode(const CreateOutputWindowRequest& m) {
-    ojson j = ojson::object();
-    j["entity"]     = m.entity;
-    j["title"]      = m.title;
-    j["x"]          = m.x;
-    j["y"]          = m.y;
-    j["width"]      = m.width;
-    j["height"]     = m.height;
-    j["borderless"] = m.borderless;
-    return j;
-}
-
-CreateOutputWindowRequest decodeCreateOutputWindowRequest(const json& j) {
-    CreateOutputWindowRequest m;
-    m.entity     = j.at("entity").get<std::uint64_t>();
-    m.title      = j.at("title").get<std::string>();
-    m.x          = j.at("x").get<std::int32_t>();
-    m.y          = j.at("y").get<std::int32_t>();
-    m.width      = j.at("width").get<std::int32_t>();
-    m.height     = j.at("height").get<std::int32_t>();
-    m.borderless = j.at("borderless").get<bool>();
-    return m;
-}
-
-ojson encode(const OutputWindowReady& m) {
-    ojson j = ojson::object();
-    j["entity"]           = m.entity;
-    j["outputWindowSlot"] = m.outputWindowSlot;
-    j["ok"]               = m.ok;
-    j["errorMessage"]     = m.errorMessage;
-    return j;
-}
-
-OutputWindowReady decodeOutputWindowReady(const json& j) {
-    OutputWindowReady m;
-    m.entity           = j.at("entity").get<std::uint64_t>();
-    m.outputWindowSlot = j.at("outputWindowSlot").get<std::uint32_t>();
-    m.ok               = j.at("ok").get<bool>();
-    m.errorMessage     = j.at("errorMessage").get<std::string>();
-    return m;
-}
-
 ojson encode(const SectionBreakDetected& m) {
     ojson j = ojson::object();
     j["breakFrame"] = m.breakFrame;
@@ -1611,8 +1571,6 @@ const char* messageTypeName(const Message& msg) noexcept {
         else if constexpr (std::is_same_v<T, ApplySettings>)               return "ApplySettings";
         else if constexpr (std::is_same_v<T, DeviceLost>)                  return "DeviceLost";
         else if constexpr (std::is_same_v<T, FrameDropped>)                return "FrameDropped";
-        else if constexpr (std::is_same_v<T, CreateOutputWindowRequest>)   return "CreateOutputWindowRequest";
-        else if constexpr (std::is_same_v<T, OutputWindowReady>)           return "OutputWindowReady";
         else if constexpr (std::is_same_v<T, SectionBreakDetected>)        return "SectionBreakDetected";
         else if constexpr (std::is_same_v<T, SectionGoApplied>)            return "SectionGoApplied";
         else if constexpr (std::is_same_v<T, SignalEmit>)                  return "SignalEmit";
@@ -1659,8 +1617,6 @@ std::optional<Message> deserialize(std::span<const std::uint8_t> bytes) {
         if (type == "EffectChainRenderTargetAllocated") return Message{decodeEffectChainRenderTargetAllocated(data)};
         if (type == "EffectCompileFailed")            return Message{decodeEffectCompileFailed(data)};
         if (type == "InvalidateEffectPso")            return Message{decodeInvalidateEffectPso(data)};
-        if (type == "CreateOutputWindowRequest")     return Message{decodeCreateOutputWindowRequest(data)};
-        if (type == "OutputWindowReady")             return Message{decodeOutputWindowReady(data)};
         if (type == "SectionBreakDetected")          return Message{decodeSectionBreakDetected(data)};
         if (type == "SectionGoApplied")              return Message{decodeSectionGoApplied(data)};
         if (type == "SignalEmit")                    return Message{decodeSignalEmit(data)};

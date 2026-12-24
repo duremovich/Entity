@@ -202,60 +202,19 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
 
         DecodeWorker* worker = workerPtr.get();
 
-        const FrameNumber clipEnd = clip.startFrame + clip.duration;
-        // Fix 5 (2026-05-23 follow-up) — extend the "active for steering"
-        // window to include the section fade tail. During the tail the
-        // worker is no longer being advanced by playback (timeline has
-        // passed clipEnd), but the gate predicate and the compositor
-        // both ask for the held frame mapToMediaFrame produces at
-        // clipEnd-1. Keep steering the worker so the held frame stays
-        // in cache against LRU eviction during long tails or multi-clip
-        // pressure. tailFrames is 0 when no section break aligns with
-        // clipEnd, so this is a no-op for clips not at a break.
-        const FrameNumber tailFrames =
-            timeline::sectionFadeTailFrames(*m_timeline, clipEnd);
+        // Steer for as long as the clip shows, so that a held frame stays cached.
         const double timelineFps = m_timeline->getFrameRate();
-        // 2026-05-23 follow-up — match PTA's break-aligned extension
-        // semantics so DecodeSystem advances source frames through the
-        // fade-window (Fix 8 + fadeSeconds cap) instead of clamping to
-        // the held-tail. Without this, slot 1 in a two-clip-meeting-at-
-        // fade-break setup froze visually mid-fade (operator-reported).
-        const double endingBreakFadeSeconds = (tailFrames > 0)
-            ? timeline::sectionFadeSecondsAtBreak(*m_timeline, clipEnd)
-            : 0.0;
-        const FrameNumber extendedDuration = entity::computeExtendedDuration(
-            clip, timelineFps, /*endAlignsWithBreak*/ tailFrames > 0,
-            endingBreakFadeSeconds);
-        const FrameNumber extendedEnd = clip.startFrame + extendedDuration;
-        const bool inAuthored =
+        const timeline::ClipWindow window = timeline::clipWindow(*m_timeline, clip);
+        const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
+        if (isInContinuation(clip, phase) ||
             (currentTimelineFrame >= clip.startFrame &&
-             currentTimelineFrame < clipEnd);
-        // inExtension is the post-clipEnd region that Fix 8's extension
-        // covers (zero-width when no extension applies). Frames in here
-        // advance naturally, like inAuthored — they're NOT held-tail.
-        const bool inExtension =
-            (extendedDuration > clip.duration &&
-             currentTimelineFrame >= clipEnd &&
-             currentTimelineFrame < extendedEnd);
-        // inTail keeps its prior meaning (post-clipEnd held-tail window)
-        // but the localFrame clamp + decode-ahead suppression below now
-        // ignore inTail when inExtension covers the same frame. After
-        // extendedEnd, the held-tail behavior is preserved for Locked
-        // and non-extended clips.
-        const bool inTail =
-            (tailFrames > 0 &&
-             currentTimelineFrame >= clipEnd &&
-             currentTimelineFrame < clipEnd + tailFrames);
-        const bool inTailHeld = inTail && !inExtension;
-        if (inAuthored || inExtension || inTail) {
+             currentTimelineFrame < window.activeEnd)) {
             steered.insert(entity);
-            // 2026-05-23 diagnostic — rate-limited (1 line/sec/entity)
-            // per-clip state dump when the clip is active. Pairs with
-            // PlaybackPresenter's [PRESENT EMPTY] log: if the
-            // presenter sees an empty cache for this entity but
-            // [DECODE STATE] shows it's being steered, the worker is
-            // producing slowly or not at all; if no [DECODE STATE]
-            // line for the entity, DecodeSystem isn't seeing it.
+            const MappedMediaFrame m = mapClipToMediaFrame(
+                clip, phase, window.realEnd, currentTimelineFrame, timelineFps);
+            // Rate-limited (1 line/sec/entity). Pairs with PlaybackPresenter's
+            // [PRESENT EMPTY]: a line here means the worker is slow or idle, no
+            // line means DecodeSystem isn't steering the clip.
             if (decodeLogsEnabled()) {
                 static thread_local std::unordered_map<entt::entity, int64_t> lastDecodeStateLogNs;
                 const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -266,88 +225,17 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                     std::cout << "[DECODE STATE] entity="
                               << static_cast<uint32_t>(entity)
                               << " tl=" << currentTimelineFrame
-                              << " inAuth=" << (inAuthored ? 1 : 0)
-                              << " inExt=" << (inExtension ? 1 : 0)
-                              << " inTail=" << (inTail ? 1 : 0)
-                              << " inTailHeld=" << (inTailHeld ? 1 : 0)
+                              << " media=" << m.mediaFrame
+                              << " realEnd=" << window.realEnd
+                              << " activeEnd=" << window.activeEnd
+                              << " held=" << (m.inTailHold ? 1 : 0)
                               << " workerCurrent=" << worker->currentFrame.load()
                               << " seekPending=" << (worker->seekPending.load() ? 1 : 0)
                               << std::endl;
                 }
             }
-            // Active clip: compute target media frame using playback mode.
-            // In the held-tail (inTailHeld = past extension, before tail
-            // ends — Locked clips or non-extended Normal clips), clamp
-            // localFrame to the last authored timeline frame so the
-            // worker holds the same frame the gate predicate and
-            // compositor read out of mapToMediaFrame. In the extension
-            // window (inExtension), localFrame advances naturally so
-            // source content keeps playing through the fade. Phase-
-            // steering branches below override sourceLocalFrame for
-            // continuation and post-break-anchor cases — those keep
-            // their existing semantics; this clamp only matters when
-            // neither fires.
-            FrameNumber localFrame = inTailHeld
-                ? (clip.duration - 1)
-                : (currentTimelineFrame - clip.startFrame);
-
-            double frameRateRatio = clip.framerate / timelineFps;
-            FrameNumber sourceLocalFrame = sourceFramesAt(clip, localFrame, timelineFps);
-
-            // Phase 1 fix — when the SectionScheduler has put this clip in
-            // Normal continuation, the timeline frame is frozen at the
-            // break but `phase.sourcePhaseFrames` keeps walking at
-            // `clip.framerate`. Steer the worker's target by the same
-            // phase so the decoder doesn't park at break + DECODE_AHEAD
-            // and silently miss every subsequent wrapped frame.
-            const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
-            if (phase && phase->inContinuation
-                    && clip.sectionBehavior == SectionBehavior::Normal) {
-                const double phaseClamped = std::max(phase->sourcePhaseFrames, 0.0);
-                sourceLocalFrame = static_cast<FrameNumber>(std::floor(phaseClamped));
-            } else if (phase && phase->postBreakMediaAnchor >= 0
-                    && currentTimelineFrame >= phase->anchorTimelineFrame) {
-                // Round-2 fixup, Phase 4 — post-break anchor steers the
-                // decoder so the worker target tracks the same media
-                // frame the presenter is mapping to. Mirrors the
-                // anchor branch in PlaybackTimeAuthority::mapToMediaFrame
-                // — the wrap math below (Loop / PingPong / Freeze)
-                // applies the same way to this sourceLocalFrame.
-                //
-                // Defensive guard (2026-05-23) — only apply the anchor
-                // when the playhead is at or past anchorTimelineFrame.
-                // resetAnchorsAcrossScrub should clear stale anchors
-                // on scrub-back and on Stop but its delta-based
-                // discontinuity detector can miss slow drags / clip-
-                // move workflows. With a stale anchor the math's
-                // max(...,0) clamp pins worker->targetFrame at the
-                // held media frame for every tick where the gate
-                // condition fails — visible as a video freeze with
-                // audio still playing (audio worker decodes forward
-                // independently of the steered target). See parallel
-                // guards in PlaybackTimeAuthority + AudioSystem.
-                const double timelineDelta = static_cast<double>(
-                    currentTimelineFrame - phase->anchorTimelineFrame);
-                const double localFloat =
-                    static_cast<double>(phase->postBreakMediaAnchor - clip.mediaStartFrame)
-                    + timelineDelta * frameRateRatio;
-                sourceLocalFrame = static_cast<FrameNumber>(
-                    std::floor(std::max(localFloat, 0.0)));
-            }
-
-            FrameNumber sourceLength = effectivePlaybackLength(clip);
-            // Shared wrap primitive (ADR-0029 D3): one call yields the
-            // wrapped frame and the PingPong cycle parity the steering
-            // needs (parity was previously recomputed out-of-band; on the
-            // in-window leg cycle was 0, so it was always false — same as
-            // the primitive's passthrough).
-            const WrapResult w =
-                wrapLocalFrame(clip.playbackMode, sourceLength, sourceLocalFrame);
-            const FrameNumber mediaFrame = clip.mediaStartFrame + w.frame;
-            const bool isReverse = w.reverse;
-
-            if (steerWorker(entity, *worker, mediaFrame, isReverse, inTailHeld,
-                            sourceLength, clip.mediaStartFrame,
+            if (steerWorker(entity, *worker, m.mediaFrame, m.pingPongReverse, m.inTailHold,
+                            effectivePlaybackLength(clip), clip.mediaStartFrame,
                             clip.playbackMode, scrubbingJustEnded)) {
                 ++cacheMissRecoveryCount;
             }
@@ -590,29 +478,6 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
 
         const Clip clip = clipFromCatalog(ce);
 
-        // Active-window gate — same predicates as update()'s registry path,
-        // but driven entirely by the BAKED catalog fields (no Timeline
-        // section lock + vector copy per entry per tick, and guaranteed to
-        // agree with mapToMediaFrameFromCatalogEx's realEnd math, which
-        // uses the same baked inputs).
-        const FrameNumber clipEnd = clip.startFrame + clip.duration;
-        const FrameNumber tailFrames =
-            catalogSectionTailFrames(ce, timelineFps);
-        const FrameNumber extendedDuration = entity::computeExtendedDuration(
-            clip, timelineFps, ce.endAlignsWithSectionBreak,
-            ce.endingBreakFadeSeconds);
-        const FrameNumber extendedEnd = clip.startFrame + extendedDuration;
-        const bool inAuthored =
-            (currentTimelineFrame >= clip.startFrame &&
-             currentTimelineFrame < clipEnd);
-        const bool inExtension =
-            (extendedDuration > clip.duration &&
-             currentTimelineFrame >= clipEnd &&
-             currentTimelineFrame < extendedEnd);
-        const bool inTail =
-            (tailFrames > 0 &&
-             currentTimelineFrame >= clipEnd &&
-             currentTimelineFrame < clipEnd + tailFrames);
         // Continuation steering is included explicitly (a parked-at-break
         // Loop/PingPong clip must keep cycling through the stall, NEW-08);
         // mapToMediaFrameFromCatalogEx re-derives the live phase from the
@@ -620,8 +485,9 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         const bool inContinuation = ce.hasPhase && ce.phase_inContinuation
             && clip.sectionBehavior == SectionBehavior::Normal;
 
-        if (inAuthored || inExtension || inTail || inContinuation) {
-            const CatalogMediaFrameResult m = mapToMediaFrameFromCatalogEx(
+        if (inContinuation || (currentTimelineFrame >= clip.startFrame &&
+                               currentTimelineFrame < ce.activeEndFrame)) {
+            const MappedMediaFrame m = mapToMediaFrameFromCatalogEx(
                 ce, currentTimelineFrame, timelineFps, rateNowNs);
             const FrameNumber sourceLength = effectivePlaybackLength(clip);
             steerWorker(entity, *worker, m.mediaFrame, m.pingPongReverse,

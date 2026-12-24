@@ -5974,7 +5974,7 @@ void Engine::drainRendererToDirector() {
                         // created via ImportVideo / drag-drop (which bypass
                         // the project-load path). On a REUSED slot index this
                         // prepareTexture races a possible in-flight show upload
-                        // of the prior occupant — made safe by m_slotMutex + the
+                        // of the prior occupant — made safe by the slot's mutex + the
                         // #90 generation guard (canonical rationale in
                         // TextureUploader::prepareTexture's threading contract).
                         if (m_renderer) {
@@ -6078,7 +6078,7 @@ void Engine::drainRendererToDirector() {
                                  "not relaunching again." << std::endl;
                 }
             }
-            // FrameDropped, CreateOutputWindowRequest, OutputWindowReady:
+            // FrameDropped:
             // informational or deferred — no action needed in this path.
         }, *msg);
     });

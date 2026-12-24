@@ -303,6 +303,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("WaitUntilShowFrameCountAtLeast", WaitUntilCommand::fromJson);
     registerFactory("WaitUntilClipMediaFrame", WaitUntilCommand::fromJson);
     registerFactory("WaitUntilClipPresentedFrame", WaitUntilCommand::fromJson);
+    registerFactory("WaitUntilOutputPixels", WaitUntilCommand::fromJson);
 
     // UI test harness commands (ImGui Test Engine; ENTITY_ENABLE_UI_TESTS
     // builds — on other builds they fail with a clear error at execute()).
@@ -417,7 +418,6 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("SelectClip", SelectClipCommand::fromJson);
 
     // Stage 3c: show-thread health gate
-    registerFactory("SleepMs", SleepMsCommand::fromJson);
     registerFactory("StallEditor", StallEditorCommand::fromJson);
     registerFactory("StallShow", StallShowCommand::fromJson);
     registerFactory("AssertSignalsSent", AssertSignalsSentCommand::fromJson);

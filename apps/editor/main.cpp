@@ -133,6 +133,10 @@ static int editorMain(int argc, char** argv) {
         return entity::CrashLogger::runDumpHelper(argc, argv);
     }
 
+    // When the editor thread is busy for 5 s, Windows would put a white copy of
+    // the window over the real one and swallow what the operator clicks.
+    DisableProcessWindowsGhosting();
+
     // Install SEH + terminate crash handlers before anything else so even
     // failures during Engine::initialize produce a forensic dump.
     entity::CrashLogger::install();

@@ -5,6 +5,7 @@
 namespace entity {
 
 class Timeline;
+struct Clip;
 
 namespace timeline {
 
@@ -43,6 +44,21 @@ FrameNumber sectionFadeTailFrames(const Timeline& timeline,
 // playback continues past the trim to source-out).
 double sectionFadeSecondsAtBreak(const Timeline& timeline,
                                  FrameNumber endFrame);
+
+// How long a clip plays and shows, given the section break at its end (if any).
+struct ClipWindow {
+    // The source stands still from here: the clip's end, or later for a Normal
+    // clip that plays on past a break (computeExtendedDuration).
+    FrameNumber realEnd{0};
+    // The clip is gone from here. Between the two it holds its last frame.
+    FrameNumber activeEnd{0};
+    bool        endsAtBreak{false};
+    double      breakFadeSeconds{0.0};
+};
+
+// The one definition for everything that shows, decodes or plays a clip. The
+// show side reads what the editor baked from it (bus::ClipCatalogEntry).
+ClipWindow clipWindow(const Timeline& timeline, const Clip& clip);
 
 } // namespace timeline
 } // namespace entity

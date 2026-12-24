@@ -373,6 +373,37 @@ TEST_F(PlaybackTimeAuthorityTest,
     EXPECT_FALSE(auth.isClipActiveAtFrame(c, 150));
 }
 
+// #88: the source runs out 10 frames into a one-second fade. The clip holds its
+// last frame until the fade is over, and everything that decodes or plays it
+// (they all use clipWindow and mapClipToMediaFrame) agrees on which one that is.
+TEST_F(PlaybackTimeAuthorityTest, FadeOutlastsTheSource) {
+    timeline.setFrameRate(30.0);
+    timeline.addSectionBreak(30, 0u, 1.0);
+    for (const PlaybackMode mode :
+         {PlaybackMode::Freeze, PlaybackMode::Loop, PlaybackMode::PingPong}) {
+        Clip c;
+        fillClip(c, 0, 30, 40, 30.0, mode);
+        c.sectionBehavior = SectionBehavior::Normal;
+        const timeline::ClipWindow w = timeline::clipWindow(timeline, c);
+        EXPECT_EQ(w.realEnd, 40);
+        EXPECT_EQ(w.activeEnd, 60);
+        EXPECT_TRUE(auth.isClipActiveAtFrame(c, 40)) << "popped off mid-fade";
+        EXPECT_TRUE(auth.isClipActiveAtFrame(c, 59));
+        EXPECT_FALSE(auth.isClipActiveAtFrame(c, 60));
+        EXPECT_EQ(auth.mapToMediaFrame(c, 39), 39);
+        EXPECT_EQ(auth.mapToMediaFrame(c, 50), 39);
+
+        const auto held = mapClipToMediaFrame(c, nullptr, w.realEnd, 50, 30.0);
+        EXPECT_EQ(held.mediaFrame, 39);
+        EXPECT_TRUE(held.inTailHold);
+
+        // Held at what was on screen at GO, when the clip cycled at the break.
+        ClipPlaybackPhase phase;
+        phase.tailHoldMediaFrame = 17;
+        EXPECT_EQ(mapClipToMediaFrame(c, &phase, w.realEnd, 50, 30.0).mediaFrame, 17);
+    }
+}
+
 TEST_F(PlaybackTimeAuthorityTest,
        NormalExtension_MapToMediaFrame_NaturalPlaythroughPastClipEnd) {
     timeline.setFrameRate(30.0);

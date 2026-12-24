@@ -1,5 +1,6 @@
 #include "entity/timeline/SectionFade.hpp"
 
+#include "entity/components/Clip.hpp"
 #include "entity/timeline/Timeline.hpp"
 
 #include <algorithm>
@@ -7,10 +8,10 @@
 
 namespace entity::timeline {
 
-FrameNumber sectionFadeTailFrames(const Timeline& timeline,
-                                  FrameNumber endFrame) {
-    auto [sections, rawFps] = timeline.copySectionsAndRate();
-    if (sections.empty()) return 0;
+namespace {
+
+FrameNumber tailFramesAt(const std::vector<Timeline::Section>& sections, double rawFps,
+                         FrameNumber endFrame) {
     const double timelineFrameRate = rawFps > 0.0 ? rawFps : 30.0;
     for (const auto& sec : sections) {
         // breakFrame is an integer timeline frame; the clip's end must be
@@ -29,6 +30,36 @@ FrameNumber sectionFadeTailFrames(const Timeline& timeline,
         return std::max<FrameNumber>(1, ramp);
     }
     return 0;
+}
+
+} // namespace
+
+FrameNumber sectionFadeTailFrames(const Timeline& timeline,
+                                  FrameNumber endFrame) {
+    auto [sections, rawFps] = timeline.copySectionsAndRate();
+    return tailFramesAt(sections, rawFps, endFrame);
+}
+
+ClipWindow clipWindow(const Timeline& timeline, const Clip& clip) {
+    auto [sections, rawFps] = timeline.copySectionsAndRate();
+    const FrameNumber clipEnd = clip.startFrame + clip.duration;
+    ClipWindow w;
+    for (const auto& sec : sections) {
+        if (sec.breakFrame != clipEnd) continue;
+        w.endsAtBreak      = true;
+        w.breakFadeSeconds = std::max(sec.fadeSeconds, 0.0);
+        break;
+    }
+    w.realEnd = clip.startFrame +
+        computeExtendedDuration(clip, rawFps, w.endsAtBreak, w.breakFadeSeconds);
+    // The fade at the clip's end runs its full length, also when the source
+    // runs out before it does.
+    w.activeEnd = clipEnd + tailFramesAt(sections, rawFps, clipEnd);
+    if (w.realEnd > clipEnd) {
+        w.activeEnd = std::max(w.activeEnd,
+                               w.realEnd + tailFramesAt(sections, rawFps, w.realEnd));
+    }
+    return w;
 }
 
 double sectionFadeSecondsAtBreak(const Timeline& timeline,

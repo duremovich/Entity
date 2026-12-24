@@ -705,7 +705,7 @@ private:
  * by a racy assert: the script resumes the first editor tick the condition
  * holds (fast machines lose nothing) and fails the script with the last
  * observed value if the timeout elapses (slow CI runners get slack without
- * weakening the invariant). One class, five script-facing type names:
+ * weakening the invariant). One class, six script-facing type names:
  *
  *   WaitUntilPlaybackState        {state, timeoutSeconds}
  *   WaitUntilPlayheadAtLeast      {frame, timeoutSeconds}
@@ -714,6 +714,10 @@ private:
  *                                  tolerance, mode: equal|notEqual,
  *                                  timeoutSeconds}
  *   WaitUntilClipPresentedFrame   {same as WaitUntilClipMediaFrame}
+ *   WaitUntilOutputPixels         {output, points: [{x, y, rgb}], tolerance=40,
+ *                                  timeoutSeconds}  what the output window shows;
+ *                                  x and y are 0..1, rgb 0..255. Passes when the
+ *                                  machine has no display to put it on.
  *
  * timeoutSeconds defaults to 10. Clip-addressed kinds keep polling through
  * "clip not resolvable yet" states rather than failing immediately, so they
@@ -727,6 +731,7 @@ public:
         ShowFrameCountAtLeast,
         ClipMediaFrame,
         ClipPresentedFrame,
+        OutputPixels,
     };
     enum class FrameMode { Equal, NotEqual };
 
@@ -750,6 +755,9 @@ public:
     FrameNumber   m_expected{0};
     FrameNumber   m_tolerance{0};
     FrameMode     m_frameMode{FrameMode::Equal};
+    struct PixelPoint { float x, y; std::array<int, 3> rgb; };
+    std::string             m_output;
+    std::vector<PixelPoint> m_points;
 
 private:
     Kind   m_kind;
@@ -3058,35 +3066,11 @@ private:
 };
 
 /**
- * Pause the editor-thread command drain for `ms` milliseconds (wall clock)
- * WITHOUT blocking the editor thread — Engine::update keeps ticking. Same
- * mechanism as WaitSeconds. Despite the name, this does NOT simulate a
- * stall; use StallEditor for that.
- *
- * JSON: {"type":"SleepMs","ms":500}
- */
-class SleepMsCommand : public Command {
-public:
-    explicit SleepMsCommand(uint32_t ms) : m_ms(ms) {}
-
-    bool execute(Engine& engine) override;
-    const char* getTypeName() const override { return "SleepMs"; }
-    nlohmann::json toJson() const override;
-    std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
-    static CommandPtr fromJson(const nlohmann::json& j);
-
-private:
-    uint32_t m_ms;
-};
-
-/**
  * Block the editor thread for `ms` milliseconds with a real wall-clock
  * sleep inside execute(). This IS an editor stall: Engine::update stops,
  * the heartbeat goes stale, and the show thread's stall fallback engages
- * (issue #74). The only script command that genuinely stalls the editor —
- * SleepMs was demoted to a non-blocking drain pause when blocking the
- * editor inside the drain broke script sequencing assumptions.
+ * (issue #74). The only script command that stalls the editor: the Wait*
+ * commands only pause the script.
  *
  * `during` (optional) puts commands on the runtime queue partway through the
  * stall, the way OSC or DMX input would: each entry is a command plus `atMs`,
@@ -3297,15 +3281,18 @@ private:
  * that index the output is created disabled (no window) and the command
  * still succeeds, like AssignScreenToDisplay. Not undoable.
  *
+ * With `direct` there is no projector: the output shows the screen's content.
+ * The output's name is "ProjectorOutput_<screen>" or "DirectOutput_<screen>".
+ *
  * JSON: {"type":"AddProjectorOutput","screenName":"Main Screen",
- *        "displayIndex":0,"width":320,"height":180}
+ *        "displayIndex":0,"width":320,"height":180,"direct":false}
  */
 class AddProjectorOutputCommand : public Command {
 public:
     AddProjectorOutputCommand(std::string screenName, int32_t displayIndex,
-                              int32_t width, int32_t height)
+                              int32_t width, int32_t height, bool direct)
         : m_screenName(std::move(screenName)), m_displayIndex(displayIndex),
-          m_width(width), m_height(height) {}
+          m_width(width), m_height(height), m_direct(direct) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "AddProjectorOutput"; }
@@ -3319,6 +3306,7 @@ private:
     int32_t m_displayIndex;
     int32_t m_width;
     int32_t m_height;
+    bool    m_direct;
 };
 
 /**

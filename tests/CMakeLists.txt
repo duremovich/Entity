@@ -73,6 +73,7 @@ add_executable(EntityMediaTests
     unit/OscMappingTableTest.cpp
     unit/AudioRingBufferTest.cpp
     unit/WasapiDeviceTests.cpp
+    unit/OutputWindowHostTests.cpp
     unit/FileDialogTaskTests.cpp
     unit/AudioMixerTest.cpp
     unit/RateSourceSelectorTest.cpp
@@ -471,6 +472,9 @@ set_tests_properties(integration_load_during_playback PROPERTIES
 # window at the origin of display 0 (skipped without a display).
 # Requires tests/fixtures/audio/tone_1khz.mov.
 entity_add_integration_test(projector_mesh_lifecycle projector_mesh_lifecycle.json)
+
+# What a projector is sent, direct and through a projector camera (#136, #132).
+entity_add_integration_test(output_pixels output_pixels.json)
 
 # Regression gate: AddScreen must not double-allocate compose targets.
 # If the bug recurs the GPU wedges, DeviceLost is posted, the show thread

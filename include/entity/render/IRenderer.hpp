@@ -440,6 +440,15 @@ public:
     // ------------------------------------------------------------------------
     // Screenshot / pixel readback
     // ------------------------------------------------------------------------
+    // Tests: what a projector shows. Asks for the next picture of an output
+    // window; takeOutputCapture returns it once (any thread).
+    struct OutputCapture {
+        uint32_t slot{UINT32_MAX}, width{0}, height{0};
+        std::vector<uint8_t> rgba;
+    };
+    virtual void requestOutputCapture(uint32_t /*outputSlot*/) {}
+    virtual bool takeOutputCapture(OutputCapture& /*out*/) { return false; }
+
     virtual bool captureComposeTargetToPNG(const std::string& filepath, uint32_t slot = 0) = 0;
     virtual bool captureBackBufferToPNG(const std::string& filepath) = 0;
     virtual bool readComposeTargetPixels(uint32_t slot,

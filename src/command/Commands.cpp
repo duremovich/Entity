@@ -1102,6 +1102,44 @@ bool WaitUntilCommand::execute(Engine& engine) {
         };
         break;
     }
+    case Kind::OutputPixels: {
+        auto* om = engine.getOutputManager();
+        if (!om || om->getAvailableDisplays().empty()) {
+            std::cout << "[WaitUntil] No display - output pixels not checked" << std::endl;
+            return true;
+        }
+        pred = [output = m_output, points = m_points, tolerance = m_tolerance,
+                last = std::string("nothing captured")](
+                   Engine& e, std::string& obs) mutable {
+            obs = last;  // most ticks have no new capture
+            uint32_t slot = UINT32_MAX;
+            for (auto [entity, od] : e.getRegistry().view<OutputDisplay>().each()) {
+                if (od.name == output) slot = od.outputWindowSlot;
+            }
+            auto* renderer = e.getRenderer();
+            if (!renderer || slot == UINT32_MAX) { obs = "no window"; return false; }
+
+            IRenderer::OutputCapture shot;
+            bool match = renderer->takeOutputCapture(shot) && shot.slot == slot;
+            if (match) {
+                obs = std::to_string(shot.width) + "x" + std::to_string(shot.height) + " ";
+                for (const auto& p : points) {
+                    const auto px = static_cast<size_t>(p.x * static_cast<float>(shot.width));
+                    const auto py = static_cast<size_t>(p.y * static_cast<float>(shot.height));
+                    const uint8_t* c = &shot.rgba[(py * shot.width + px) * 4];
+                    obs += "(" + std::to_string(c[0]) + "," + std::to_string(c[1]) + "," +
+                           std::to_string(c[2]) + ") ";
+                    for (size_t i = 0; i < 3; ++i) {
+                        if (std::abs(c[i] - p.rgb[i]) > tolerance) match = false;
+                    }
+                }
+            }
+            last = obs;
+            if (!match) renderer->requestOutputCapture(slot);
+            return match;
+        };
+        break;
+    }
     }
 
     dispatcher->setWaitPredicate(label, std::move(pred), m_timeoutSeconds);
@@ -1115,6 +1153,7 @@ const char* WaitUntilCommand::getTypeName() const {
         case Kind::ShowFrameCountAtLeast: return "WaitUntilShowFrameCountAtLeast";
         case Kind::ClipMediaFrame:        return "WaitUntilClipMediaFrame";
         case Kind::ClipPresentedFrame:    return "WaitUntilClipPresentedFrame";
+        case Kind::OutputPixels:          return "WaitUntilOutputPixels";
     }
     return "WaitUntil";
 }
@@ -1139,6 +1178,14 @@ nlohmann::json WaitUntilCommand::toJson() const {
             j["tolerance"] = m_tolerance;
             j["mode"] = (m_frameMode == FrameMode::Equal) ? "equal" : "notEqual";
             break;
+        case Kind::OutputPixels:
+            j["output"] = m_output;
+            j["tolerance"] = m_tolerance;
+            j["points"] = nlohmann::json::array();
+            for (const auto& p : m_points) {
+                j["points"].push_back({{"x", p.x}, {"y", p.y}, {"rgb", p.rgb}});
+            }
+            break;
     }
     return j;
 }
@@ -1161,6 +1208,8 @@ std::string WaitUntilCommand::getDescription() const {
                    ") for track " + std::to_string(m_trackIndex) +
                    ", clip " + std::to_string(m_clipIndex);
         }
+        case Kind::OutputPixels:
+            return "Wait until output '" + m_output + "' shows the expected pixels";
     }
     return "WaitUntil";
 }
@@ -1172,6 +1221,7 @@ CommandPtr WaitUntilCommand::fromJson(const nlohmann::json& j) {
     else if (type == "WaitUntilShowFrameCountAtLeast") kind = Kind::ShowFrameCountAtLeast;
     else if (type == "WaitUntilClipMediaFrame")        kind = Kind::ClipMediaFrame;
     else if (type == "WaitUntilClipPresentedFrame")    kind = Kind::ClipPresentedFrame;
+    else if (type == "WaitUntilOutputPixels")          kind = Kind::OutputPixels;
 
     auto cmd = std::make_unique<WaitUntilCommand>(kind, j.value("timeoutSeconds", 10.0));
 
@@ -1188,6 +1238,15 @@ CommandPtr WaitUntilCommand::fromJson(const nlohmann::json& j) {
     cmd->m_tolerance  = j.value("tolerance", static_cast<FrameNumber>(0));
     cmd->m_frameMode  = (j.value("mode", std::string{"equal"}) == "notEqual")
                           ? FrameMode::NotEqual : FrameMode::Equal;
+    if (kind == Kind::OutputPixels) {
+        cmd->m_output    = j.at("output").get<std::string>();
+        cmd->m_tolerance = j.value("tolerance", static_cast<FrameNumber>(40));
+        for (const auto& p : j.at("points")) {
+            cmd->m_points.push_back({std::clamp(p.at("x").get<float>(), 0.0f, 0.999f),
+                                     std::clamp(p.at("y").get<float>(), 0.0f, 0.999f),
+                                     p.at("rgb").get<std::array<int, 3>>()});
+        }
+    }
     return cmd;
 }
 
@@ -5973,19 +6032,6 @@ CommandPtr RippleDeleteTimeCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<RippleDeleteTimeCommand>(rangeStart, rangeEnd);
 }
 
-bool SleepMsCommand::execute(Engine& engine) {
-    std::cout << "[SleepMs] Pausing script for " << m_ms << " ms (editor thread unblocked)" << std::endl;
-    if (auto* dispatcher = engine.getCommandDispatcher()) {
-        dispatcher->setWaitUntil(
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(m_ms));
-    }
-    return true;
-}
-
-nlohmann::json SleepMsCommand::toJson() const {
-    return {{"type", "SleepMs"}, {"ms", m_ms}};
-}
-
 bool StallEditorCommand::execute(Engine& engine) {
     std::cout << "[StallEditor] Blocking editor thread for " << m_ms
               << " ms (heartbeat goes stale; show-thread stall fallback engages)"
@@ -6051,15 +6097,6 @@ std::string StallEditorCommand::getDescription() const {
 CommandPtr StallEditorCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<StallEditorCommand>(
         j.value("ms", 500u), j.value("during", nlohmann::json::array()));
-}
-
-std::string SleepMsCommand::getDescription() const {
-    return "Sleep editor " + std::to_string(m_ms) + " ms";
-}
-
-CommandPtr SleepMsCommand::fromJson(const nlohmann::json& j) {
-    uint32_t ms = j.value("ms", uint32_t{0});
-    return std::make_unique<SleepMsCommand>(ms);
 }
 
 bool AssertShowFrameCountAtLeastCommand::execute(Engine& engine) {
@@ -6227,8 +6264,8 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
         return false;
     }
 
-    const entt::entity projEntity = registry.create();
-    {
+    const entt::entity projEntity = m_direct ? entt::null : registry.create();
+    if (!m_direct) {
         Projector& proj = registry.emplace<Projector>(projEntity);
         proj.name = "Projector " + m_screenName;
         proj.targetSurfaceCount = 1;
@@ -6236,8 +6273,9 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
     }
 
     const entt::entity outputEntity =
-        om->createOutput("ProjectorOutput_" + m_screenName, OutputType::Physical);
-    registry.get<Projector>(projEntity).linkedOutput = outputEntity;
+        om->createOutput((m_direct ? "DirectOutput_" : "ProjectorOutput_") + m_screenName,
+                         OutputType::Physical);
+    if (!m_direct) registry.get<Projector>(projEntity).linkedOutput = outputEntity;
 
     const auto& displays = om->getAvailableDisplays();
     const bool haveDisplay = m_displayIndex >= 0 &&
@@ -6247,13 +6285,13 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
     }
     auto& od = registry.get<OutputDisplay>(outputEntity);
     od.sourceProjector = projEntity;
-    od.sourceScreen    = entt::null;
+    od.sourceScreen    = m_direct ? screenEntity : entt::null;
     od.width           = m_width;
     od.height          = m_height;
     od.enabled         = haveDisplay;
 
-    std::cout << "[AddProjectorOutput] Projector '" << registry.get<Projector>(projEntity).name
-              << "' -> screen '" << m_screenName << "', output "
+    std::cout << "[AddProjectorOutput] " << (m_direct ? "Direct" : "Projector")
+              << " -> screen '" << m_screenName << "', output "
               << (haveDisplay ? "on display " + std::to_string(m_displayIndex)
                               : std::string("disabled (no display at index ") +
                                     std::to_string(m_displayIndex) + ")")
@@ -6263,7 +6301,8 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
 
 nlohmann::json AddProjectorOutputCommand::toJson() const {
     return {{"type", "AddProjectorOutput"}, {"screenName", m_screenName},
-            {"displayIndex", m_displayIndex}, {"width", m_width}, {"height", m_height}};
+            {"displayIndex", m_displayIndex}, {"width", m_width}, {"height", m_height},
+            {"direct", m_direct}};
 }
 
 std::string AddProjectorOutputCommand::getDescription() const {
@@ -6275,7 +6314,8 @@ CommandPtr AddProjectorOutputCommand::fromJson(const nlohmann::json& j) {
         j.value("screenName", std::string{"Main Screen"}),
         j.value("displayIndex", int32_t{0}),
         std::max(16, j.value("width", int32_t{320})),
-        std::max(16, j.value("height", int32_t{180})));
+        std::max(16, j.value("height", int32_t{180})),
+        j.value("direct", false));
 }
 
 bool ReopenProjectViaLauncherCommand::execute(Engine& engine) {
