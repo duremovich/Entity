@@ -120,7 +120,8 @@ public:
     // The media frame a clip shows when the timeline is at `mainFrame`; nullopt
     // if it isn't showing. Also right for clips in a precomp instance.
     std::optional<FrameNumber> mediaFrameAt(entt::entity entity, const Clip& clip,
-                                            FrameNumber mainFrame) const;
+                                            FrameNumber mainFrame,
+                                              const entt::registry* where = nullptr) const;
 
     // Entity-aware overload (Phase C — Normal continuation phase). When the
     // entity carries a ClipPlaybackPhase component with `inContinuation` set,
@@ -146,6 +147,10 @@ public:
     // views and fills `out`. Published latest-wins on D2R as a
     // bus::SceneSnapshot so the show thread never reads the registry.
     void buildSceneSnapshot(bus::SceneSnapshot& out) const;
+
+    /** Hold (ADR-0031): layers come from `program`, the stage (screens, projectors,
+     *  outputs, routings) from the document as ever. nullptr = all from the document. */
+    void setProgram(entt::registry* program) { m_program = program; }
 
     // Show half (called per show tick from Engine::showThreadMain()):
     // Merges `scene` into `out` alongside the per-tick clip state
@@ -199,7 +204,13 @@ private:
     // inside that window.
     FrameNumber sectionFadeTailFrames(FrameNumber endFrame) const;
 
+    // What the show plays: the held program, or else the document.
+    const entt::registry& playing() const { return m_program ? *m_program : m_registry; }
+    void bakeStage(bus::SceneSnapshot& out, const entt::registry& layers) const;
+    void bakeLayers(bus::SceneSnapshot& out, entt::registry& layers) const;
+
     entt::registry& m_registry;
+    entt::registry* m_program{nullptr};
     Timeline*       m_timeline{nullptr};
     ProjectManager* m_projectManager{nullptr};
     const effects::EffectKindRegistry*    m_effectKindRegistry{nullptr};

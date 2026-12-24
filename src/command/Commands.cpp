@@ -4476,6 +4476,25 @@ CommandPtr AssertVideoTextureRebuildsCommand::fromJson(const nlohmann::json& j) 
     return std::make_unique<AssertVideoTextureRebuildsCommand>(j.value("count", uint64_t{0}));
 }
 
+bool HoldProgramCommand::execute(Engine& engine) {
+    if (m_hold) {
+        engine.holdProgram();
+    } else if (!engine.programHeld()) {
+        std::cerr << "[TakeProgram] nothing is held" << std::endl;
+        return false;
+    } else {
+        engine.takeProgram();
+    }
+    return true;
+}
+
+bool AssertProgramHeldCommand::execute(Engine& engine) {
+    if (engine.programHeld() == m_held) return true;
+    std::cerr << "[AssertProgramHeld] FAIL: expected " << (m_held ? "held" : "not held")
+              << std::endl;
+    return false;
+}
+
 bool AssertPipelinesBuiltWhileDrawingCommand::execute(Engine& engine) {
     auto* renderer = engine.getRenderer();
     const uint64_t actual = renderer ? renderer->pipelinesBuiltWhileDrawing() : 0;
@@ -5881,7 +5900,7 @@ CommandPtr AssertRemoteRenderOpacityCommand::fromJson(const nlohmann::json& j) {
 bool FireCueCommand::execute(Engine& engine) {
     auto* timeline = engine.getTimeline();
     if (!timeline) return false;
-    const CueTag* cue = timeline->findCueTag(m_number);
+    const CueTag* cue = timeline->findPlaybackCue(m_number);
     if (!cue) {
         std::cerr << "[FireCue] WARN: no cue with number " << m_number << std::endl;
         return false;

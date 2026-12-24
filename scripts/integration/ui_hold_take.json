@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "description": "The Hold button under the timeline holds the program (ADR-0031); while held it is the Take button.",
+  "commands": [
+    {"type": "WaitSeconds", "count": 0.5},
+    {"type": "UiClick", "ref": "//Show Control/#CLOSE"},
+    {"type": "UiClick", "ref": "//Effect Graph/#CLOSE"},
+    {"type": "UiFocusWindow", "ref": "//Timeline"},
+    {"type": "UiClick", "ref": "//Timeline/**/###HoldTake"},
+    {"type": "WaitSeconds", "count": 0.3},
+    {"type": "AssertProgramHeld", "held": true},
+    {"type": "UiClick", "ref": "//Timeline/**/###HoldTake"},
+    {"type": "WaitSeconds", "count": 0.5},
+    {"type": "AssertProgramHeld", "held": false},
+    {"type": "Exit"}
+  ]
+}

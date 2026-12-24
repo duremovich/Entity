@@ -2,6 +2,7 @@
 
 #include "System.hpp"
 #include <entt/entt.hpp>
+#include <unordered_set>
 
 namespace entity {
 
@@ -31,6 +32,10 @@ public:
         m_remoteStore = store;
     }
 
+    // Textures a held program shows (ADR-0031): a layer that has one of these gets a
+    // new one instead of drawing into it. nullptr = none.
+    void setHeldSlots(const std::unordered_set<int>* slots) { m_heldSlots = slots; }
+
     void initialize(entt::registry& registry) override;
     void update(entt::registry& registry, float deltaTime) override;
     void shutdown(entt::registry& registry) override;
@@ -41,6 +46,7 @@ private:
 
     IRenderer*                       m_renderer{nullptr};
     remote::RemoteControlStore*      m_remoteStore{nullptr};
+    const std::unordered_set<int>*   m_heldSlots{nullptr};
     // TextRasterizer owns DWrite/D2D/WIC COM factories; heap-allocated so
     // TextSystem header doesn't pull Windows headers into Engine.hpp.
     struct Impl;

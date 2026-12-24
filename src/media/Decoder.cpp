@@ -20,7 +20,7 @@ namespace entity {
 void ClipDecodeState::open(std::unique_ptr<Decoder> opened) {
     decoder = std::move(opened);
     locks.reset();
-    if (decoder) locks = std::make_unique<FileLockSet>(decoder->files());
+    if (decoder) locks = std::make_shared<FileLockSet>(decoder->files());
 }
 
 std::unique_ptr<Decoder> createDecoder(MediaType mediaType) {

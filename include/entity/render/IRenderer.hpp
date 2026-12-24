@@ -167,6 +167,9 @@ public:
     // the calling frame's own recorded ImGui commands.
     // Default no-op for mock/test renderers.
     virtual void       scheduleVideoTextureSlotFree(uint32_t /*slot*/) {}
+    // While on, scheduled frees wait: a held program still shows those textures
+    // (ADR-0031). Editor thread, like the frees themselves.
+    virtual void       holdVideoTextureSlotFrees(bool /*hold*/) {}
     // Returns the number of currently allocated video texture slots (including
     // pre-allocated but not yet freed). Useful for integration tests that
     // verify slot leak detection (AssertVideoTextureSlotsAllocated command).

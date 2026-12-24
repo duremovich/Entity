@@ -23,6 +23,7 @@
 #include "entity/remote/RemotePatchUtil.hpp"
 #include "entity/renderer/Renderer.hpp"
 #include "entity/director/PlaybackTimeAuthority.hpp"
+#include "entity/director/HeldProgram.hpp"
 #include "entity/director/SectionScheduler.hpp"
 #include "entity/director/ShowMeshProvisioning.hpp"
 #include "entity/renderer/PlaybackPresenter.hpp"
@@ -813,7 +814,6 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         // member pointers themselves is fine — the lambdas' lifetime is
         // bounded by m_seekSyncController, which is destroyed before the
         // systems it references.
-        entt::registry*        reg          = &m_registry;
         PlaybackTimeAuthority* timeAuthority = m_timeAuthority;
         DecodeSystem*          decodeSystem  = m_decodeSystem;
         AudioSystem*           audioSystem   = m_audioSystem;
@@ -822,7 +822,8 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         // videoReady: every Clip that is active at the current (parked) frame
         // must have its target media frame in the cache.
         SeekSyncController::ReadinessFn videoReady = [=]() -> bool {
-            if (!decodeSystem || !timeAuthority || !timeline || !reg) return true;
+            if (!decodeSystem || !timeAuthority || !timeline) return true;
+            const entt::registry* reg = &playingRegistry();
             const FrameNumber currentFrame = timeline->getCurrentFrame();
             // The gate must only wait on clips DecodeSystem will actually
             // service, or it hangs until the 3s preroll failsafe on a clip
@@ -877,7 +878,8 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         SeekSyncController::ReadinessFn audioReady;
         if (audioSystem) {
             audioReady = [=]() -> bool {
-                if (!timeAuthority || !timeline || !reg) return true;
+                if (!timeAuthority || !timeline) return true;
+                const entt::registry* reg = &playingRegistry();
                 const FrameNumber currentFrame = timeline->getCurrentFrame();
                 auto view = reg->view<Clip, AudioSource>();
                 for (auto [entity, clip, audio] : view.each()) {
@@ -2547,6 +2549,7 @@ void Engine::update() {
     if (m_animationSystem) {
         m_animationSystem->setOpenPrecomp(m_openPrecomp, openTimeline()->getCurrentFrame());
         m_animationSystem->update(m_registry, static_cast<float>(deltaTime));
+        if (m_held) m_animationSystem->update(m_held->registry(), static_cast<float>(deltaTime));
     }
     // Reconcile the ContentRouting library (auto-direct per-Screen,
     // cascade-delete on Screen destroy, name autosync). Runs before any
@@ -2622,7 +2625,11 @@ void Engine::update() {
     // slots. Runs before GenerativeSystem so the textureSlot is settled
     // before the generative snapshot bake reads it. Editor-thread only.
     if (m_textSystem) {
+        m_textSystem->setHeldSlots(m_held ? &m_held->textSlots() : nullptr);
         m_textSystem->update(m_registry, static_cast<float>(deltaTime));
+        // Only text that came in over OSC. The held program draws into its own textures.
+        m_textSystem->setHeldSlots(nullptr);
+        if (m_held) m_textSystem->update(m_held->registry(), static_cast<float>(deltaTime));
     }
     // GenerativeSystem ticks after AnimationSystem so any animated parameter
     // on a generative layer (e.g. a future opacity track) is settled before
@@ -2630,17 +2637,19 @@ void Engine::update() {
     // thread only; show thread reads the baked snapshot (Phase 2 wiring).
     if (m_generativeSystem) {
         m_generativeSystem->update(m_registry, static_cast<float>(deltaTime));
+        if (m_held) m_generativeSystem->update(m_held->registry(), static_cast<float>(deltaTime));
     }
     // #27 — drain ContentScanner deltas just before DecodeSystem so any
     // freshly-discovered file is decoder-ready this same frame.
     drainContentScannerDeltas();
     updateModelLocks();
     if (m_decodeSystem) {
-        m_decodeSystem->update(m_registry, static_cast<float>(deltaTime));
+        m_decodeSystem->update(playingRegistry(), static_cast<float>(deltaTime));
     }
     if (m_audioSystem) {
-        m_audioSystem->update(m_registry, static_cast<float>(deltaTime));
+        m_audioSystem->update(playingRegistry(), static_cast<float>(deltaTime));
     }
+    updateTake();
     // Seek-sync gate: poll readiness and release when all active decoders
     // (video + audio) have prerolled to the parked frame.  No-ops when the
     // gate is not engaged.  Ticked after AudioSystem so worker readiness
@@ -5309,6 +5318,8 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     // sweep destroys their windows on the show thread a frame later.
 
     bool ok = m_projectManager->load(filepath, [this] {
+        endHold();
+        releaseHeldSlots();
         closePrecompTabs();
         clearPendingImports();
         m_heldVersions.clear();  // files of the project that was open
@@ -5635,6 +5646,8 @@ void Engine::closeProject() {
     // Issue #74 — bulk registry mutation; see loadProject.
     RegistryMutationScope mutationScope(*this);
     ++m_projectsClosed;
+    endHold();
+    releaseHeldSlots();
 
     // Reset signal arm/rate-limit state on close.
     requestSignalReset();
@@ -5829,7 +5842,100 @@ void Engine::broadcastEffectPsoInvalidations() {
     }
 }
 
+entt::registry& Engine::playingRegistry() {
+    return m_held ? m_held->registry() : m_registry;
+}
+
+void Engine::holdProgram() {
+    if (!m_timeline || !m_timeAuthority) return;
+    if (m_held) {
+        m_takeDeadline.reset();  // Hold again: not yet
+        return;
+    }
+    m_held = std::make_unique<HeldProgram>(m_registry, [this](const Clip& clip) {
+        return inputColorSpaceOverride(clip.filepath);
+    });
+    m_releaseHeldAt.reset();
+    if (m_renderer) m_renderer->holdVideoTextureSlotFrees(true);
+    if (m_remoteControlStore) m_remoteControlStore->holdFrees(true);
+    m_timeline->holdForPlayback();
+    m_timeAuthority->setProgram(&m_held->registry());
+    if (m_sectionScheduler) m_sectionScheduler->setRegistry(m_held->registry());
+    if (m_decodeSystem) m_decodeSystem->setDocument(&m_registry);
+    if (m_audioSystem) m_audioSystem->setDocument(&m_registry);
+    std::cout << "[Program] held" << std::endl;
+}
+
+void Engine::takeProgram() {
+    if (m_held && !m_takeDeadline) {
+        m_takeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    }
+}
+
+bool Engine::documentReady() const {
+    const FrameNumber now = m_timeline->getCurrentFrame();
+    const bool playing    = m_timeline->getPlaybackState() == PlaybackState::Playing;
+    for (auto [e, clip, texture] : m_registry.view<Clip, VideoTexture, FrameBuffer>().each()) {
+        if (!clip.loaded || m_registry.all_of<PrecompMember>(e)) continue;
+        if (const auto* shadow = m_registry.try_get<PrecompShadow>(e);
+            shadow && m_registry.all_of<PrecompPreview>(shadow->instance)) {
+            continue;
+        }
+        const auto frame = m_timeAuthority->mediaFrameAt(e, clip, now, &m_registry);
+        if (!frame) continue;
+        if (!texture.isAllocated()) return false;
+        // The rest has a picture that stays until the next one is there.
+        if (m_held->plays(e) || !m_frameCache) continue;
+        if (playing ? !m_frameCache->nearestTo(e, *frame) : !m_frameCache->has(e, *frame)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void Engine::updateTake() {
+    if (m_releaseHeldAt && m_showFrameCount.load() >= *m_releaseHeldAt) releaseHeldSlots();
+    if (!m_held || !m_takeDeadline) return;
+    const bool late = std::chrono::steady_clock::now() >= *m_takeDeadline;
+    if (!late && !documentReady()) return;
+    if (late) std::cerr << "[Program] taken before all its clips had a picture" << std::endl;
+
+    m_held->handBack(m_registry);
+    const auto otherMedia = m_held->clipsWithOtherMedia(m_registry);
+    for (const int slot : m_held->ownTextSlots()) {
+        if (m_renderer) m_renderer->scheduleVideoTextureSlotFree(static_cast<uint32_t>(slot));
+    }
+    endHold();
+    for (entt::entity e : otherMedia) {
+        // Those that are gone are cleaned up by the systems.
+        if (!m_registry.valid(e) || !m_registry.all_of<Clip>(e)) continue;
+        destroyClipWorker(e);
+        if (m_audioSystem) m_audioSystem->destroyClipWorker(e);
+    }
+    // The show thread may still draw a frame or two of the old scene.
+    m_releaseHeldAt = m_showFrameCount.load() + 3;
+    std::cout << "[Program] taken" << std::endl;
+}
+
+void Engine::endHold() {
+    m_takeDeadline.reset();
+    if (!m_held) return;
+    m_timeline->releasePlayback();
+    m_timeAuthority->setProgram(nullptr);
+    if (m_sectionScheduler) m_sectionScheduler->setRegistry(m_registry);
+    if (m_decodeSystem) m_decodeSystem->setDocument(nullptr);
+    if (m_audioSystem) m_audioSystem->setDocument(nullptr);
+    m_held.reset();
+}
+
+void Engine::releaseHeldSlots() {
+    m_releaseHeldAt.reset();
+    if (m_renderer) m_renderer->holdVideoTextureSlotFrees(false);
+    if (m_remoteControlStore) m_remoteControlStore->holdFrees(false);
+}
+
 bool Engine::keepMediaAsItIs() const {
+    if (m_held) return true;  // the held program plays the files that are there now
     if (m_settings.swapMediaWhilePlaying || !m_timeline) return false;
     if (m_timeline->getPlaybackState() == PlaybackState::Playing ||
         m_timeline->isParkedAtBreak()) {
@@ -5846,7 +5952,7 @@ bool Engine::fileIsOpenInClip(const std::string& storedPath) const {
     for (auto [e, clip, state] : m_registry.view<Clip, ClipDecodeState>().each()) {
         if (state.decoder && resolveMediaPath(clip.filepath) == path) return true;
     }
-    return false;
+    return m_held && m_held->playsFile(path);
 }
 
 bool Engine::wouldReplacePlayingFile(const std::string& storedPath) const {
@@ -6207,7 +6313,7 @@ void Engine::rollToLatest(const std::vector<std::string>& storedPaths) {
 void Engine::closeClips(const std::vector<entt::entity>& clips) {
     for (entt::entity e : clips) {
         destroyClipWorker(e);
-        if (m_audioSystem) m_audioSystem->destroyClipWorker(e);
+        if (m_audioSystem && !(m_held && m_held->plays(e))) m_audioSystem->destroyClipWorker(e);
         m_registry.remove<ClipDecodeState>(e);
         m_registry.get<Clip>(e).loaded = false;
         if (auto* vt = m_registry.try_get<VideoTexture>(e)) {
@@ -6238,6 +6344,7 @@ void Engine::reprobeMedia(const std::string& storedPath) {
 }
 
 void Engine::destroyClipWorker(entt::entity clipEntity) {
+    if (m_held && m_held->plays(clipEntity)) return;  // the take does it
     if (m_decodeSystem) {
         m_decodeSystem->destroyClipWorker(clipEntity);
     }

@@ -29,7 +29,7 @@ struct ClipDecodeState {
     // Frames are decoded by DecodeSystem's workers, which open their own.
     std::unique_ptr<Decoder> decoder;
     // Nobody may overwrite the media while a clip has it open.
-    std::unique_ptr<FileLockSet> locks;
+    std::shared_ptr<FileLockSet> locks;  // a held program keeps them too
 
     void open(std::unique_ptr<Decoder> opened);
 

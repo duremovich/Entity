@@ -13,6 +13,7 @@
 #include "entity/components/EffectChain.hpp"
 #include "entity/components/EffectChainRenderTargets.hpp"
 #include "entity/components/EffectParameters.hpp"
+#include "entity/components/HeldMedia.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/MediaLayer.hpp"
 #include "entity/components/GenerativeLayer.hpp"
@@ -42,6 +43,7 @@
 #include <glm/gtc/type_ptr.hpp>
 
 #include <algorithm>
+#include <unordered_set>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -74,9 +76,12 @@ constexpr std::uint64_t entityToU64(entt::entity e) {
 // `Clip::targetScreen` / `GenerativeLayer::targetScreen` alias kept on the
 // bus snapshot for one wire-format version; the live bake uses
 // ContentRoutingRef as the source of truth.
+// `layers` has the layer and `reg` the routings and screens: two registries during a
+// hold (ADR-0031).
 inline const ContentRoutingAsset*
-tryResolveAsset(const entt::registry& reg, entt::entity layerEntity) {
-    const auto* ref = reg.try_get<ContentRoutingRef>(layerEntity);
+tryResolveAsset(const entt::registry& reg, const entt::registry& layers,
+                entt::entity layerEntity) {
+    const auto* ref = layers.try_get<ContentRoutingRef>(layerEntity);
     if (!ref) return nullptr;
     if (ref->asset == entt::null) return nullptr;
     if (!reg.valid(ref->asset)) return nullptr;
@@ -84,9 +89,10 @@ tryResolveAsset(const entt::registry& reg, entt::entity layerEntity) {
 }
 
 inline std::uint64_t resolveTargetScreen(const entt::registry& reg,
+                                          const entt::registry& layers,
                                           entt::entity layerEntity,
                                           entt::entity legacyTargetScreen) {
-    if (const auto* asset = tryResolveAsset(reg, layerEntity)) {
+    if (const auto* asset = tryResolveAsset(reg, layers, layerEntity)) {
         if (asset->targets.empty()) {
             return UINT64_MAX;
         }
@@ -96,7 +102,7 @@ inline std::uint64_t resolveTargetScreen(const entt::registry& reg,
     // No asset = "render on all visible", which is what the UI calls it too.
     // Only a layer without the component still goes by the deprecated
     // single-screen alias, whose screen may be deleted.
-    return reg.all_of<ContentRoutingRef>(layerEntity) || !(reg.valid(legacyTargetScreen) && reg.all_of<Screen>(legacyTargetScreen))
+    return layers.all_of<ContentRoutingRef>(layerEntity) || !(reg.valid(legacyTargetScreen) && reg.all_of<Screen>(legacyTargetScreen))
         ? UINT64_MAX
         : entityToU64(legacyTargetScreen);
 }
@@ -133,12 +139,13 @@ bool bakePrecompClock(const entt::registry& reg, const Timeline* timeline, entt:
 // project loaded before migration), returns empty + mode=0 and the show
 // side falls back to the legacy targetScreen alias.
 inline void bakeRoutes(const entt::registry& reg,
+                        const entt::registry& layers,
                         entt::entity layerEntity,
                         std::vector<bus::ContentLayerRoute>& outRoutes,
                         int& outMode) {
     outRoutes.clear();
     outMode = 0;
-    const auto* asset = tryResolveAsset(reg, layerEntity);
+    const auto* asset = tryResolveAsset(reg, layers, layerEntity);
     if (!asset) return;
     outMode = static_cast<int>(asset->kind);
     outRoutes.reserve(asset->targets.size());
@@ -488,14 +495,16 @@ FrameNumber PlaybackTimeAuthority::mapToMediaFrame(entt::entity entity,
 
 std::optional<FrameNumber> PlaybackTimeAuthority::mediaFrameAt(entt::entity entity,
                                                               const Clip& clip,
-                                                              FrameNumber mainFrame) const {
+                                                              FrameNumber mainFrame,
+                                                              const entt::registry* where) const {
     if (!m_timeline) return std::nullopt;
-    const LayerClock clock = layerClock(m_registry, *m_timeline, entity, mainFrame);
-    const timeline::ClipWindow window = layerWindow(m_registry, *m_timeline, entity, clip);
+    const entt::registry& layers = where ? *where : playing();
+    const LayerClock clock = layerClock(layers, *m_timeline, entity, mainFrame);
+    const timeline::ClipWindow window = layerWindow(layers, *m_timeline, entity, clip);
     if (!clock.active || clock.frame < clip.startFrame || clock.frame >= window.activeEnd) {
         return std::nullopt;
     }
-    return mapClipToMediaFrame(clip, m_registry.try_get<ClipPlaybackPhase>(entity),
+    return mapClipToMediaFrame(clip, layers.try_get<ClipPlaybackPhase>(entity),
                                window.realEnd, clock.frame, clock.fps).mediaFrame;
 }
 
@@ -614,6 +623,32 @@ void PlaybackTimeAuthority::buildActiveSet(std::vector<ActiveClip>& out) const {
 }
 
 void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
+    entt::registry& layers = m_program ? *m_program : m_registry;
+    bakeStage(out, layers);
+    bakeLayers(out, layers);
+    if (!m_program || m_registry.view<PrecompPreview>().empty()) return;
+
+    // The precomp editor's preview isn't part of the show, so it isn't held.
+    bus::SceneSnapshot document;
+    bakeLayers(document, m_registry);
+    std::unordered_set<std::uint64_t> preview;
+    for (auto& ce : document.clipCatalog) {
+        if (!ce.precomp.preview) continue;
+        preview.insert(ce.entity);
+        out.clipCatalog.push_back(std::move(ce));
+    }
+    for (auto& gl : document.generativeLayers) {
+        if (!gl.precomp.preview) continue;
+        preview.insert(gl.entity);
+        out.generativeLayers.push_back(std::move(gl));
+    }
+    for (auto& fx : document.layerEffects) {
+        if (preview.contains(fx.entity)) out.layerEffects.push_back(std::move(fx));
+    }
+}
+
+void PlaybackTimeAuthority::bakeStage(bus::SceneSnapshot& out,
+                                      const entt::registry& layers) const {
     // Stage primitives baked here: Screens, OutputSurfaces, Projectors,
     // OutputDisplays, ClipCatalog. Props (Prop component) are intentionally
     // NOT baked — they exist only for editor pre-vis (see Prop.hpp). The
@@ -624,7 +659,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     // (lowest trackIndex) active OA layer that targets it and has override flags set.
     // Lower trackIndex wins (v1 deterministic multi-layer policy; see Phase 3.5 for UI).
     FrameNumber currentFrameForOA = m_timeline ? m_timeline->getCurrentFrame() : 0;
-    auto oaScan = m_registry.view<ObjectAnimationLayer, ObjectAnimationOutput, Layer>();
+    auto oaScan = layers.view<ObjectAnimationLayer, ObjectAnimationOutput, Layer>();
 
     out.screens.clear();
     for (auto [entity, screen] : m_registry.view<Screen>().each()) {
@@ -783,16 +818,20 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         os.outputIndex          = od.outputIndex;
         out.outputs.push_back(std::move(os));
     }
+}
+
+void PlaybackTimeAuthority::bakeLayers(bus::SceneSnapshot& out, entt::registry& layers) const {
+    const FrameNumber currentFrameForOA = m_timeline ? m_timeline->getCurrentFrame() : 0;
 
     // Clip catalog — all registry reads for clip/layer/phase state happen here
     // on the editor thread. The show thread reads only out.clipCatalog.
     out.clipCatalog.clear();
-    for (auto [entity, clip, videoTex] : m_registry.view<Clip, VideoTexture>().each()) {
+    for (auto [entity, clip, videoTex] : layers.view<Clip, VideoTexture>().each()) {
         if (!videoTex.isAllocated()) continue;
 
         bus::ClipCatalogEntry ce;
         ce.entity          = static_cast<std::uint64_t>(entity);
-        if (!bakePrecompClock(m_registry, m_timeline, entity, ce.precomp)) continue;
+        if (!bakePrecompClock(layers, m_timeline, entity, ce.precomp)) continue;
         ce.startFrame      = clip.startFrame;
         ce.duration        = clip.duration;
         ce.mediaStartFrame = clip.mediaStartFrame;
@@ -807,7 +846,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         // The show side works out the clip's window from these, without the
         // Timeline's sections.
         const timeline::ClipWindow window =
-            m_timeline ? layerWindow(m_registry, *m_timeline, entity, clip) : clipWindow(clip);
+            m_timeline ? layerWindow(layers, *m_timeline, entity, clip) : clipWindow(clip);
         ce.endAlignsWithSectionBreak = window.endsAtBreak;
         ce.endingBreakFadeSeconds    = window.breakFadeSeconds;
         ce.activeEndFrame            = window.activeEnd;
@@ -823,7 +862,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         // Also bake the individual axes (position/rotation/scale) so the show
         // thread can re-evaluate animation per render frame without reading
         // the registry — see NEW-07 fix in applyBakedAnimation().
-        if (auto* t = m_registry.try_get<Transform>(entity)) {
+        if (auto* t = layers.try_get<Transform>(entity)) {
             t->updateMatrix();
             std::memcpy(ce.transformMatrix.data(),
                         glm::value_ptr(t->matrix),
@@ -833,7 +872,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
             ce.scale    = { t->scale.x,    t->scale.y,    t->scale.z    };
         }
 
-        if (auto* layer = m_registry.try_get<MediaLayer>(entity)) {
+        if (auto* layer = layers.try_get<MediaLayer>(entity)) {
             ce.opacity   = layer->getOpacity();
             ce.blendMode = static_cast<int>(layer->blendMode);
             ce.zOrder    = layer->zOrder;
@@ -844,19 +883,20 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         // these at currentFrame each render tick so animation stays alive
         // during editor stalls (NEW-07). Empty for clips without animation;
         // the show side then uses the static ce.transformMatrix / ce.opacity.
-        bakeTracks(m_registry.try_get<AnimatedProperties>(entity), ce.tracks);
+        bakeTracks(layers.try_get<AnimatedProperties>(entity), ce.tracks);
 
         // ADR-0028: bake the RemoteControlStore slot so the show thread can
         // sample it with indexed atomic loads (no registry access show-side).
-        if (const auto* rp = m_registry.try_get<RemotePatch>(entity))
+        if (const auto* rp = layers.try_get<RemotePatch>(entity))
             ce.remoteSlot = rp->storeSlot;
 
-        ce.targetScreen = resolveTargetScreen(m_registry, entity, clip.targetScreen);
-        bakeRoutes(m_registry, entity, ce.routes, ce.mode);
+        ce.targetScreen = resolveTargetScreen(m_registry, layers, entity, clip.targetScreen);
+        bakeRoutes(m_registry, layers, entity, ce.routes, ce.mode);
 
-        ce.ocioOverride = lookupInputColorSpaceOverride(clip);
+        const auto* held = layers.try_get<HeldMedia>(entity);
+        ce.ocioOverride  = held ? held->inputColorSpace : lookupInputColorSpaceOverride(clip);
 
-        if (const auto* phase = m_registry.try_get<ClipPlaybackPhase>(entity)) {
+        if (const auto* phase = layers.try_get<ClipPlaybackPhase>(entity)) {
             ce.hasPhase                  = true;
             ce.phase_inContinuation      = phase->inContinuation;
             ce.phase_sourcePhaseFrames   = phase->sourcePhaseFrames;
@@ -885,12 +925,12 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     // editor-side) and stays off the bus.
     out.cues.clear();
     if (m_timeline) {
-        for (const auto& cue : m_timeline->getCueTags()) {
+        for (const auto& cue : m_timeline->playbackCues()) {
             out.cues.push_back({cue.number, cue.frame});
         }
     }
     out.objectAnimationLayers.clear();
-    for (auto [oaEntity, oal, oaLayer] : m_registry.view<ObjectAnimationLayer, Layer>().each()) {
+    for (auto [oaEntity, oal, oaLayer] : layers.view<ObjectAnimationLayer, Layer>().each()) {
         const bool isActive = currentFrameForOA >= oaLayer.startFrame &&
                               currentFrameForOA <  oaLayer.startFrame + oaLayer.duration;
         const bool isAfterEnd = currentFrameForOA >= oaLayer.startFrame + oaLayer.duration;
@@ -898,7 +938,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
             oal.endBehavior == ObjectAnimationLayer::EndBehavior::Hold;
         if (!isActive && !holdAfterEnd) continue;
 
-        const auto* anim = m_registry.try_get<AnimatedProperties>(oaEntity);
+        const auto* anim = layers.try_get<AnimatedProperties>(oaEntity);
         if (!anim || !anim->hasAnyKeyframes()) continue;
 
         bus::ObjectAnimationLayerSnapshot oas;
@@ -924,16 +964,16 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     // MunchersGameState.
     out.generativeLayers.clear();
     for (auto [entity, layer, gen] :
-            m_registry.view<Layer, GenerativeLayer>(entt::exclude<PrecompMember>).each()) {
+            layers.view<Layer, GenerativeLayer>(entt::exclude<PrecompMember>).each()) {
         bus::GenerativeLayerSnapshot snap;
         snap.entity       = static_cast<std::uint64_t>(entity);
-        if (!bakePrecompClock(m_registry, m_timeline, entity, snap.precomp)) continue;
-        snap.targetScreen = resolveTargetScreen(m_registry, entity, gen.targetScreen);
-        bakeRoutes(m_registry, entity, snap.routes, snap.mode);
+        if (!bakePrecompClock(layers, m_timeline, entity, snap.precomp)) continue;
+        snap.targetScreen = resolveTargetScreen(m_registry, layers, entity, gen.targetScreen);
+        bakeRoutes(m_registry, layers, entity, snap.routes, snap.mode);
         snap.startFrame   = layer.startFrame;
         snap.duration     = layer.duration;
 
-        if (const auto* ml = m_registry.try_get<MediaLayer>(entity)) {
+        if (const auto* ml = layers.try_get<MediaLayer>(entity)) {
             if (!ml->visible) continue;
             snap.opacity   = ml->opacity;
             snap.blendMode = static_cast<int>(ml->blendMode);
@@ -943,7 +983,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         // UV-space transform — same bake pattern as ClipCatalogEntry. Also
         // bake the individual axes so the show thread can re-evaluate
         // animation tracks per render frame (NEW-07).
-        if (auto* t = m_registry.try_get<Transform>(entity)) {
+        if (auto* t = layers.try_get<Transform>(entity)) {
             t->updateMatrix();
             std::memcpy(snap.transformMatrix.data(),
                         glm::value_ptr(t->matrix),
@@ -955,10 +995,10 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
 
         // AnimatedProperties → BakedTrack snapshot for stall-safe show-thread
         // re-evaluation (NEW-07). Empty for generative layers without keyframes.
-        bakeTracks(m_registry.try_get<AnimatedProperties>(entity), snap.tracks);
+        bakeTracks(layers.try_get<AnimatedProperties>(entity), snap.tracks);
 
         // ADR-0028: bake the RemoteControlStore slot for show-side overlay.
-        if (const auto* rp = m_registry.try_get<RemotePatch>(entity))
+        if (const auto* rp = layers.try_get<RemotePatch>(entity))
             snap.remoteSlot = rp->storeSlot;
 
         // Carry the slot the show thread previously allocated for this
@@ -970,7 +1010,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
 
         // Sub-kind dispatch by component composition (ADR-0016) — same rule
         // GenerativeSystem uses on the editor side.
-        if (const auto* mgs = m_registry.try_get<MunchersGameState>(entity)) {
+        if (const auto* mgs = layers.try_get<MunchersGameState>(entity)) {
             snap.kind             = bus::GenerativeLayerSnapshot::Kind::Muncher;
             snap.muncher_simFrame = mgs->simFrame;
             snap.muncher_x        = mgs->muncherX;
@@ -985,16 +1025,16 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
             snap.muncher_pelletBits = mgs->pelletBits;
             snap.muncher_score      = mgs->score;
             snap.muncher_lives      = mgs->lives;
-        } else if (const auto* tls = m_registry.try_get<TextLayerState>(entity)) {
+        } else if (const auto* tls = layers.try_get<TextLayerState>(entity)) {
             snap.kind            = bus::GenerativeLayerSnapshot::Kind::Text;
             snap.textTextureSlot = tls->textureSlot;
             snap.textTextureGeneration = tls->textureGeneration;  // #90
             snap.textBakedWidth  = tls->bakedWidth;
             snap.textBakedHeight = tls->bakedHeight;
-        } else if (const auto* sls = m_registry.try_get<SolidLayerState>(entity)) {
+        } else if (const auto* sls = layers.try_get<SolidLayerState>(entity)) {
             snap.kind       = bus::GenerativeLayerSnapshot::Kind::Solid;
             snap.solidColor = sls->color;
-        } else if (const auto* pre = m_registry.try_get<PrecompInstance>(entity)) {
+        } else if (const auto* pre = layers.try_get<PrecompInstance>(entity)) {
             if (pre->definitionDuration <= 0) continue;  // its precomp is missing
             snap.kind = bus::GenerativeLayerSnapshot::Kind::Precomp;
         } else {
@@ -1015,7 +1055,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     const FrameNumber signalHorizon = currentFrameForOA + static_cast<FrameNumber>(
         kSignalLookaheadSeconds * (m_timeline ? m_timeline->getFrameRate() : 30.0));
     for (auto [sigEntity, sigLayer, sigLay] :
-            m_registry.view<SignalLayer, Layer>().each()) {
+            layers.view<SignalLayer, Layer>().each()) {
         const FrameNumber layStart = sigLay.startFrame;
         const FrameNumber layEnd   = layStart + sigLay.duration;
         const bool isMomentary = (sigLayer.mode == SignalLayer::Mode::Momentary);
@@ -1059,7 +1099,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
 
         // Bake AnimatedProperties tracks (NEW-07 pattern) so the show thread
         // can re-evaluate SignalValue keyframes during editor stalls.
-        bakeTracks(m_registry.try_get<AnimatedProperties>(sigEntity), sl.tracks);
+        bakeTracks(layers.try_get<AnimatedProperties>(sigEntity), sl.tracks);
 
         out.signalLayers.push_back(std::move(sl));
     }
@@ -1079,11 +1119,11 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     const FrameNumber currentFrame = m_timeline ? m_timeline->getCurrentFrame() : 0;
 
     out.layerEffects.clear();
-    for (auto [layerEntity, chain] : m_registry.view<EffectChain>(entt::exclude<PrecompMember>).each()) {
+    for (auto [layerEntity, chain] : layers.view<EffectChain>(entt::exclude<PrecompMember>).each()) {
         bus::LayerEffectsSnapshot lfx;
         lfx.entity = entityToU64(layerEntity);
 
-        if (const auto* rts = m_registry.try_get<EffectChainRenderTargets>(layerEntity)) {
+        if (const auto* rts = layers.try_get<EffectChainRenderTargets>(layerEntity)) {
             lfx.slotA  = rts->slotA;
             lfx.slotB  = rts->slotB;
             lfx.width  = rts->width;
@@ -1094,9 +1134,9 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         // (track frames are clip-relative). Fall back to absolute frame for
         // entities without a Clip component (e.g. future generative layers).
         FrameNumber localFrame = currentFrame;
-        if (const auto* clip = m_registry.try_get<Clip>(layerEntity)) {
+        if (const auto* clip = layers.try_get<Clip>(layerEntity)) {
             const FrameNumber now = m_timeline
-                ? layerClock(m_registry, *m_timeline, layerEntity, currentFrame).frame
+                ? layerClock(layers, *m_timeline, layerEntity, currentFrame).frame
                 : currentFrame;
             localFrame = std::max<FrameNumber>(now - clip->startFrame, 0);
         }
@@ -1106,7 +1146,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         // thread executes the emitted vector as a straight line — all
         // graph reasoning happens here on the editor thread.
         const effects::EffectExecutionPlan plan =
-            effects::buildEffectExecutionPlan(m_registry, chain,
+            effects::buildEffectExecutionPlan(layers, chain,
                                               m_effectKindRegistry);
         if (plan.linearFallback) {
             // Throttled: once per layer per second at 60 editor fps.
@@ -1123,8 +1163,8 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         lfx.effects.reserve(plan.steps.size());
         for (const auto& step : plan.steps) {
             const auto effectEnt = step.node;
-            if (!m_registry.valid(effectEnt)) continue;
-            const auto* fx = m_registry.try_get<Effect>(effectEnt);
+            if (!layers.valid(effectEnt)) continue;
+            const auto* fx = layers.try_get<Effect>(effectEnt);
             if (!fx) continue;
 
             bus::EffectSnapshot es;
@@ -1151,9 +1191,9 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
 
             if (kind) {
                 const auto* params =
-                    m_registry.try_get<EffectParameters>(effectEnt);
+                    layers.try_get<EffectParameters>(effectEnt);
                 const auto* anim =
-                    m_registry.try_get<EffectAnimatedParameters>(effectEnt);
+                    layers.try_get<EffectAnimatedParameters>(effectEnt);
 
                 // 1) Marshal each schema slot from the static value
                 //    (EffectParameters.values[N] preferred, schema

@@ -18,6 +18,7 @@
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
 #include "entity/components/FrameBuffer.hpp"
+#include "entity/components/HeldMedia.hpp"
 #include "entity/components/VideoTexture.hpp"
 #include "entity/media/Decoder.hpp"
 #include "entity/media/DecodeBufferPool.hpp"
@@ -138,7 +139,21 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
 
     FrameNumber currentTimelineFrame = m_timeline->getCurrentFrame();
 
-    auto view = registry.view<Clip, FrameBuffer>();
+    // The clips that play, and those a take would bring (setDocument).
+    const auto inShow = [&registry](entt::entity e) {
+        return registry.valid(e) && registry.all_of<Clip, FrameBuffer>(e);
+    };
+    const auto forEachClip = [&](auto&& fn) {
+        // FrameBuffer is an empty marker type; entt elides empty components from
+        // view::each's tuple, so the binding here is (entity, clip) only.
+        for (auto [entity, clip] : registry.view<Clip, FrameBuffer>().each()) {
+            fn(registry, entity, clip);
+        }
+        if (!m_document) return;
+        for (auto [entity, clip] : m_document->view<Clip, FrameBuffer>().each()) {
+            if (!inShow(entity)) fn(*m_document, entity, clip);
+        }
+    };
 
     // Warm-set budget (spec: entity-decode-worker-budget).
     // NOTE: this block must stay in sync with AudioSystem::update's copy —
@@ -156,30 +171,29 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         wp.nowNs            = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count();
         if (auto sel = m_timeline->getSelectedCueNumber()) {
-            if (const CueTag* cue = m_timeline->findCueTag(*sel)) {
+            if (const CueTag* cue = m_timeline->findPlaybackCue(*sel)) {
                 wp.armedCueFrame = cue->frame;
                 armedCueFrame    = cue->frame;
             }
         }
         std::vector<warmset::ClipSpan> spans;
-        spans.reserve(view.size_hint());
-        for (auto [entity, clip] : view.each()) {
-            if (!clip.loaded) continue;
+        forEachClip([&](entt::registry& reg, entt::entity entity, const Clip& clip) {
+            if (!clip.loaded) return;
             // A clip in a precomp instance may be needed anywhere in it.
-            if (const auto* shadow = registry.try_get<PrecompShadow>(entity)) {
-                if (registry.all_of<PrecompPreview>(shadow->instance)) {
+            if (const auto* shadow = reg.try_get<PrecompShadow>(entity)) {
+                if (reg.all_of<PrecompPreview>(shadow->instance)) {
                     // As if it came up last: the show gets the decoders first.
                     spans.push_back({entity, currentTimelineFrame + static_cast<FrameNumber>(
                                                  wp.lookaheadSeconds * wp.timelineFps), 1});
-                    continue;
+                    return;
                 }
-                if (const auto p = precompParams(registry, *m_timeline, shadow->instance)) {
+                if (const auto p = precompParams(reg, *m_timeline, shadow->instance)) {
                     spans.push_back({entity, p->instanceStartFrame, p->instanceDuration});
                 }
-                continue;
+                return;
             }
             spans.push_back({entity, clip.startFrame, clip.duration});
-        }
+        });
         warm = warmset::compute(spans, wp, m_lastWarmNs);
         TracyPlot("Warm decode workers", static_cast<int64_t>(warm.size()));
     }
@@ -192,14 +206,12 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
     // mid-fade).
     std::unordered_set<entt::entity> steered;
 
-    // FrameBuffer is an empty marker type; entt elides empty components from
-    // view::each's tuple, so the binding here is (entity, clip) only.
-    for (auto [entity, clip] : view.each()) {
-        if (!clip.loaded) continue;
+    forEachClip([&](entt::registry& reg, entt::entity entity, Clip& clip) {
+        if (!clip.loaded) return;
 
         std::shared_ptr<DecodeWorker> workerPtr = findWorker(entity);
         if (!workerPtr) {
-            if (!warm.contains(entity)) continue;   // budget: no worker for cold clips
+            if (!warm.contains(entity)) return;   // budget: no worker for cold clips
 
             // Bootstrap a worker at the current playhead-mapped media frame.
             // A clip warmed by the armed-cue window (playhead elsewhere)
@@ -207,11 +219,11 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
             // mid-clip cue at the clip's first frame would open the decoder
             // but cache the wrong frames, so the fire still paid the full
             // seek + first-decode under the gate.
-            const LayerClock now = layerClock(registry, *m_timeline, entity, currentTimelineFrame);
-            FrameNumber initialMediaFrame = entryMediaFrame(registry, *m_timeline, entity, clip, now.fps);
+            const LayerClock now = layerClock(reg, *m_timeline, entity, currentTimelineFrame);
+            FrameNumber initialMediaFrame = entryMediaFrame(reg, *m_timeline, entity, clip, now.fps);
             for (FrameNumber main : {currentTimelineFrame, armedCueFrame}) {
                 if (main < 0) continue;
-                const LayerClock at = layerClock(registry, *m_timeline, entity, main);
+                const LayerClock at = layerClock(reg, *m_timeline, entity, main);
                 if (!at.active || at.frame < clip.startFrame ||
                     at.frame >= clip.startFrame + clip.duration) {
                     continue;
@@ -221,17 +233,17 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                                    sourceFramesAt(clip, at.frame - clip.startFrame, at.fps)).frame;
                 break;
             }
-            createWorker(entity, registry, initialMediaFrame);
+            createWorker(entity, reg, initialMediaFrame);
             workerPtr = findWorker(entity);
-            if (!workerPtr) continue;
+            if (!workerPtr) return;
         }
 
         DecodeWorker* worker = workerPtr.get();
 
         // Steer for as long as the clip shows, so that a held frame stays cached.
-        const LayerClock clock = layerClock(registry, *m_timeline, entity, currentTimelineFrame);
-        const timeline::ClipWindow window = layerWindow(registry, *m_timeline, entity, clip);
-        const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
+        const LayerClock clock = layerClock(reg, *m_timeline, entity, currentTimelineFrame);
+        const timeline::ClipWindow window = layerWindow(reg, *m_timeline, entity, clip);
+        const ClipPlaybackPhase* phase = reg.try_get<ClipPlaybackPhase>(entity);
         if (isInContinuation(clip, phase) ||
             (clock.active && clock.frame >= clip.startFrame && clock.frame < window.activeEnd)) {
             steered.insert(entity);
@@ -265,12 +277,12 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                             scrubbingJustEnded)) {
                 ++cacheMissRecoveryCount;
             }
-        } else if (clock.frame < clip.startFrame || registry.all_of<PrecompShadow>(entity)) {
+        } else if (clock.frame < clip.startFrame || reg.all_of<PrecompShadow>(entity)) {
             // Timeline before clip start - prep for re-entry to avoid stale-frame flash.
             // In a precomp the next entry can also come after its end, when it loops.
             FrameNumber lastRequested = worker->lastRequestedFrame.load();
             const FrameNumber first =
-                entryMediaFrame(registry, *m_timeline, entity, clip, clock.fps);
+                entryMediaFrame(reg, *m_timeline, entity, clip, clock.fps);
             if (lastRequested != DecodeWorker::INVALID_FRAME &&
                 lastRequested != first &&
                 !worker->seekPending.load()) {
@@ -278,7 +290,7 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                 worker->lastRequestedFrame.store(DecodeWorker::INVALID_FRAME);
             }
         }
-    }
+    });
 
     // How far the workers are behind the playhead, all clips together. The target
     // itself is DECODE_AHEAD_FRAMES further on: up to there a worker is early. (Held
@@ -319,7 +331,9 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         {
             std::lock_guard<LockableBase(std::mutex)> lock(m_workersMutex);
             for (auto& [entity, worker] : m_workers) {
-                if (!registry.valid(entity) || !registry.all_of<Clip, FrameBuffer>(entity)) {
+                const bool waiting = m_document && m_document->valid(entity) &&
+                                     m_document->all_of<Clip, FrameBuffer>(entity);
+                if (!inShow(entity) && !waiting) {
                     toRemove.push_back(entity);
                 } else if (!warm.contains(entity) && !steered.contains(entity)) {
                     toCool.push_back(entity);
@@ -685,7 +699,10 @@ void DecodeSystem::createWorker(entt::entity entity, entt::registry& registry, F
     // mediaType would open the ORIGINAL (e.g. ProRes) path with a HAPDecoder,
     // which fails at the codec_id check.
     const ClipDecodeState* state = registry.try_get<ClipDecodeState>(entity);
-    if (state && state->decoder && state->decoder->isOpen()) {
+    if (const auto* held = registry.try_get<HeldMedia>(entity)) {
+        worker->filepath  = held->path;
+        worker->mediaType = held->type;
+    } else if (state && state->decoder && state->decoder->isOpen()) {
         worker->filepath  = state->decoder->getFilePath();
         worker->mediaType = state->decoder->getMediaType();
     } else {

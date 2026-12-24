@@ -2547,7 +2547,17 @@ void D3D12Renderer::scheduleVideoTextureSlotFree(uint32_t slot) {
     // drain once the gate protocol allows (#89) — there is deliberately no
     // synchronous free: it can't be made safe against the show thread's
     // mid-record frame or the calling frame's own recorded ImGui commands.
+    if (m_holdVideoSlotFrees) {
+        m_heldVideoSlotFrees.push_back(slot);
+        return;
+    }
     m_videoSlots.schedule(slot);
+}
+
+void D3D12Renderer::holdVideoTextureSlotFrees(bool hold) {
+    m_holdVideoSlotFrees = hold;
+    if (hold) return;
+    for (const uint32_t slot : std::exchange(m_heldVideoSlotFrees, {})) m_videoSlots.schedule(slot);
 }
 
 bool D3D12Renderer::beginVideoSlotRecreate(uint32_t slot) {

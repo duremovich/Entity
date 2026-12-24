@@ -73,7 +73,8 @@ void Timeline::update(double deltaTime) {
         // Clamp to duration. Tiny race window between fetch_add and the
         // clamp store: a concurrent seek() can land here and get overwritten,
         // but seek pauses playback so we won't be advancing the next tick.
-        const Timecode duration = getDuration();
+        const Timecode held     = m_heldDuration.load(std::memory_order_relaxed);
+        const Timecode duration = held >= 0 ? held : getDuration();
         if (newTime > duration) {
             jumpTo(duration);
             m_playbackState.store(PlaybackState::Stopped); // Stop at end
@@ -151,7 +152,8 @@ void Timeline::seek(Timecode time) {
     // Per-tick playback advance in update() keeps sub-frame precision
     // for smooth motion; only user-driven rests are quantized.
     const Timecode snapped = frameToTime(timeToFrame(time));
-    const Timecode clamped = std::max<Timecode>(0, std::min(snapped, getDuration()));
+    const Timecode clamped = std::max<Timecode>(0, std::min(
+        snapped, std::max(getDuration(), m_heldDuration.load(std::memory_order_relaxed))));
     jumpTo(clamped);
 
     // At-break state is owned by SectionScheduler's park flow, not by manual
@@ -1201,7 +1203,26 @@ const Timeline::Section* Timeline::findSectionBreakNear(FrameNumber frame, Frame
 std::pair<std::vector<Timeline::Section>, double>
 Timeline::copySectionsAndRate() const {
     std::shared_lock lock(m_sectionsMutex);
-    return { m_sections, m_frameRate };
+    return { m_held ? m_held->sections : m_sections, m_frameRate };
+}
+
+void Timeline::holdForPlayback() {
+    std::unique_lock lock(m_sectionsMutex);
+    m_held = Held{m_sections, m_cueTags};
+    m_heldDuration.store(getDuration(), std::memory_order_relaxed);
+}
+
+void Timeline::releasePlayback() {
+    std::unique_lock lock(m_sectionsMutex);
+    m_held.reset();
+    m_heldDuration.store(-1, std::memory_order_relaxed);
+}
+
+const CueTag* Timeline::findPlaybackCue(double number) const {
+    const auto& cues = playbackCues();
+    const auto  it   = std::find_if(cues.begin(), cues.end(),
+                                    [&](const CueTag& c) { return c.number == number; });
+    return it != cues.end() ? &*it : nullptr;
 }
 
 void Timeline::snapshotSectionsAndRate(FrameNumber currentFrame,
@@ -1211,14 +1232,15 @@ void Timeline::snapshotSectionsAndRate(FrameNumber currentFrame,
                                        int&      outNextIdx,
                                        int64_t&  outNextFrame) const {
     std::shared_lock lock(m_sectionsMutex);
+    const auto& sections = m_held ? m_held->sections : m_sections;
     outFrameRate  = m_frameRate;
     outActiveIdx  = -1;
     outNextIdx    = -1;
     outActiveFrame = 0;
     outNextFrame   = 0;
-    for (int i = 0; i < static_cast<int>(m_sections.size()); ++i) {
+    for (int i = 0; i < static_cast<int>(sections.size()); ++i) {
         // breakFrame is already an integer timeline frame.
-        auto bf = static_cast<int64_t>(m_sections[i].breakFrame);
+        auto bf = static_cast<int64_t>(sections[i].breakFrame);
         if (bf <= static_cast<int64_t>(currentFrame)) {
             outActiveIdx   = i;
             outActiveFrame = bf;

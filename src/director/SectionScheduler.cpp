@@ -29,7 +29,7 @@ namespace {
 }
 
 SectionScheduler::SectionScheduler(entt::registry& registry, Timeline* timeline)
-    : m_registry(registry)
+    : m_registry(&registry)
     , m_timeline(timeline)
 {}
 
@@ -248,7 +248,7 @@ void SectionScheduler::seedContinuationAt(FrameNumber breakTimelineFrame) {
         ? m_timeline->getFrameRate() : 30.0;
 
     // Layers of a precomp have no section breaks: their frames are the precomp's.
-    auto view = m_registry.view<Clip>(entt::exclude<PrecompMember, PrecompShadow>);
+    auto view = m_registry->view<Clip>(entt::exclude<PrecompMember, PrecompShadow>);
     for (auto entity : view) {
         const Clip& clip = view.get<Clip>(entity);
 
@@ -277,7 +277,7 @@ void SectionScheduler::seedContinuationAt(FrameNumber breakTimelineFrame) {
 
         // Lazy-allocate phase for both queued and spanning paths so
         // snapshotPostBreakAnchors can stamp on the same component.
-        ClipPlaybackPhase& phase = m_registry.get_or_emplace<ClipPlaybackPhase>(entity);
+        ClipPlaybackPhase& phase = m_registry->get_or_emplace<ClipPlaybackPhase>(entity);
 
         if (isAtBreakAlignedStart(clip.startFrame, breakTimelineFrame)) {
             // Queued clip — does NOT accumulate continuation. The post-GO
@@ -326,7 +326,7 @@ void SectionScheduler::seedContinuationAt(FrameNumber breakTimelineFrame) {
     // Freeze Locked OA layers that are active at the break.
     // Normal OA layers are left running (no frozen flag set); they continue
     // to be re-evaluated by AnimationSystem every tick.
-    auto oaView = m_registry.view<ObjectAnimationLayer, Layer>();
+    auto oaView = m_registry->view<ObjectAnimationLayer, Layer>();
     for (auto entity : oaView) {
         auto& oal = oaView.get<ObjectAnimationLayer>(entity);
         if (oal.sectionBehavior != SectionBehavior::Locked) continue;
@@ -357,7 +357,7 @@ void SectionScheduler::advanceContinuation(double deltaTimeSeconds, int64_t nowN
     // The dt fallback (continuationStartTimeNs == 0) preserves the
     // synthetic-time path used by tests that drive advanceContinuation
     // without going through seedContinuationAt's anchor capture.
-    auto view = m_registry.view<Clip, ClipPlaybackPhase>();
+    auto view = m_registry->view<Clip, ClipPlaybackPhase>();
     for (auto entity : view) {
         const Clip& clip = view.get<Clip>(entity);
         ClipPlaybackPhase& phase = view.get<ClipPlaybackPhase>(entity);
@@ -377,7 +377,7 @@ void SectionScheduler::advanceContinuation(double deltaTimeSeconds, int64_t nowN
 }
 
 void SectionScheduler::clearAllContinuation() {
-    auto view = m_registry.view<ClipPlaybackPhase>();
+    auto view = m_registry->view<ClipPlaybackPhase>();
     for (auto entity : view) {
         ClipPlaybackPhase& phase = view.get<ClipPlaybackPhase>(entity);
         phase.inContinuation = false;
@@ -405,7 +405,7 @@ void SectionScheduler::clearAllContinuation() {
 
     // Unfreeze all OA layers so AnimationSystem resumes normal evaluation
     // after GO (or Stop, where the user scrubs to a new position).
-    auto oaView = m_registry.view<ObjectAnimationLayer>();
+    auto oaView = m_registry->view<ObjectAnimationLayer>();
     for (auto entity : oaView) {
         oaView.get<ObjectAnimationLayer>(entity).frozen = false;
     }
@@ -414,7 +414,7 @@ void SectionScheduler::clearAllContinuation() {
 void SectionScheduler::snapshotTailHoldFrames(FrameNumber breakTimelineFrame) {
     if (!m_timeline) return;
 
-    auto view = m_registry.view<Clip, ClipPlaybackPhase>();
+    auto view = m_registry->view<Clip, ClipPlaybackPhase>();
     for (auto entity : view) {
         const Clip& clip = view.get<Clip>(entity);
         ClipPlaybackPhase& phase = view.get<ClipPlaybackPhase>(entity);
@@ -458,7 +458,7 @@ void SectionScheduler::snapshotTailHoldFrames(FrameNumber breakTimelineFrame) {
 void SectionScheduler::snapshotPostBreakAnchors(FrameNumber breakTimelineFrame) {
     if (!m_timeline) return;
 
-    auto view = m_registry.view<Clip, ClipPlaybackPhase>();
+    auto view = m_registry->view<Clip, ClipPlaybackPhase>();
     for (auto entity : view) {
         const Clip& clip = view.get<Clip>(entity);
         ClipPlaybackPhase& phase = view.get<ClipPlaybackPhase>(entity);
@@ -523,7 +523,7 @@ void SectionScheduler::resetAnchorsAcrossScrub(Timecode currentTime) {
     if (!m_timeline) return;
     const FrameNumber currentTimelineFrame = m_timeline->timeToFrame(currentTime);
 
-    auto view = m_registry.view<ClipPlaybackPhase>();
+    auto view = m_registry->view<ClipPlaybackPhase>();
     for (auto entity : view) {
         ClipPlaybackPhase& phase = view.get<ClipPlaybackPhase>(entity);
         if (phase.postBreakMediaAnchor < 0) continue;

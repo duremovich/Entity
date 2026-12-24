@@ -63,6 +63,7 @@ class PlaybackTimeAuthority;
 class SectionScheduler;
 class PlaybackPresenter;
 class SeekSyncController;
+class HeldProgram;
 namespace effects { class EffectKindRegistry; }
 namespace remote { class RemoteControlStore; }
 class PrecompInstancer;
@@ -250,6 +251,12 @@ public:
      * Get the engine-global FrameCache (decoded frames for all active clips).
      */
     FrameCache* getFrameCache() { return m_frameCache; }
+
+    /** Hold (ADR-0031): the show plays on as it is now; edits wait for the take. */
+    void holdProgram();
+    /** The show plays the document again, as soon as its clips are ready (2 s at most). */
+    void takeProgram();
+    bool programHeld() const { return m_held != nullptr; }
 
     /**
      * Get the DecodeSystem (per-clip decode workers). Used by the Clip Info
@@ -1237,6 +1244,16 @@ private:
     // Nobody may overwrite a model's file while the project has it (#143).
     void updateModelLocks();
     std::map<std::string, FileLock> m_modelLocks;  // by absolute path
+
+    std::unique_ptr<HeldProgram> m_held;
+    std::optional<std::chrono::steady_clock::time_point> m_takeDeadline;  // a take is waiting
+    // Show frame after which nothing shows what the held program left behind.
+    std::optional<uint64_t> m_releaseHeldAt;
+    void updateTake();
+    void endHold();
+    void releaseHeldSlots();
+    bool documentReady() const;
+    entt::registry& playingRegistry();
     std::chrono::steady_clock::time_point m_nextModelLockCheck{};
     // True when the job is finished with, whether it worked or was given up.
     bool installManagedTranscode(const std::string& canonicalPath,

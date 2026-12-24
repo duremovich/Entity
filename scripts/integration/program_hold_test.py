@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Hold and Take (ADR-0031): the outputs play on while the show is changed.
+
+What a screen shows is compared by hash. While the show plays, two pictures of a
+moving clip differ and two of a still are the same.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PART = sys.argv[2]
+WORK = ROOT / "build" / "test-tmp" / f"program_hold_{PART}"
+MOVING = "tests/fixtures/audio/tone_1khz.mov"
+STILL = "test_media/blend_bg/frame_000.png"
+OTHER_STILL = "test_media/blend_fg/frame_000.png"
+
+
+def wait(seconds: float) -> dict:
+    return {"type": "WaitSeconds", "count": seconds}
+
+
+def picture(name: str) -> dict:
+    return {"type": "CaptureHash", "hashFilepath": (WORK / f"{name}.hash").as_posix(), "screen": "S"}
+
+
+def on(kind: str, track: int = 0, **more) -> dict:
+    return {"type": kind, "trackIndex": track, "clipIndex": 0, **more}
+
+
+def delete(track: int = 0) -> list:
+    return [on("SelectClip", track), {"type": "DeleteClip"}]
+
+
+HOLD = {"type": "HoldProgram"}
+TAKE = [{"type": "TakeProgram"}, wait(0.7), {"type": "AssertProgramHeld", "held": False}]
+PLAY = [{"type": "SeekToFrame", "frame": 0}, wait(0.5), {"type": "Play"}, wait(0.7)]
+SOUND = [{"type": "ClearAudioCapture"}, wait(0.3), {"type": "AssertAudioCaptureRms", "minRms": 0.005}]
+
+
+def run(commands: list) -> str:
+    WORK.mkdir(parents=True, exist_ok=True)
+    for old in WORK.glob("*.hash"):
+        old.unlink()
+    script = WORK / "script.json"
+    script.write_text(json.dumps({"version": 1, "description": PART, "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        *commands, wait(0.3), {"type": "Exit"}]}), encoding="utf-8")
+    env = dict(os.environ, ENTITY_FORCE_WARP="1", APPDATA=str(WORK / "appdata"))
+    proc = subprocess.run([sys.argv[1], "--headless", "--script", str(script)], cwd=ROOT, env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=90)
+    if proc.returncode != 0:
+        print("\n".join((proc.stdout + proc.stderr).splitlines()[-80:]))
+        sys.exit(f"FAIL: the editor returned {proc.returncode}")
+    return proc.stdout
+
+
+def check(condition: bool, what: str) -> None:
+    if not condition:
+        sys.exit(f"FAIL: {what}")
+    print(f"ok: {what}")
+
+
+def shown(name: str) -> str:
+    return (WORK / f"{name}.hash").read_text(encoding="utf-8").strip()
+
+
+def looping(path: str, track: int = 0) -> list:
+    return [{"type": "ImportVideo", "filepath": path, "trackIndex": track, "position": 0},
+            wait(0.5), on("SetClipPlaybackMode", track, mode="Loop"),
+            on("SetClipDuration", track, duration=1200)]
+
+
+def part_delete() -> None:
+    run([*looping(MOVING), *PLAY, HOLD, *delete(),
+         {"type": "ImportVideo", "filepath": STILL, "trackIndex": 0, "position": 0},
+         on("SetClipDuration", duration=1200), wait(0.5),
+         picture("held_1"), wait(0.3), picture("held_2"), *SOUND,
+         {"type": "StallEditor", "ms": 500}, picture("held_3"),
+         *TAKE, picture("taken_1"), wait(0.3), picture("taken_2"),
+         {"type": "ClearAudioCapture"}, wait(0.3),
+         {"type": "AssertAudioCaptureRms", "minRms": -1, "maxRms": 0.0005},
+         wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 1}])
+    check(shown("held_1") != shown("held_2"), "the deleted clip plays on while held")
+    check(shown("held_3") not in (shown("held_2"), shown("taken_1")), "also while the editor hangs")
+    check(shown("taken_1") == shown("taken_2") != shown("held_2"), "the take shows the new clip")
+
+
+def part_breaks() -> None:
+    """The held show stops at its own break, whatever is done to it, and goes on from there."""
+    log = run([*looping(MOVING), {"type": "AddSectionBreak", "breakFrame": 60, "name": "B"},
+               *PLAY, HOLD, {"type": "RemoveSectionBreak", "breakFrame": 60}, *delete(),
+               {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 10},
+               {"type": "AssertPlayheadAtFrame", "frame": 60, "tolerance": 0}, wait(0.3),
+               picture("parked_1"), wait(0.3), picture("parked_2"), *SOUND,
+               {"type": "SectionGo"}, wait(0.4),
+               {"type": "AssertPlaybackState", "state": "Playing"},
+               picture("after_1"), wait(0.3), picture("after_2"),
+               # Undo brings the clip back; the take must not make it start again.
+               {"type": "Undo"}, *TAKE,
+               on("AssertClipMediaFrame", mode="notNatural"),
+               picture("taken_1"), wait(0.3), picture("taken_2"), *SOUND])
+    check(shown("parked_1") != shown("parked_2"), "the loop goes on at the held break")
+    check(shown("after_1") != shown("after_2"), "GO goes on with the held show")
+    check(shown("taken_1") != shown("taken_2"), "and it plays on after the take")
+    check(0 < log.rfind("TextureUploader: created slot") < log.index("[Program] taken") and
+          "before all its clips had a picture" not in log, "the take waited for the clip")
+
+
+def part_media() -> None:
+    """Other media, text and faders of a playing layer wait too."""
+    log = run([{"type": "ImportVideo", "filepath": STILL, "trackIndex": 1, "position": 0},
+         on("SetClipDuration", 1, duration=1200), wait(0.5), *PLAY, picture("before"),
+         HOLD, on("SetClipOpacity", 1, opacity=0.5), wait(0.3), picture("faded"),
+         on("SetClipMedia", 1, filepath=OTHER_STILL), wait(0.5), picture("swapped"),
+         on("SetClipOpacity", 1, opacity=1.0), *TAKE, picture("taken"),
+         {"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
+         wait(0.5), picture("text"), HOLD, on("SetTextLayerProperties", 0, text="NEW"), wait(0.5),
+         picture("text_held"), *TAKE, picture("text_taken"),
+         wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 2},
+         # Another project ends the hold.
+         {"type": "SaveProject", "filepath": (WORK / "show.entity").as_posix()}, HOLD,
+         {"type": "LoadProject", "filepath": (WORK / "show.entity").as_posix()}, wait(0.5),
+         {"type": "AssertProgramHeld", "held": False}, picture("loaded"),
+         wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 2}])
+    check(shown("faded") == shown("before"), "a fader waits")
+    check(shown("swapped") == shown("before"), "other media waits")
+    check(shown("taken") != shown("before"), "the take shows it")
+    first_hold = log[log.index("[Program] held"):log.index("[Program] taken")]
+    check("createWorker" not in first_hold, "the clip that plays keeps its decoder")
+    check(shown("text_held") == shown("text"), "a text edit waits")
+    check(shown("text_taken") != shown("text"), "and is shown by the take")
+
+
+def part_later() -> None:
+    """A clip that comes up later, deleted with its cue before anything opened it. And one
+    that nobody touches: the hold and the take must not make it seek."""
+    run([*looping(STILL, 1),
+         {"type": "ImportVideo", "filepath": MOVING, "trackIndex": 0,
+          "position": 200_000_000},
+         wait(0.5), {"type": "AddCueAt", "number": 7.0, "frame": 6000, "label": "later"},
+         *PLAY, HOLD, *delete(), {"type": "RemoveCue", "number": 7.0}, wait(0.5),
+         {"type": "FireCue", "number": 7.0}, wait(1.0),
+         picture("later_1"), wait(0.3), picture("later_2"), *SOUND,
+         {"type": "Undo"}, {"type": "Undo"}, wait(0.3), *TAKE,
+         {"type": "AssertPlaybackState", "state": "Playing"},
+         {"type": "AssertAudioWorkerSeekCountAtMost", "trackIndex": 0, "clipIndex": 0,
+          "maxCount": 2}, *SOUND, picture("taken_1"), wait(0.3), picture("taken_2")])
+    check(shown("later_1") != shown("later_2"), "the held show can still open a deleted clip")
+    check(shown("taken_1") != shown("taken_2"), "and it plays on through the take")
+
+
+globals()[f"part_{PART}"]()

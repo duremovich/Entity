@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -56,6 +57,9 @@ public:
     // --- editor thread: config plane ---
     int  allocateSlot(const std::string& patchId);   // -1: full / dup / bad id
     void freeSlot(int slot);
+    // While on, a freed slot goes on following its id: a held program still has the
+    // layer (ADR-0031). Patching a layer with that id takes the slot over.
+    void holdFrees(bool hold);
     bool renameSlot(int slot, const std::string& newId);
     void reset();                                    // project close / pre-load
     void setEngaged(int slot, bool engaged);
@@ -90,6 +94,10 @@ private:
     };
 
     int findSlotLocked(std::string_view patchId) const;  // caller holds m_idMutex
+    void freeSlotLocked(int slot);
+
+    bool          m_holdFrees{false};  // both guarded by m_idMutex
+    std::set<int> m_heldFrees;
 
     mutable std::mutex                   m_idMutex;
     std::unordered_map<std::string, int> m_idToSlot;

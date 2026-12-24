@@ -482,6 +482,23 @@ void TimelineWidget::render() {
             m_timeline->stop();
         }
         ImGui::SameLine();
+        if (m_engine && m_commandDispatcher) {
+            const bool held = m_engine->programHeld();
+            if (held) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.15f, 0.1f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.9f, 0.2f, 0.15f, 1.0f));
+            }
+            if (ImGui::Button(held ? "Take###HoldTake" : "Hold###HoldTake")) {
+                m_commandDispatcher->enqueue(std::make_unique<HoldProgramCommand>(!held));
+            }
+            if (held) ImGui::PopStyleColor(2);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(held ? "The outputs play the show as it was when you pressed Hold.\n"
+                                         "Take puts your changes on the outputs."
+                                       : "Keep the outputs as they are while you change the show.");
+            }
+            ImGui::SameLine();
+        }
     }
 
     // Display current time in SMPTE timecode format (MM:SS:FF)

@@ -79,6 +79,9 @@ public:
      *  after both objects are constructed. Phase G. */
     void setTimeAuthority(PlaybackTimeAuthority* a) { m_timeAuthority = a; }
 
+    /** The clips that play: the held program's during a hold (ADR-0031). */
+    void setRegistry(entt::registry& registry) { m_registry = &registry; }
+
 private:
     // Runs once when a break-crossing is detected. Walks Clip + Section
     // behavior, allocates ClipPlaybackPhase on Normal clips, seeds
@@ -124,7 +127,7 @@ private:
     // `anchorTimelineFrame > currentTimelineFrame` is reset to sentinels.
     void resetAnchorsAcrossScrub(Timecode currentTime);
 
-    entt::registry&        m_registry;
+    entt::registry*        m_registry;
     Timeline*              m_timeline{nullptr};
     PlaybackTimeAuthority* m_timeAuthority{nullptr};
     bool                   m_atBreak{false};

@@ -1,6 +1,6 @@
 # ADR-0031: Preview / Program: the program is a held SceneSnapshot
 
-- **Status:** Accepted (nothing is built yet)
+- **Status:** Accepted. Step 1 (Hold and Cut) is built, see the amendment at the end
 - **Date:** 2026-12-24
 - **Issue:** #5
 - **Builds on:** ADR-0003 (Director/Renderer), ADR-0014 (editor/show threads)
@@ -90,3 +90,39 @@ same playhead, so it answers "what would the audience see now with my changes?".
    looks. That would be better served by two clip decks and needs no hold.
 2. Audio edits (gain, mute) wait for the take like everything else.
 3. Remote control (OSC, DMX) acts on the program while held.
+
+## Amendment made while building step 1 (2026-12-24)
+
+Where this differs from the text above, this holds.
+
+- **What is held is a second registry, not a snapshot** (`HeldProgram`). Hold copies
+  everything that plays into a registry of its own, *under the same entity ids*, and
+  the systems that play the show run on it: `SectionScheduler`, `DecodeSystem`,
+  `AudioSystem`, `AnimationSystem`, `GenerativeSystem`, `TextSystem` and the snapshot
+  bake. The editor, the commands and undo stay on the document. "Two registries" was
+  turned down above because entities would have to be matched; with equal ids there is
+  nothing to match. Workers, cached frames and render targets go by id, so a clip that
+  nobody touched plays through hold and take without a seek.
+- A frozen snapshot would not have been enough. It has no file names, so a clip that
+  was deleted before its decoder opened could not play; and break state, signals that
+  are more than a minute away and the audio faders are not in it.
+- **The show thread is unchanged.** It gets one scene, as always, with the layers of the
+  held copy and the stage of the document. So the stall fallback works during a hold.
+- **Lifetime (1).** Texture slots and remote control slots that are freed during a hold
+  are kept until a few show frames after the take. A text layer that is edited gets a new
+  texture. File locks are shared with the held copy.
+- **Breaks (4), cues and the length** are copied inside `Timeline`
+  (`holdForPlayback()`); playback reads those.
+- **Media doesn't change** during a hold: transcodes and new versions wait, as they do
+  during playback (ADR-0010).
+- **Take waits, 2 s at most,** until clips that only the document has have a picture, so
+  they don't come up black. Their decoders already run during the hold.
+
+Not there yet:
+
+- The editor shows the program during a hold, not your changes: there is no preview
+  picture.
+- A playing clip that was trimmed, moved or given another file keeps its last picture
+  after the take until its decoder has caught up (step 2).
+- No Drop button: undo, then take.
+- Content routings are not held, like the rest of the stage.

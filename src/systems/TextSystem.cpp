@@ -113,8 +113,10 @@ void TextSystem::update(entt::registry& registry, float /*deltaTime*/) {
         // frame may already hold its SRV. On a bake-size change, take a fresh
         // slot and schedule-free the old one (the show thread reclaims it once
         // nothing can reference it).
+        const bool shownByHeld = m_heldSlots && m_heldSlots->contains(state.textureSlot);
         if (state.textureSlot >= 0 && state.bakedWidth != 0 &&
-            (state.bakedWidth != result.width || state.bakedHeight != result.height)) {
+            (shownByHeld || state.bakedWidth != result.width ||
+             state.bakedHeight != result.height)) {
             m_renderer->scheduleVideoTextureSlotFree(
                 static_cast<uint32_t>(state.textureSlot));
             state.textureSlot = -1;

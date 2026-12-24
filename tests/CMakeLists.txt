@@ -60,6 +60,7 @@ add_executable(EntityMediaTests
     unit/CatalogClipMathTests.cpp
     unit/PrecompMathTests.cpp
     unit/PrecompInstancingTests.cpp
+    unit/HeldProgramTests.cpp
     unit/OAShowSideReevalTests.cpp
     unit/DirectorRendererRoundtripTests.cpp
     unit/AssetIdTests.cpp
@@ -556,6 +557,7 @@ if(ENTITY_ENABLE_UI_TESTS)
     entity_add_integration_test(ui_model_delete_undo ui_model_delete_undo.json)
     entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
     entity_add_integration_test(ui_stage_undo ui_stage_undo.json)
+    entity_add_integration_test(ui_hold_take ui_hold_take.json)
     entity_add_integration_test(ui_precomp_tabs ui_precomp_tabs.json)
     entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
     entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)
@@ -965,6 +967,21 @@ if(Python3_FOUND)
         set_tests_properties(integration_managed_media_${part} PROPERTIES
             LABELS "integration"
             TIMEOUT 240
+        )
+    endforeach()
+
+    # Hold and Take (ADR-0031). One script per part, run at the same time.
+    foreach(part delete breaks media later)
+        add_test(
+            NAME integration_program_hold_${part}
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/scripts/integration/program_hold_test.py
+                    $<TARGET_FILE:EntityMediaEditor> ${part}
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_program_hold_${part} PROPERTIES
+            LABELS "integration"
+            TIMEOUT 120
         )
     endforeach()
 endif()

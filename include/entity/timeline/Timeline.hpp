@@ -388,7 +388,16 @@ public:
 
     const std::vector<Section>& getSections() const { return m_sections; }
 
-    /** Thread-safe copy of the section list + current frame rate for callers
+    /** Hold (ADR-0031): from now on the show plays with the breaks, cues and length
+     *  of this moment, whatever is edited. Editor thread. */
+    void holdForPlayback();
+    void releasePlayback();
+    /** The cues the show plays with. Editor thread. */
+    const std::vector<CueTag>& playbackCues() const { return m_held ? m_held->cues : m_cueTags; }
+    const CueTag* findPlaybackCue(double number) const;
+
+    /** Thread-safe copy of the section list the show plays with (the held one
+     *  during a hold) + current frame rate for callers
      *  that need to iterate sections under a lock without holding the lock
      *  across the iteration. Returns a value pair so the caller can release
      *  the shared lock before doing any heavy work.
@@ -714,6 +723,13 @@ private:
 
     // Numbered cue markers, sorted ascending by `number`. Persisted at v9.
     std::vector<CueTag> m_cueTags;
+
+    struct Held {
+        std::vector<Section> sections;  // guarded by m_sectionsMutex, like m_sections
+        std::vector<CueTag>  cues;
+    };
+    std::optional<Held>   m_held;
+    std::atomic<Timecode> m_heldDuration{-1};  // -1 = not held
 
     // Selection state. m_selectedClip is the PRIMARY clip (single-select API,
     // unchanged consumers); m_selectedClips is the full ordered multi-select

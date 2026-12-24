@@ -12,7 +12,9 @@ int RemoteControlStore::findSlotLocked(std::string_view patchId) const {
 int RemoteControlStore::allocateSlot(const std::string& patchId) {
     if (patchId.empty()) return -1;
     std::lock_guard<std::mutex> lock(m_idMutex);
-    if (m_idToSlot.count(patchId)) return -1;
+    if (const int slot = findSlotLocked(patchId); slot >= 0) {
+        return m_heldFrees.erase(slot) ? slot : -1;
+    }
     for (int i = 0; i < kMaxRemotePatches; ++i) {
         Slot& s = m_slots[static_cast<std::size_t>(i)];
         if (s.inUse.load(std::memory_order_relaxed)) continue;
@@ -34,6 +36,22 @@ int RemoteControlStore::allocateSlot(const std::string& patchId) {
 void RemoteControlStore::freeSlot(int slot) {
     if (slot < 0 || slot >= kMaxRemotePatches) return;
     std::lock_guard<std::mutex> lock(m_idMutex);
+    if (m_holdFrees) {
+        m_heldFrees.insert(slot);
+        return;
+    }
+    freeSlotLocked(slot);
+}
+
+void RemoteControlStore::holdFrees(bool hold) {
+    std::lock_guard<std::mutex> lock(m_idMutex);
+    m_holdFrees = hold;
+    if (hold) return;
+    for (const int slot : m_heldFrees) freeSlotLocked(slot);
+    m_heldFrees.clear();
+}
+
+void RemoteControlStore::freeSlotLocked(int slot) {
     for (auto it = m_idToSlot.begin(); it != m_idToSlot.end(); ++it) {
         if (it->second == slot) { m_idToSlot.erase(it); break; }
     }
@@ -60,6 +78,7 @@ bool RemoteControlStore::renameSlot(int slot, const std::string& newId) {
 void RemoteControlStore::reset() {
     std::lock_guard<std::mutex> lock(m_idMutex);
     m_idToSlot.clear();
+    m_heldFrees.clear();
     for (auto& s : m_slots) {
         s.engagedFlag.store(0, std::memory_order_relaxed);
         s.presentMask.store(0, std::memory_order_relaxed);

@@ -38,6 +38,9 @@ public:
     void shutdown(entt::registry& registry) override;
     const char* getName() const override { return "AudioSystem"; }
 
+    /** See DecodeSystem::setDocument(). What is only in `document` stays silent. */
+    void setDocument(entt::registry* document) { m_document = document; }
+
     /**
      * Show-thread editor-stall fallback (issue #74, ADR-0014 amendment).
      * Drives existing workers' mixSource.active + seek atomics from the
@@ -147,6 +150,7 @@ private:
     // Workers signaled to stop + unregistered from the mixer but not yet
     // joined (retire-and-reap teardown). Drained by reapRetiredWorkers() once
     // each thread sets `finished`, and unconditionally in shutdown/dtor.
+    entt::registry* m_document{nullptr};
     std::vector<std::pair<entt::entity, std::shared_ptr<AudioDecodeWorker>>> m_retiredWorkers;
 };
 

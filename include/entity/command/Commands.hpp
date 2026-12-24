@@ -2141,6 +2141,43 @@ private:
 };
 
 /**
+ * Hold and take (ADR-0031): the show plays on as it is while the project is changed,
+ * and gets all the changes at once. Neither is undoable; both only change what plays.
+ * JSON: { "type": "HoldProgram" }, { "type": "TakeProgram" }
+ */
+class HoldProgramCommand : public Command {
+public:
+    explicit HoldProgramCommand(bool hold) : m_hold(hold) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return m_hold ? "HoldProgram" : "TakeProgram"; }
+    nlohmann::json toJson() const override { return {{"type", getTypeName()}}; }
+    std::string getDescription() const override { return m_hold ? "Hold program" : "Take"; }
+    static CommandPtr holdFromJson(const nlohmann::json&) {
+        return std::make_unique<HoldProgramCommand>(true);
+    }
+    static CommandPtr takeFromJson(const nlohmann::json&) {
+        return std::make_unique<HoldProgramCommand>(false);
+    }
+private:
+    bool m_hold;
+};
+
+/** JSON: { "type": "AssertProgramHeld", "held": true } */
+class AssertProgramHeldCommand : public Command {
+public:
+    explicit AssertProgramHeldCommand(bool held) : m_held(held) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertProgramHeld"; }
+    nlohmann::json toJson() const override { return {{"type", getTypeName()}, {"held", m_held}}; }
+    std::string getDescription() const override { return "Assert program held"; }
+    static CommandPtr fromJson(const nlohmann::json& j) {
+        return std::make_unique<AssertProgramHeldCommand>(j.value("held", true));
+    }
+private:
+    bool m_held;
+};
+
+/**
  * No show frame waited for a pipeline that could have been built ahead
  * (IRenderer::prepareInputColorSpace), or at most maxCount did.
  * JSON: { "type": "AssertPipelinesBuiltWhileDrawing", "maxCount": 0 }

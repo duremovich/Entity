@@ -7,6 +7,7 @@
 #include "entity/director/CatalogClipMath.hpp"
 #include "entity/components/AudioSource.hpp"
 #include "entity/components/Clip.hpp"
+#include "entity/components/HeldMedia.hpp"
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
 #include "entity/media/Decoder.hpp"
@@ -59,6 +60,7 @@ namespace {
 // a project-loaded clip's decoder was opened by ProjectManager's load callback
 // through decoderPathFor() and has the resolved absolute path.
 std::string audioPath(entt::entity e, const Clip& clip, const entt::registry& registry) {
+    if (const auto* held = registry.try_get<HeldMedia>(e)) return held->path;
     if (const auto* st = registry.try_get<ClipDecodeState>(e)) {
         if (st->decoder && st->decoder->isOpen()) return st->decoder->getFilePath();
     }
@@ -218,7 +220,19 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
 
-    auto view = registry.view<Clip, AudioSource>();
+    // The clips that play, and those a take would bring (setDocument).
+    const auto inShow = [&registry](entt::entity e) {
+        return registry.valid(e) && registry.all_of<Clip, AudioSource>(e);
+    };
+    const auto forEachClip = [&](auto&& fn) {
+        for (auto [entity, clip, as] : registry.view<Clip, AudioSource>().each()) {
+            fn(registry, entity, clip, as);
+        }
+        if (!m_document) return;
+        for (auto [entity, clip, as] : m_document->view<Clip, AudioSource>().each()) {
+            if (!inShow(entity)) fn(*m_document, entity, clip, as);
+        }
+    };
 
     // Warm-set budget (spec: entity-decode-worker-budget). Same gate as
     // DecodeSystem but over audio-bearing clips only — audio workers get
@@ -237,16 +251,14 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         wp.nowNs            = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count();
         if (auto sel = m_timeline->getSelectedCueNumber()) {
-            if (const CueTag* cue = m_timeline->findCueTag(*sel)) {
+            if (const CueTag* cue = m_timeline->findPlaybackCue(*sel)) {
                 wp.armedCueFrame = cue->frame;
             }
         }
         std::vector<warmset::ClipSpan> spans;
-        spans.reserve(view.size_hint());
-        for (auto [entity, clip, as] : view.each()) {
-            (void)as;
+        forEachClip([&](entt::registry&, entt::entity entity, const Clip& clip, AudioSource&) {
             if (clip.loaded) spans.push_back({entity, clip.startFrame, clip.duration});
-        }
+        });
         warm = warmset::compute(spans, wp, m_lastWarmNs);
         TracyPlot("Warm audio workers", static_cast<int64_t>(warm.size()));
     }
@@ -257,19 +269,26 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
     // source — an audible hard cut mid-fade. The cold-retire sweep skips them.
     std::unordered_set<entt::entity> steered;
 
-    for (auto [entity, clip, as] : view.each()) {
-        if (!clip.loaded) continue;
+    forEachClip([&](entt::registry& reg, entt::entity entity, const Clip& clip, AudioSource& as) {
+        if (!clip.loaded) return;
 
         std::shared_ptr<AudioDecodeWorker> worker = findWorker(entity);
-        if (worker && worker->filepath != audioPath(entity, clip, registry)) {
+        if (worker && worker->filepath != audioPath(entity, clip, reg)) {
             retireWorker(entity);  // the media was replaced (#130)
             worker = nullptr;
         }
         if (!worker) {
-            if (!warm.contains(entity)) continue;   // budget: no worker for cold clips
-            createWorker(entity, registry);
+            if (!warm.contains(entity)) return;   // budget: no worker for cold clips
+            createWorker(entity, reg);
             worker = findWorker(entity);
-            if (!worker) continue;
+            if (!worker) return;
+        }
+
+        if (&reg == m_document) {
+            worker->mixSource.solo.store(false);  // or it would mute the show
+            worker->mixSource.active.store(false);
+            forgetSteerPoint(*worker);
+            return;
         }
 
         // Mirror gain/mute/solo each tick.
@@ -306,7 +325,7 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
         const bool playing =
             (m_timeline->getPlaybackState() == PlaybackState::Playing);
         const timeline::ClipWindow window = timeline::clipWindow(*m_timeline, clip);
-        const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
+        const ClipPlaybackPhase* phase = reg.try_get<ClipPlaybackPhase>(entity);
         const bool inWindow = currentTLFrame >= clip.startFrame &&
                               currentTLFrame < window.activeEnd;
         const bool inContinuation = isInContinuation(clip, phase);
@@ -328,18 +347,17 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
 
         if (!shouldSteer) {
             forgetSteerPoint(*worker);
-            continue;
+            return;
         }
 
-        if (effectivePlaybackLength(clip) <= 0) continue;
+        if (effectivePlaybackLength(clip) <= 0) return;
         const MappedMediaFrame m = mapClipToMediaFrame(clip, phase, window.realEnd,
                                                        currentTLFrame, tlFPS);
         const WrapResult wrapped = audioPosition(m, clip);
 
         steerAudioWorker(*worker, clip, wrapped, steeringNowNs, rate, tlFPS, shouldOutput,
                          m_audioEngine->deviceReopens(), playedUs);
-    }
-
+    });
 
     // Tear down workers for entities that are gone. retireWorker signals
     // stop + unregisters the mixer source but defers the thread join to
@@ -357,7 +375,8 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
             std::lock_guard<LockableBase(std::mutex)> lock(m_workersMutex);
             for (auto& [ent, w] : m_workers) {
                 const bool deleted =
-                    !registry.valid(ent) || !registry.all_of<Clip, AudioSource>(ent);
+                    !inShow(ent) && !(m_document && m_document->valid(ent) &&
+                                      m_document->all_of<Clip, AudioSource>(ent));
                 if (deleted || (!warm.contains(ent) && !steered.contains(ent))) {
                     toRetire.push_back(ent);
                 }

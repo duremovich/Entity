@@ -131,6 +131,10 @@ public:
     void shutdown(entt::registry& registry) override;
     const char* getName() const override { return "DecodeSystem"; }
 
+    /** Hold (ADR-0031): update() gets the held program; clips that are only in
+     *  `document` are kept ready for the take. nullptr = no hold. */
+    void setDocument(entt::registry* document) { m_document = document; }
+
     /**
      * Show-thread editor-stall fallback (issue #74, ADR-0014 amendment).
      * Steers existing workers' targetFrame/seek atomics from the published
@@ -268,6 +272,7 @@ private:
     std::thread::id   m_editorThreadId;
 
     std::atomic<bool> m_globalPaused{false};
+    entt::registry* m_document{nullptr};  // see setDocument()
     bool              m_wasScrubbing{false};
 
     // warmset::compute grace bookkeeping (editor-thread only, like m_workers).

@@ -128,6 +128,7 @@ public:
 
     uint32_t   allocateVideoTextureSlot() override;
     void       scheduleVideoTextureSlotFree(uint32_t slot) override;
+    void       holdVideoTextureSlotFrees(bool hold) override;
     uint32_t   getVideoTextureSlotsAllocated() const override;
     uint32_t   videoTextureSlotGeneration(uint32_t slot) const override;
     uint64_t   videoTextureStaleGenerationSkips() const override;
@@ -645,6 +646,8 @@ private:
     // (beginVideoSlotRecreate). Meshes are drawn only by the editor today, but
     // the queue covers show-side draws too, as long as they check isRetiring().
     SlotRetireQueue<DescriptorHeapLayout::MAX_VIDEO_TEXTURE_SLOTS> m_videoSlots;
+    bool                  m_holdVideoSlotFrees{false};
+    std::vector<uint32_t> m_heldVideoSlotFrees;
     SlotRetireQueue<MeshUploader::MAX_MESH_SLOTS>                  m_meshSlots;
 
     // Proof of completion for the queues above. Signaled only by them, on the
