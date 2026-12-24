@@ -1,5 +1,6 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later WITH Plugin-Linking-Exception
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -20,6 +21,8 @@ public:
     // How long an unused slot stays with its owner, so that a layer that blinks
     // in and out doesn't keep swapping slots.
     static constexpr uint32_t kKeepTicks = 60;
+    // How long a guest's new size has to stand still before it gets it.
+    static constexpr uint32_t kSettleTicks = 30;
 
     struct Backend {
         virtual ~Backend() = default;
@@ -35,6 +38,7 @@ public:
 
     // Start of a show tick, before anything is recorded.
     void beginTick() {
+        ++m_tick;
         for (Entry& e : m_entries) {
             e.idleTicks = e.used ? 0 : e.idleTicks + 1;
             e.used = e.busy = false;
@@ -47,6 +51,7 @@ public:
     uint32_t acquire(uint64_t owner, uint32_t width, uint32_t height) {
         if (Entry* e = find(owner)) {
             e->used = true;
+            if (m_guest && !e->is(width, height)) return guestResize(e->slot, width, height);
             // Every tick, even at the right size: that is what cancels an
             // abandoned resize and rebuilds a target whose resize failed (#75).
             resize(*e, width, height);
@@ -107,7 +112,9 @@ public:
     }
 
     // Between these two the slots go to a guest: somebody who may only have what the
-    // others leave. `leave` slots stay for them, and nobody has to give one up.
+    // others leave. `leave` slots stay for them (a number: their sizes may not fit),
+    // and nobody has to give one up. Nothing a guest does waits for the GPU, except that
+    // it goes on with a scratch resize the others started.
     void beginGuest(uint32_t leave) {
         m_guest        = true;
         m_leave        = leave;
@@ -127,7 +134,8 @@ private:
     struct Entry {
         uint32_t slot{kNone};
         uint32_t width{0}, height{0};  // 0 = unknown, a resize is under way
-        uint32_t wantWidth{0}, wantHeight{0};  // scratch: the size it will get
+        uint32_t wantWidth{0}, wantHeight{0};  // scratch, guest: the size it will get
+        uint64_t wantSince{0};                 // guest: the tick
         State    state{State::Free};
         uint64_t owner{0};
         bool     used{false};          // this tick
@@ -142,6 +150,30 @@ private:
             if (e.state == State::Owned && e.owner == owner) return &e;
         }
         return nullptr;
+    }
+
+    // A resize waits for the GPU, so the guest gets another slot instead. Not for every
+    // size on the way while somebody drags it: that would fill the pool.
+    uint32_t guestResize(uint32_t slot, uint32_t width, uint32_t height) {
+        const auto old = [&]() -> Entry& {  // take() can move the entries
+            return *std::find_if(m_entries.begin(), m_entries.end(),
+                                 [&](const Entry& e) { return e.slot == slot; });
+        };
+        Entry& e = old();
+        if (e.wantWidth != width || e.wantHeight != height) {
+            e.wantWidth  = width;
+            e.wantHeight = height;
+            e.wantSince  = m_tick;
+        }
+        if (m_tick - e.wantSince < kSettleTicks) return slot;
+        const uint64_t owner = e.owner;
+        Entry* next = take(width, height);
+        if (!next) return slot;
+        next->state = State::Owned;
+        next->owner = owner;
+        old().state = State::Free;
+        m_backend.discard(next->slot);
+        return next->slot;
     }
 
     void resize(Entry& e, uint32_t width, uint32_t height) {
@@ -200,6 +232,7 @@ private:
     bool               m_guest{false};
     bool               m_guestRefused{false};
     uint32_t           m_leave{0};
+    uint64_t           m_tick{0};
 };
 
 } // namespace entity

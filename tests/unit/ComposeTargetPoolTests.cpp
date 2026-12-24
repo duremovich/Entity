@@ -227,3 +227,25 @@ TEST(ComposeTargetPool, AGuestResizesNobodysSlot) {
     EXPECT_FALSE(r.pool.endGuest());
     EXPECT_EQ(r.gpu.resizes, 0);
 }
+
+// A layer resized during a hold: the show, which doesn't see that, must not wait for it.
+TEST(ComposeTargetPool, AGuestGetsItsNewSizeOnceItStandsStill) {
+    Rig r(8);
+    const auto tick = [&](uint32_t width) {
+        r.pool.beginTick();
+        r.pool.beginGuest(3);
+        const uint32_t slot = r.pool.acquire(101, width, 50);
+        EXPECT_EQ(r.pool.acquire(101, width, 50), slot);
+        EXPECT_TRUE(r.pool.endGuest());
+        return slot;
+    };
+    const uint32_t first = tick(100);
+    for (uint32_t width = 101; width < 200; ++width) EXPECT_EQ(tick(width), first);
+    uint32_t slot = first;
+    for (uint32_t i = 0; i <= ComposeTargetPool::kSettleTicks; ++i) slot = tick(200);
+    EXPECT_NE(slot, first);
+    EXPECT_EQ(r.gpu.size.at(slot), (std::pair{200u, 50u}));
+    EXPECT_EQ(tick(200), slot);
+    EXPECT_EQ(r.gpu.resizes, 0);
+    EXPECT_EQ(r.pool.slotCount(), 2u);
+}

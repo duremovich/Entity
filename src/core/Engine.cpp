@@ -5941,7 +5941,10 @@ int Engine::clipsNotPreviewed() const {
         // Another slot: it was deleted and brought back.
         const auto* document = m_registry.try_get<VideoTexture>(e);
         const auto* program  = m_held->registry().try_get<VideoTexture>(e);
-        const bool sameSlot  = document && program && document->descriptorSlot == program->descriptorSlot;
+        // Neither has one: its file is missing, or it is empty.
+        const bool sameSlot  = document && program
+                                   ? document->descriptorSlot == program->descriptorSlot
+                                   : !document && !program;
         if (!sameSlot || held.filepath != clip.filepath ||
             m_timeAuthority->mediaFrameAt(e, held, now, &m_held->registry()) != frame) {
             ++count;
