@@ -55,6 +55,7 @@ public:
             // Every tick, even at the right size: that is what cancels an
             // abandoned resize and rebuilds a target whose resize failed (#75).
             resize(*e, width, height);
+            e->wantWidth = e->wantHeight = 0;
             return e->slot;
         }
         Entry* e = take(width, height);

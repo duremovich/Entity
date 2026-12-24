@@ -8703,6 +8703,13 @@ CommandPtr SetClipMediaCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SetGenerativeRenderSizeCommand::execute(Engine& engine) {
+    if (m_scriptAddr) {
+        entt::entity effectUnused{entt::null};
+        if (!resolveEffectScriptAddr(engine, *m_scriptAddr, false, m_layerEntity, effectUnused)) {
+            return false;
+        }
+        m_scriptAddr.reset();  // from here on, by entity
+    }
     auto& registry = engine.getRegistry();
     if (!registry.valid(m_layerEntity)) return false;
     auto* gen = registry.try_get<GenerativeLayer>(m_layerEntity);
@@ -8748,7 +8755,11 @@ CommandPtr SetGenerativeRenderSizeCommand::fromJson(const nlohmann::json& j) {
     const auto e = static_cast<entt::entity>(j.value("layerEntity", std::uint32_t{0}));
     const auto w = j.value("width",  std::uint32_t{1920});
     const auto h = j.value("height", std::uint32_t{1080});
-    return std::make_unique<SetGenerativeRenderSizeCommand>(e, w, h);
+    auto cmd = std::make_unique<SetGenerativeRenderSizeCommand>(e, w, h);
+    if (j.contains("trackIndex")) {
+        cmd->setScriptAddress({j.value("trackIndex", 0), j.value("clipIndex", 0), 0});
+    }
+    return cmd;
 }
 
 // ============================================================================

@@ -192,6 +192,17 @@ def part_preview() -> None:
          *TAKE, picture("many_taken")])
     check(shown("many") != shown("many_faded") == shown("many_taken"),
           "the preview goes on when the targets run short")
+    # Dragging the size of a layer with an effect: not a target for each size on the way.
+    log = run([{"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
+               on("AddEffect", kindStableId="core.brightness_contrast"), wait(0.5),
+               HOLD, {"type": "ShowPreview"}, wait(1.2),
+               *(step for i in range(1, 21) for step in (
+                   on("SetGenerativeRenderSize", width=320 + 16 * i, height=180), wait(0.1))),
+               wait(4), preview("resized"), *TAKE, picture("resized_taken")])
+    drag = log[log.index("Executing: Set generative layer render size"):log.index("[Program] taken")]
+    made = drag.count("created successfully (triple-buffered)")
+    check(1 <= made <= 6, f"a drag makes few render targets ({made})")
+    check(shown("resized") == shown("resized_taken"), "and ends at the right size")
 
 
 globals()[f"part_{PART}"]()

@@ -310,10 +310,18 @@ void CompositorSystem::runEffectChain(bus::ContentLayerSnapshot& cl) {
     // media size / generative render size) so effects run in
     // content space before the UV transform. 0 = unknown →
     // 1920x1080 fallback; 4096 ceiling bounds pool pressure.
-    const std::uint32_t rtW =
+    std::uint32_t rtW =
         std::clamp(cl.sourceWidth  ? cl.sourceWidth  : 1920u, 16u, 4096u);
-    const std::uint32_t rtH =
+    std::uint32_t rtH =
         std::clamp(cl.sourceHeight ? cl.sourceHeight : 1080u, 16u, 4096u);
+    if (m_previewing && cl.sourceSlot >= 0 &&
+        cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Compose) {
+        // Its target follows a new size late (ComposeTargetPool::guestResize), and a
+        // scratch target for each size on the way would fill the pool.
+        const auto slot = static_cast<std::uint32_t>(cl.sourceSlot);
+        rtW = m_renderer->getComposeTargetWidth(slot);
+        rtH = m_renderer->getComposeTargetHeight(slot);
+    }
 
     const int stepCount = static_cast<int>(steps.size());
 

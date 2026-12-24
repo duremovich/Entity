@@ -4121,6 +4121,8 @@ public:
         m_prevWidth = w; m_prevHeight = h;
     }
 
+    void setScriptAddress(const EffectScriptAddr& a) { m_scriptAddr = a; }
+
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
     const char* getTypeName() const override { return "SetGenerativeRenderSize"; }
@@ -4134,6 +4136,7 @@ private:
     std::uint32_t m_height;
     std::optional<std::uint32_t> m_prevWidth;
     std::optional<std::uint32_t> m_prevHeight;
+    std::optional<EffectScriptAddr> m_scriptAddr;
 };
 
 // ============================================================================
