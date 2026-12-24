@@ -436,7 +436,7 @@ foreach ($z in $top5) {
 }
 
 Write-Host "`nKey plots:"
-$plotNames = @('FrameCache hit rate %', 'Decode queue depth', 'FrameCache bytes used')
+$plotNames = @('FrameCache hit rate %', 'Decode frames behind playhead', 'FrameCache bytes used')
 foreach ($name in $plotNames) {
     $p = $summary.plots.PSObject.Properties[$name]
     if ($p) {

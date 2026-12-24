@@ -603,6 +603,7 @@ public:
     struct PendingImport {
         std::string sourceFilePath;  // user-picked source, pre-copy
         MediaType   mediaType;
+        std::string subfolder;  // chosen for a file asked about before this one
 
         // Whether this file is eligible for HAP transcode (non-HAP
         // container + transcode infra available). When false, the modal
@@ -737,7 +738,13 @@ public:
      * the unified storage modal (or applies the pinned policy silently
      * if `Settings::importStoragePolicy != Ask`).
      */
-    void onModelFileSelected(const std::string& filePath);
+    void onModelFileSelected(const std::string& filePath, const std::string& subfolder = {});
+
+    /**
+     * Handle video file selection from File > Open Video menu.
+     * Called when user selects a video file from the file dialog.
+     */
+    void onVideoFileSelected(const std::string& filePath, const std::string& subfolder = {});
 
     /**
      * Register a model file in the ProjectManager's object library and
@@ -1024,12 +1031,6 @@ private:
      * Called during initialization to create test quads for visual verification.
      */
     void createTestEntities();
-
-    /**
-     * Handle video file selection from File > Open Video menu.
-     * Called when user selects a video file from the file dialog.
-     */
-    void onVideoFileSelected(const std::string& filePath);
 
     /**
      * Open a decoder, create a Clip + Transform + MediaLayer + VideoTexture +

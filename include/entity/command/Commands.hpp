@@ -587,6 +587,23 @@ private:
 };
 
 /**
+ * Imports files as if dropped on the Media Bin or (.obj) the Model Bin, with the
+ * same dialogs.
+ * JSON: { "type": "ImportFiles", "files": ["a.mov", "b.obj"] }
+ */
+class ImportFilesCommand : public Command {
+public:
+    explicit ImportFilesCommand(std::vector<std::string> files) : m_files(std::move(files)) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "ImportFiles"; }
+    nlohmann::json toJson() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    std::vector<std::string> m_files;
+};
+
+/**
  * Whether File > Open / Close / Exit would ask about unsaved changes now.
  * JSON: { "type": "AssertUnsavedChanges", "expected": true }
  */
@@ -4830,7 +4847,7 @@ private:
  * Assert what the Properties window edits on a layer. Give the fields to check.
  * JSON: { "type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0,
  *         "positionX": 0.5, "positionY": 0, "rotation": 0, "scaleX": 1, "scaleY": 1,
- *         "opacity": 1, "name": "Solid" }
+ *         "opacity": 1, "name": "Solid", "routing": "Main Screen" }  ("" = all screens)
  */
 class AssertLayerPropertiesCommand : public Command {
 public:

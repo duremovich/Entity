@@ -922,6 +922,25 @@ CommandPtr AssertProjectPathCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<AssertProjectPathCommand>(j.value("endsWith", std::string{}));
 }
 
+bool ImportFilesCommand::execute(Engine& engine) {
+    for (const std::string& file : m_files) {
+        if (file.ends_with(".obj")) {
+            engine.onModelFileSelected(file);
+        } else {
+            engine.onVideoFileSelected(file);
+        }
+    }
+    return true;
+}
+
+nlohmann::json ImportFilesCommand::toJson() const {
+    return {{"type", "ImportFiles"}, {"files", m_files}};
+}
+
+CommandPtr ImportFilesCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<ImportFilesCommand>(j.at("files").get<std::vector<std::string>>());
+}
+
 bool AssertUnsavedChangesCommand::execute(Engine& engine) {
     const bool actual = engine.hasUnsavedChanges();
     const bool ok = actual == m_expected;
@@ -9216,6 +9235,8 @@ bool AssertLayerPropertiesCommand::execute(Engine& engine) {
         actual["scaleY"]    = t->scale.y;
     }
     if (const auto* m = registry.try_get<MediaLayer>(e)) actual["opacity"] = m->opacity;
+    const auto* asset = routing::tryGetAsset(registry, e);
+    actual["routing"] = asset ? asset->name : "";
 
     bool ok = true;
     for (const auto& [key, want] : m_expected->items()) {

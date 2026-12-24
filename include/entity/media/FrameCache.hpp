@@ -83,6 +83,10 @@ public:
      */
     FrameLease get(entt::entity clip, FrameNumber frame);
 
+    /** get() for a stand-in after a miss. Not counted, or every late frame would
+     *  read as a hit rate of 50%. */
+    FrameLease getStandIn(entt::entity clip, FrameNumber frame);
+
     /** Cheap "is it cached" check. Does not touch LRU order. */
     bool has(entt::entity clip, FrameNumber frame) const;
 

@@ -759,8 +759,10 @@ static json tracksToJson(const Timeline& timeline,
 
                 if (const auto* asset = routing::tryGetAsset(registry, layerEntity)) {
                     writeInlineRouting(asset->kind, asset->targets);
-                } else if (const auto* cr =
-                            registry.try_get<ContentRouting>(layerEntity)) {
+                } else if (const auto* cr = registry.try_get<ContentRouting>(layerEntity);
+                           cr && !registry.all_of<ContentRoutingRef>(layerEntity)) {
+                    // With a ref, "no asset" means all screens. The inline copy is
+                    // from the load and would bring the old screen back.
                     writeInlineRouting(cr->mode, cr->targets);
                 }
 
@@ -898,8 +900,11 @@ static json tracksToJson(const Timeline& timeline,
                 }
 
                 // targetScreen by name (entity IDs are not stable across sessions)
+                // Not for "all screens": it would bring the old screen back.
                 std::string tgtName;
-                if (genLayer->targetScreen != entt::null
+                const bool allScreens = registry.all_of<ContentRoutingRef>(layerEntity) &&
+                                        !routing::tryGetAsset(registry, layerEntity);
+                if (!allScreens && genLayer->targetScreen != entt::null
                     && registry.valid(genLayer->targetScreen)
                     && registry.all_of<Screen>(genLayer->targetScreen)) {
                     tgtName = registry.get<Screen>(genLayer->targetScreen).name;

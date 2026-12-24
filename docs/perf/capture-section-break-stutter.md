@@ -74,7 +74,7 @@ Three changes since the last capture you took:
   the apply cost. If it's >1ms it's eating part of the editor budget.
 - Look at the `Cache-miss recoveries / tick` plot across the break. A
   spike at the break crossing == LRU evicted frames the worker needs.
-- Look at `Decode queue depth` plot. Rising at the break == decoder
+- Look at `Decode frames behind playhead` plot. Rising at the break == decoder
   fell behind.
 
 ---

@@ -182,7 +182,7 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
         {
             ZoneScopedN("PP::cache_lookup");
             if (auto nearestN = m_frameCache->nearestTo(entity, ac.mediaFrame)) {
-                if (auto nearestLease = m_frameCache->get(entity, *nearestN)) {
+                if (auto nearestLease = m_frameCache->getStandIn(entity, *nearestN)) {
                     const DecodedFrame& f = *nearestLease;
                     bool ok = [&] {
                         ZoneScopedN("PP::upload_record");

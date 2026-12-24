@@ -93,11 +93,10 @@ inline std::uint64_t resolveTargetScreen(const entt::registry& reg,
         const entt::entity screen = asset->targets.front().screen;
         return (screen == entt::null) ? UINT64_MAX : entityToU64(screen);
     }
-    // No ref / null asset = legacy "render on all visible" semantic. Fall
-    // back to the deprecated single-screen alias one more time so v19
-    // projects loaded before the ContentRoutingRef migration drain still
-    // render their old single target.
-    return (legacyTargetScreen == entt::null)
+    // No asset = "render on all visible", which is what the UI calls it too.
+    // Only a layer without the component still goes by the deprecated
+    // single-screen alias, whose screen may be deleted.
+    return reg.all_of<ContentRoutingRef>(layerEntity) || !(reg.valid(legacyTargetScreen) && reg.all_of<Screen>(legacyTargetScreen))
         ? UINT64_MAX
         : entityToU64(legacyTargetScreen);
 }

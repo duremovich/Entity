@@ -547,11 +547,26 @@ if(ENTITY_ENABLE_UI_TESTS)
     entity_add_integration_test(ui_stopwatch_clear ui_stopwatch_clear.json)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
     entity_add_integration_test(ui_properties_undo ui_properties_undo.json)
+    entity_add_integration_test(ui_layer_routing ui_layer_routing.json)
     entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
     entity_add_integration_test(ui_stage_undo ui_stage_undo.json)
     entity_add_integration_test(ui_precomp_tabs ui_precomp_tabs.json)
     entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
     entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        add_test(
+            NAME integration_ui_import_dialog
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/scripts/integration/ui_import_dialog_test.py
+                    $<TARGET_FILE:EntityMediaEditor>
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_ui_import_dialog PROPERTIES
+            LABELS "integration"
+            TIMEOUT 120
+        )
+    endif()
     set_tests_properties(integration_ui_unsaved_changes PROPERTIES
         FIXTURES_SETUP ui_unsaved_data)
     set_tests_properties(integration_ui_unsaved_changes_saved PROPERTIES

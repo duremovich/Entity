@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 namespace entity {
 
@@ -53,10 +55,13 @@ struct Settings {
     // (nearest-to-playhead wins). decoderThreadCount is the FFmpeg
     // slice-threading thread_count per ProRes decoder — NOT frame
     // threading, which multiplies per-decoder memory by thread count.
+    // Pixel conversion of >8-bit video of any codec uses it too.
     // -----------------------------------------------------------------
     double decodeLookaheadSeconds{20.0};
     int    decodeWorkerCap{32};
-    int    decoderThreadCount{4};
+    // Default: a third of the machine, 4 to 8. Two 4K clips got 40-80% more frames
+    // with 8 than with 4; with more clips than the CPU can decode it gains nothing (#67).
+    int    decoderThreadCount{std::clamp(static_cast<int>(std::thread::hardware_concurrency() / 3), 4, 8)};
 
     // -----------------------------------------------------------------
     // Phase C.12 #7 — OCIO color management.

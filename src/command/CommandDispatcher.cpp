@@ -385,6 +385,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("AssertNotice", AssertNoticeCommand::fromJson);
     registerFactory("AssertMediaLibraryCount", AssertMediaLibraryCountCommand::fromJson);
     registerFactory("AssertProjectPath", AssertProjectPathCommand::fromJson);
+    registerFactory("ImportFiles", ImportFilesCommand::fromJson);
     registerFactory("AssertUnsavedChanges", AssertUnsavedChangesCommand::fromJson);
     registerFactory("TranscodeMedia", MediaActionCommand::fromJson);
     registerFactory("CancelTranscodeMedia", MediaActionCommand::fromJson);

@@ -289,7 +289,8 @@ void MediaBinWindow::renderPendingImportModal() {
             m_modalChosenMode      = pending->storageDecided
                 ? static_cast<int>(pending->resolvedMode)
                 : 1;  // Copy default — matches the muscle memory of the old toolbar
-            m_modalSubfolderBuf[0] = '\0';
+            std::snprintf(m_modalSubfolderBuf, sizeof(m_modalSubfolderBuf), "%s",
+                          pending->subfolder.c_str());
             m_modalChosenTranscode = pending->transcodeDecided
                 ? (pending->resolvedTranscode ? 1 : 0)
                 : 1;  // transcode-by-default for non-HAP — best UX

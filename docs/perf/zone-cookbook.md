@@ -51,7 +51,7 @@ interval >16.7 ms (60 Hz budget). Click it to open the GPU + CPU stack.
 | Frame ms inflated | plot `Show frame ms` | spikes >16.7 ms |
 | GPU bound | GPU zone `beginShowFrame → endShowFrame` p95 vs CPU `Show iter` p95 | if GPU > CPU it's the renderer |
 | LRU cache thrash | plot `Cache-miss recoveries / tick` | sustained ≥1/tick is the thrash signal |
-| Decode lag | plot `Decode queue depth` | sustained >0 means workers are behind |
+| Decode lag | plot `Decode frames behind playhead` | sustained >0 means workers are behind |
 | Compositor blowup | zones `Compositor::pass1_generative`, `pass1_5_effects`, `pass2_screens` | dominant pass = where to look |
 | Output bandwidth | zone `OutputManager::renderOutputs` | grows with output count + resolution |
 | Texture upload cost | zone `PP::upload_record` | per-upload memcpy + D3D12 map cost; spikes when a new clip first hits the show thread |
@@ -122,7 +122,7 @@ apply to the editor thread (mutates the registry).
 | `SectionScheduler::seedContinuationAt` | Editor thread | Loop/PingPong clips set up for continuation |
 | `SectionScheduler::go` | Editor thread | Section GO command fired |
 | `SectionScheduler::advanceContinuation` | Editor thread | continuation phase tick — should be fast |
-| Plot `Decode queue depth` | global | spikes here mean decoders couldn't keep up across the boundary |
+| Plot `Decode frames behind playhead` | global | spikes here mean decoders couldn't keep up across the boundary |
 | Plot `Cache-miss recoveries / tick` | global | spikes here mean the section-fade window evicted the working set |
 
 Compare two adjacent frames: the one immediately before the break and

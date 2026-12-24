@@ -1,5 +1,6 @@
 #include "entity/core/Engine.hpp"
 #include "entity/core/ScopeExit.hpp"
+#include "entity/components/ContentRoutingAssetOps.hpp"
 #include "entity/components/EffectParameters.hpp"
 #include "entity/components/Effect.hpp"
 #include "entity/core/FramePacer.hpp"
@@ -1637,6 +1638,11 @@ bool Engine::fireCueOnShow(double cueNumber) {
 
 void Engine::showThreadMain() {
     tracy::SetThreadName("Show");
+#ifdef _WIN32
+    // The projectors wait for this thread. The decoders can fill every core, and it
+    // sleeps between frames, so it must not queue behind them.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
 
     // ShowClock: QPC-based 60 Hz pacing used when no physical output provides
     // vsync via Present(1,0). Keeps the show loop from spinning flat-out when
@@ -2076,10 +2082,11 @@ void Engine::showThreadMain() {
 
         if (m_frameCache) {
             auto [hits, misses] = m_frameCache->consumeAccessCounters();
-            [[maybe_unused]] const uint64_t total = hits + misses;
-            [[maybe_unused]] const double hitRate = total > 0 ? (100.0 * hits / total) : 0.0;
             TracyPlot("FrameCache bytes used", static_cast<int64_t>(m_frameCache->bytesUsed()));
-            TracyPlot("FrameCache hit rate %", hitRate);
+            // Nothing looked up (paused, or no new frame due) is not 0%.
+            if (hits + misses > 0) {
+                TracyPlot("FrameCache hit rate %", 100.0 * hits / (hits + misses));
+            }
             TracyPlot("FrameCache entries", static_cast<int64_t>(m_frameCache->entryCount()));
         }
 
@@ -2312,7 +2319,8 @@ void Engine::resolvePendingImport(ImportMode mode,
     const ScopeExit askAgain([&] {
         if (!rememberStorage && !rememberTranscode) return;
         for (const PendingImport& next : std::exchange(m_pendingImports, {})) {
-            onVideoFileSelected(next.sourceFilePath);
+            // Asked about together, so they go to the same folder.
+            onVideoFileSelected(next.sourceFilePath, rememberStorage ? subfolder : next.subfolder);
         }
     });
 
@@ -3891,7 +3899,7 @@ void Engine::resolvePendingObjectImport(ImportMode mode,
     const ScopeExit askAgain([&] {
         if (!rememberStorage) return;
         for (const PendingObjectImport& next : std::exchange(m_pendingObjectImports, {})) {
-            onModelFileSelected(next.sourceFilePath);
+            onModelFileSelected(next.sourceFilePath, subfolder);
         }
     });
 
@@ -3983,7 +3991,7 @@ void Engine::cancelPendingObjectDuplicate() {
     m_pendingObjectDuplicate.reset();
 }
 
-void Engine::onModelFileSelected(const std::string& filePath) {
+void Engine::onModelFileSelected(const std::string& filePath, const std::string& subfolder) {
     std::cout << "[Engine] Model file selected: " << filePath << std::endl;
 
     // Only OBJ today. The scanner's extension whitelist matches.
@@ -4015,10 +4023,10 @@ void Engine::onModelFileSelected(const std::string& filePath) {
         return;
     }
 
-    // Storage policy pinned — apply silently. Subfolder = root.
+    // Storage policy pinned — apply silently.
     ProjectManager::PathKind importedKind = ProjectManager::PathKind::Linked;
     const std::string canonicalPath =
-        applyObjectImportMode(filePath, resolvedMode, /*subfolder*/ "", &importedKind);
+        applyObjectImportMode(filePath, resolvedMode, subfolder, &importedKind);
     if (canonicalPath.empty()) {
         std::cerr << "[Engine] Object import failed for " << filePath << std::endl;
         return;
@@ -4132,7 +4140,7 @@ bool Engine::replaceModelMesh(entt::entity modelEntity, MeshData&& mesh) {
     return true;
 }
 
-void Engine::onVideoFileSelected(const std::string& filePath) {
+void Engine::onVideoFileSelected(const std::string& filePath, const std::string& subfolder) {
     std::cout << "\n========================================" << std::endl;
     std::cout << "Video File Selected" << std::endl;
     std::cout << "========================================" << std::endl;
@@ -4181,6 +4189,7 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
     if (!storageDecided || !transcodeDecided) {
         PendingImport p;
         p.sourceFilePath    = filePath;
+        p.subfolder         = subfolder;
         p.mediaType         = mediaType;
         p.transcodeEligible = transcodeEligible;
         p.storageDecided    = storageDecided;
@@ -4195,11 +4204,10 @@ void Engine::onVideoFileSelected(const std::string& filePath) {
 
     // Both decisions are pinned — apply silently.
     ProjectManager::PathKind importedKind = ProjectManager::PathKind::Linked;
-    // Subfolder defaults to "" (root). The modal is the only path that
-    // can specify a subfolder; AlwaysCopy without a modal lands at root
+    // Only the modal can name a subfolder; AlwaysCopy without one lands at root
     // by design (user organizes via Explorer / drag, scanner picks up).
     const std::string canonicalPath = applyImportMode(
-        filePath, resolvedMode, /*subfolder*/ "", &importedKind);
+        filePath, resolvedMode, subfolder, &importedKind);
     if (canonicalPath.empty()) {
         std::cerr << "ERROR: Import failed for " << filePath << std::endl;
         std::cerr << "========================================\n" << std::endl;
@@ -4575,6 +4583,8 @@ entt::entity Engine::createMuncherLayer(entt::entity targetScreen,
 
     auto& gl = m_registry.emplace<GenerativeLayer>(layerEntity);
     gl.targetScreen = targetScreen;
+    // A real routing, not just the old link: undoing the first pick goes back to it.
+    if (targetScreen != entt::null) routing::setLayerTargetScreen(m_registry, layerEntity, targetScreen);
     // renderWidth / renderHeight default 1920x1080; show thread will allocate
     // the matching render target on first use.
 
@@ -4637,6 +4647,8 @@ entt::entity Engine::createTextLayer(entt::entity targetScreen,
         gl.targetScreen = entt::null;
         gl.renderWidth  = m_editedPrecomp->canvasWidth;
         gl.renderHeight = m_editedPrecomp->canvasHeight;
+    } else if (targetScreen != entt::null) {
+        routing::setLayerTargetScreen(m_registry, layerEntity, targetScreen);
     }
 
     m_registry.emplace<TextLayerState>(layerEntity);
@@ -4692,6 +4704,8 @@ entt::entity Engine::createSolidLayer(entt::entity targetScreen,
         gl.targetScreen = entt::null;
         gl.renderWidth  = m_editedPrecomp->canvasWidth;
         gl.renderHeight = m_editedPrecomp->canvasHeight;
+    } else if (targetScreen != entt::null) {
+        routing::setLayerTargetScreen(m_registry, layerEntity, targetScreen);
     }
 
     m_registry.emplace<SolidLayerState>(layerEntity);

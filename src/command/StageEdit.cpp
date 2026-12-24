@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH Plugin-Linking-Exception
 #include "entity/command/StageEdit.hpp"
 
+#include "entity/components/Clip.hpp"
+#include "entity/components/ContentRoutingAssetOps.hpp"
+#include "entity/components/GenerativeLayer.hpp"
 #include "entity/components/ParkedEntity.hpp"
 #include "entity/profile/Tracy.hpp"
 #include "entity/timeline/LayerSnapshot.hpp"
@@ -133,12 +136,17 @@ bool StageEdit::apply(entt::registry& registry, EntityEdit::Side side) const {
     }
     for (const auto& [e, r] : m_routings) {
         // Only layers that are still as this left them. "All screens" may also be
-        // no component at all: dropStaleReferences() removes an empty one.
+        // no component at all.
         if (!registry.valid(e) || !registry.all_of<Layer>(e)) continue;
         const auto* ref = registry.try_get<ContentRoutingRef>(e);
         const entt::entity now = ref ? ref->asset : entt::entity{entt::null};
         if (now != (back ? r.after : r.before)) continue;
         registry.get_or_emplace<ContentRoutingRef>(e).asset = back ? r.before : r.after;
+        const auto* asset  = routing::tryGetAsset(registry, e);
+        const auto  screen = asset && asset->kind == RouteMode::Direct && asset->targets.size() == 1
+                                 ? asset->targets.front().screen : entt::entity{entt::null};
+        if (auto* clip = registry.try_get<Clip>(e)) clip->targetScreen = screen;
+        if (auto* gen = registry.try_get<GenerativeLayer>(e)) gen->targetScreen = screen;
         dropStaleReferences(registry, e);
     }
     return true;
@@ -165,7 +173,11 @@ void deleteStageObject(entt::registry& registry, entt::entity e) {
     }
     for (const entt::entity a : routings) {
         for (auto [layer, ref] : registry.view<ContentRoutingRef>().each()) {
-            if (ref.asset == a) ref.asset = entt::null;
+            if (ref.asset != a) continue;
+            ref.asset = entt::null;
+            // Without its old link too. Undo derives it from the routing.
+            if (auto* clip = registry.try_get<Clip>(layer)) clip->targetScreen = entt::null;
+            if (auto* gen = registry.try_get<GenerativeLayer>(layer)) gen->targetScreen = entt::null;
         }
         if (a != e) parkEntity(registry, a);
     }

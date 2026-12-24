@@ -41,8 +41,8 @@ namespace {
 // and adding measurable cost (stdout serialization is ~0.5-2ms per line
 // on Windows when sustained). Re-enable for diagnostic sessions with
 // the env var `ENTITY_DECODE_VERBOSE=1`. Tracy zones / plots remain the
-// canonical observation surface (FrameCache hit rate %, Decode queue
-// depth, per-system zones).
+// canonical observation surface (FrameCache hit rate %, Decode frames
+// behind playhead, per-system zones).
 bool decodeLogsEnabled() {
     static const bool enabled = []() {
         const char* v = std::getenv("ENTITY_DECODE_VERBOSE");
@@ -280,24 +280,24 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         }
     }
 
-    // Emit decode backlog plot: total frames-behind across all active workers.
-    // Measures how many frames each worker still needs to decode to reach
-    // its target (targetFrame - currentFrame, clamped to 0). Rising steadily
-    // means decoder is falling behind realtime; steady at 0 means caught up.
+    // How far the workers are behind the playhead, all clips together. The target
+    // itself is DECODE_AHEAD_FRAMES further on: up to there a worker is early. (Held
+    // and reversed clips have no lead in their target, so they read too low.)
 #ifdef TRACY_ENABLE
     // Guarded: in OFF builds TracyPlot expands to nothing, and the value
     // isn't worth a whole-map lock sweep (a contention window against the
     // show thread's per-clip getWorker) to compute and discard.
     {
-        int64_t totalPending = 0;
+        int64_t behind = 0;
         std::lock_guard<LockableBase(std::mutex)> lock(m_workersMutex);
         for (auto& [ent, w] : m_workers) {
             if (!w || !w->initialized.load(std::memory_order_relaxed)) continue;
             const FrameNumber target  = w->targetFrame.load(std::memory_order_relaxed);
             const FrameNumber current = w->currentFrame.load(std::memory_order_relaxed);
-            if (target > current) totalPending += static_cast<int64_t>(target - current);
+            behind += std::max<int64_t>(0, static_cast<int64_t>(target) - DECODE_AHEAD_FRAMES -
+                                                static_cast<int64_t>(current));
         }
-        TracyPlot("Decode queue depth", totalPending);
+        TracyPlot("Decode frames behind playhead", behind);
     }
 #endif
     // Steady non-zero values indicate LRU eviction is force-re-decoding

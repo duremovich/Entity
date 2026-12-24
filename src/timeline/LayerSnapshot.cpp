@@ -137,7 +137,8 @@ void dropStaleReferences(entt::registry& registry, entt::entity e) {
     if (auto* ref = registry.try_get<ContentRoutingRef>(e);
         ref && !(registry.valid(ref->asset) &&
               registry.any_of<ContentRoutingAsset, ParkedEntity>(ref->asset))) {
-        registry.remove<ContentRoutingRef>(e);
+        // Kept, but empty: "all screens". Without it the old link below would count.
+        ref->asset = entt::null;
     }
     if (auto* clip = registry.try_get<Clip>(e); clip && !isScreen(clip->targetScreen)) {
         clip->targetScreen = entt::null;

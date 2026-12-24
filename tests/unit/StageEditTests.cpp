@@ -1,5 +1,6 @@
 #include "entity/command/StageEdit.hpp"
 
+#include "entity/components/Clip.hpp"
 #include "entity/components/ParkedEntity.hpp"
 #include "entity/systems/RoutingLibrarySystem.hpp"
 #include "entity/timeline/LayerSnapshot.hpp"
@@ -190,4 +191,22 @@ TEST_F(StageEditTest, SourceUndoneDuringCalibration) {
     (void)takeBack(edit);
     EXPECT_TRUE(out.sourceScreen == left);
     EXPECT_TRUE(out.sourceProjector == entt::null);
+}
+
+// "Default (All)": the clip must not stay on the screen of the deleted routing.
+TEST_F(StageEditTest, DeletedRoutingLeavesNoOldLink) {
+    RoutingLibrarySystem routing;
+    const auto screen = addScreen("Left");
+    routing.reconcileNow(registry);
+    const auto asset = routingOf(screen);
+    const auto e = registry.create();
+    registry.emplace<Layer>(e);
+    registry.emplace<ContentRoutingRef>(e).asset = asset;
+    registry.emplace<Clip>(e).targetScreen = screen;
+
+    const auto edit = record([&] { deleteStageObject(registry, asset); });
+    EXPECT_TRUE(registry.get<Clip>(e).targetScreen == entt::null);
+    (void)takeBack(edit);
+    EXPECT_TRUE(registry.get<ContentRoutingRef>(e).asset == asset);
+    EXPECT_TRUE(registry.get<Clip>(e).targetScreen == screen);  // "Route to" undoes to this
 }

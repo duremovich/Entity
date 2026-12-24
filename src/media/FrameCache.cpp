@@ -85,6 +85,14 @@ FrameLease FrameCache::get(entt::entity clip, FrameNumber frame) {
     return FrameLease{it->second->frame};
 }
 
+FrameLease FrameCache::getStandIn(entt::entity clip, FrameNumber frame) {
+    std::lock_guard<LockableBase(std::mutex)> lock(m_mutex);
+    auto it = m_index.find(Key{clip, frame});
+    if (it == m_index.end()) return FrameLease{};
+    m_lru.splice(m_lru.begin(), m_lru, it->second);
+    return FrameLease{it->second->frame};
+}
+
 bool FrameCache::has(entt::entity clip, FrameNumber frame) const {
     std::lock_guard<LockableBase(std::mutex)> lock(m_mutex);
     return m_index.find(Key{clip, frame}) != m_index.end();

@@ -575,7 +575,8 @@ void SettingsWindow::render() {
                 "FFmpeg slice-threading thread count per ProRes decoder.\n"
                 "Applies to decoders opened after the change - the warm-set\n"
                 "budget reopens decoders continuously, so this goes live\n"
-                "within seconds of OK. Other codecs auto-detect.");
+                "within seconds of OK. Other codecs auto-detect, but converting\n"
+                "their pixels uses it too when they have more than 8 bits.");
             ImGui::EndTooltip();
         }
     }
