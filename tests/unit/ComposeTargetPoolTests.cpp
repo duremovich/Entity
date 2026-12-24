@@ -183,3 +183,47 @@ TEST(ComposeTargetPool, DeferredScratchResizeGoesOnWithTheSameSlot) {
     EXPECT_NE(got, kNone);
     EXPECT_LE(ticks, 5);
 }
+
+// The preview of a hold: it never costs the show a slot.
+TEST(ComposeTargetPool, AGuestGetsWhatTheOthersLeave) {
+    Rig r(8);
+    r.pool.beginTick();
+    const uint32_t show = r.pool.acquire(1, 100, 50);
+    r.pool.acquire(2, 100, 50);
+    r.pool.beginGuest(3);
+    const uint32_t guest = r.pool.acquire(101, 100, 50);
+    EXPECT_NE(guest, kNone);
+    EXPECT_NE(r.pool.acquireScratch(30, 30), kNone);
+    EXPECT_TRUE(r.pool.endGuest());
+
+    r.pool.beginGuest(3);
+    EXPECT_NE(r.pool.acquire(102, 100, 50), kNone);
+    EXPECT_EQ(r.pool.acquire(103, 100, 50), kNone);  // 5 of 8 are taken
+    EXPECT_EQ(r.pool.acquireScratch(40, 40), kNone);
+    EXPECT_EQ(r.pool.acquire(101, 100, 50), guest);  // keeps what it has
+    EXPECT_FALSE(r.pool.endGuest());
+
+    // The show gets its three without a resize.
+    for (uint64_t layer = 3; layer <= 5; ++layer) {
+        EXPECT_NE(r.pool.acquire(layer, 200, 50), kNone);
+    }
+    EXPECT_EQ(r.gpu.resizes, 0);
+    EXPECT_EQ(r.pool.acquire(1, 100, 50), show);
+
+    // Again and again: what the guest had before doesn't count against it for ever.
+    r.idle(kLong);
+    r.pool.beginGuest(3);
+    EXPECT_NE(r.pool.acquire(101, 100, 50), kNone);
+    EXPECT_TRUE(r.pool.endGuest());
+}
+
+TEST(ComposeTargetPool, AGuestResizesNobodysSlot) {
+    Rig r(4);
+    for (uint64_t layer = 1; layer <= 4; ++layer) r.pool.acquire(layer, 100, 50);
+    r.idle(kLong);  // all free, of another size
+    r.pool.beginGuest(1);
+    EXPECT_EQ(r.pool.acquire(101, 70, 70), kNone);
+    EXPECT_NE(r.pool.acquire(102, 100, 50), kNone);
+    EXPECT_FALSE(r.pool.endGuest());
+    EXPECT_EQ(r.gpu.resizes, 0);
+}

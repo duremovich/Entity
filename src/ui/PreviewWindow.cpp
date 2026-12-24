@@ -14,9 +14,14 @@ void PreviewWindow::render() {
         ImGui::TextDisabled("Press Hold to prepare changes here while the outputs play on.");
         return;
     }
-    if (const int clips = m_engine->clipsPreviewedAsTheyWere(); clips > 0) {
-        ImGui::TextWrapped("%d changed clip%s here with the picture that is on the outputs. "
-                           "Take shows the right one.", clips, clips == 1 ? " is" : "s are");
+    if (const int clips = m_engine->clipsNotPreviewed(); clips > 0) {
+        ImGui::TextWrapped("%d changed clip%s not right here: the picture that is on the "
+                           "outputs, or none. Take shows the right one.",
+                           clips, clips == 1 ? " is" : "s are");
+    }
+    if (!m_engine->previewHasRoom()) {
+        ImGui::TextWrapped("The show needs almost all render targets, so parts are missing here. "
+                           "Take shows everything.");
     }
 
     struct Picture { const Screen* screen; std::uint32_t slot; };

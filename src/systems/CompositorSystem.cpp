@@ -41,12 +41,9 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     compose(rf);
 }
 
-bool CompositorSystem::updatePreview(bus::RenderFrame& rf) {
+void CompositorSystem::updatePreview(bus::RenderFrame& rf) {
     ZoneScopedN("CompositorSystem::updatePreview");
-    if (!m_renderer || !m_renderer->isInitialized()) return false;
-    // The show's layers and effects come first, also those that aren't up yet.
-    constexpr std::size_t kLeaveFree = 12;
-    if (m_targets.slotCount() + kLeaveFree > IRenderer::MAX_COMPOSE_TARGETS) return false;
+    if (!m_renderer || !m_renderer->isInitialized()) return;
 
     for (auto& screen : rf.screens) {
         const std::uint32_t longest = std::max(screen.width, screen.height);
@@ -58,19 +55,33 @@ bool CompositorSystem::updatePreview(bus::RenderFrame& rf) {
     }
     m_previewing  = true;
     m_previewMade = 0;
+    // For layers and effects of the show that aren't up yet.
+    constexpr std::uint32_t kLeaveFree = 12;
+    m_targets.beginGuest(kLeaveFree);
+    // The screens first: without one there is no picture, without a layer only a part is
+    // missing. From the back, because the registry lists the newest first.
+    for (auto screen = rf.screens.rbegin(); screen != rf.screens.rend(); ++screen) {
+        if (screen->visible && mayMake(screen->entity)) ensureScreenRenderTarget(*screen);
+    }
     compose(rf);
-    m_previewing = false;
+    m_previewHasRoom = m_targets.endGuest();
+    m_previewing     = false;
 
-    std::lock_guard<std::mutex> lock(m_previewMutex);
+    std::lock_guard<LockableBase(std::mutex)> lock(m_previewMutex);
     m_previewSlots.clear();
     for (const auto& screen : rf.screens) {
         if (screen.renderTargetValid) m_previewSlots[screen.entity] = screen.renderTargetSlot;
     }
-    return true;
+}
+
+void CompositorSystem::clearPreview() {
+    std::lock_guard<LockableBase(std::mutex)> lock(m_previewMutex);
+    m_previewSlots.clear();
+    m_previewHasRoom = true;
 }
 
 std::uint32_t CompositorSystem::previewSlot(std::uint64_t screen) const {
-    std::lock_guard<std::mutex> lock(m_previewMutex);
+    std::lock_guard<LockableBase(std::mutex)> lock(m_previewMutex);
     const auto it = m_previewSlots.find(screen);
     return it != m_previewSlots.end() ? it->second : UINT32_MAX;
 }
@@ -724,6 +735,7 @@ std::uint32_t CompositorSystem::ensureScreenRenderTarget(const bus::ScreenSnapsh
 }
 
 bool CompositorSystem::needsAck(std::uint64_t entity, std::uint32_t slot) {
+    if (m_previewing) return false;
     if (slot == UINT32_MAX) {
         if (!m_poolExhaustedLogged) {
             std::cerr << "[Compositor] No render target left for entity " << entity
@@ -733,7 +745,7 @@ bool CompositorSystem::needsAck(std::uint64_t entity, std::uint32_t slot) {
         }
         return false;
     }
-    if (!m_transport || m_previewing) return false;
+    if (!m_transport) return false;
     const auto it = m_editorSlots.find(entity);
     if (it != m_editorSlots.end() && it->second == slot) {
         m_lastAck.erase(entity);

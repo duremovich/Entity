@@ -106,6 +106,19 @@ public:
         }
     }
 
+    // Between these two the slots go to a guest: somebody who may only have what the
+    // others leave. `leave` slots stay for them, and nobody has to give one up.
+    void beginGuest(uint32_t leave) {
+        m_guest        = true;
+        m_leave        = leave;
+        m_guestRefused = false;
+    }
+    // False if it didn't get everything.
+    bool endGuest() {
+        m_guest = false;
+        return !m_guestRefused;
+    }
+
     uint32_t slotCount() const { return static_cast<uint32_t>(m_entries.size()); }
 
 private:
@@ -143,15 +156,27 @@ private:
     // list that isn't submitted yet, which the resize can't wait for.
     Entry* take(uint32_t width, uint32_t height) {
         Entry* pick = nullptr;
+        if (m_guest) {
+            uint32_t taken = 0;
+            for (const Entry& e : m_entries) taken += e.state != State::Free || e.used;
+            if (taken + m_leave >= m_capacity) {
+                m_guestRefused = true;
+                return nullptr;
+            }
+        }
         for (Entry& e : m_entries) {
             if (e.state == State::Free && !e.used && e.is(width, height)) pick = &e;
         }
-        if (!pick && m_entries.size() < m_capacity) {
+        if (!pick && m_entries.size() + (m_guest ? m_leave : 0) < m_capacity) {
             const uint32_t slot = m_backend.create(width, height);
             if (slot != kNone) {
                 m_entries.push_back({slot, width, height});
                 pick = &m_entries.back();
             }
+        }
+        if (!pick && m_guest) {
+            m_guestRefused = true;
+            return nullptr;
         }
         if (!pick) {
             for (Entry& e : m_entries) {
@@ -172,6 +197,9 @@ private:
     Backend&           m_backend;
     uint32_t           m_capacity;
     std::vector<Entry> m_entries;
+    bool               m_guest{false};
+    bool               m_guestRefused{false};
+    uint32_t           m_leave{0};
 };
 
 } // namespace entity

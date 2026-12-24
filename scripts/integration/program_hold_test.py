@@ -168,10 +168,10 @@ def part_preview() -> None:
     """The Preview window shows what the take will bring, and the outputs don't notice."""
     run([*looping(STILL, 1), on("SetClipOpacity", 1, opacity=0.5), wait(0.3),
          picture("before"),
-         HOLD, {"type": "ShowPreview"}, wait(0.5), preview("same"),
-         on("SetClipOpacity", 1, opacity=1.0), wait(0.5), preview("faded"),
+         HOLD, {"type": "ShowPreview"}, wait(1.2), preview("same"),
+         on("SetClipOpacity", 1, opacity=1.0), wait(1.2), preview("faded"),
          {"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
-         wait(0.7), preview("text"), picture("held"), *TAKE, picture("taken")])
+         wait(1.2), preview("text"), picture("held"), *TAKE, picture("taken")])
     check(shown("same") == shown("before"), "nothing changed: the preview is the program")
     check(shown("held") == shown("before"), "the outputs don't show the changes")
     check(shown("faded") != shown("before"), "the preview does")
@@ -179,12 +179,19 @@ def part_preview() -> None:
     # A new clip has a file to open, and the show goes on beneath it.
     run([*looping(MOVING), *PLAY, HOLD, *delete(),
          {"type": "ImportVideo", "filepath": STILL, "trackIndex": 0, "position": 0},
-         on("SetClipDuration", duration=1200), {"type": "ShowPreview"}, wait(1.0),
+         on("SetClipDuration", duration=1200), {"type": "ShowPreview"}, wait(1.5),
          preview("clip"), picture("moves_1"), wait(0.3), picture("moves_2"), *SOUND,
          *TAKE, picture("clip_taken")])
     check(shown("clip") == shown("clip_taken"), "also for a new clip")
     check(shown("moves_1") != shown("moves_2") and shown("clip") != shown("moves_1"),
           "while the held one plays on")
+    # More screens than there are targets for twice: those that have one go on.
+    run([*({"type": "AddScreen", "name": f"X{i}", "width": 16, "height": 16} for i in range(30)),
+         *looping(STILL, 1), wait(0.3), HOLD, {"type": "ShowPreview"}, wait(3.0), preview("many"),
+         on("SetClipOpacity", 1, opacity=0.5), wait(1.2), preview("many_faded"),
+         *TAKE, picture("many_taken")])
+    check(shown("many") != shown("many_faded") == shown("many_taken"),
+          "the preview goes on when the targets run short")
 
 
 globals()[f"part_{PART}"]()

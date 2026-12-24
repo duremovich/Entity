@@ -5924,7 +5924,12 @@ std::uint32_t Engine::previewSlot(entt::entity screen) {
     return compositor->previewSlot(static_cast<std::uint64_t>(screen));
 }
 
-int Engine::clipsPreviewedAsTheyWere() const {
+bool Engine::previewHasRoom() const {
+    auto* compositor = m_rendererService ? m_rendererService->getCompositorSystem() : nullptr;
+    return !compositor || compositor->previewHasRoom();
+}
+
+int Engine::clipsNotPreviewed() const {
     if (!m_held) return 0;
     const FrameNumber now = m_timeline->getCurrentFrame();
     int count = 0;
@@ -5933,7 +5938,11 @@ int Engine::clipsPreviewedAsTheyWere() const {
         const auto frame = m_timeAuthority->mediaFrameAt(e, clip, now, &m_registry);
         if (!frame) continue;
         const Clip& held = m_held->registry().get<Clip>(e);
-        if (held.filepath != clip.filepath ||
+        // Another slot: it was deleted and brought back.
+        const auto* document = m_registry.try_get<VideoTexture>(e);
+        const auto* program  = m_held->registry().try_get<VideoTexture>(e);
+        const bool sameSlot  = document && program && document->descriptorSlot == program->descriptorSlot;
+        if (!sameSlot || held.filepath != clip.filepath ||
             m_timeAuthority->mediaFrameAt(e, held, now, &m_held->registry()) != frame) {
             ++count;
         }
@@ -5951,7 +5960,7 @@ void Engine::publishPreview() {
     if (const bool on = m_held && asked; on != m_previewing) {
         m_previewing = on;
         if (m_held) playFrom(m_held.get());
-        std::lock_guard<std::mutex> lock(m_previewMutex);
+        std::lock_guard<LockableBase(std::mutex)> lock(m_previewMutex);
         m_previewScene.reset();
     }
     m_previewSkip = !m_previewSkip;  // half the frames will do
@@ -5963,33 +5972,27 @@ void Engine::publishPreview() {
     for (const auto& ce : next->scene.clipCatalog) {
         if (!m_held->plays(static_cast<entt::entity>(ce.entity))) next->newClips.insert(ce.entity);
     }
-    std::lock_guard<std::mutex> lock(m_previewMutex);
+    std::lock_guard<LockableBase(std::mutex)> lock(m_previewMutex);
     m_previewScene = std::move(next);
 }
 
 void Engine::drawPreview(std::chrono::nanoseconds work) {
-    using namespace std::chrono_literals;
-    // The program comes first. A frame that is late, or that had a lot to do, stops the
-    // preview for a while. Twice a second it gets its turn all the same, or the picture
-    // would stand still without a word.
-    const auto now        = std::chrono::steady_clock::now();
-    const double interval = std::chrono::duration<double, std::milli>(now - m_lastShowFrameAt).count();
-    m_lastShowFrameAt     = now;
-    if (m_usualShowMs <= 0.0 || interval > 1000.0) m_usualShowMs = std::min(interval, 1000.0 / 60.0);
-    if (work > 8ms || interval > 1.4 * m_usualShowMs) m_showLateAt = now;
-    m_usualShowMs += 0.02 * (interval - m_usualShowMs);
+    const auto now = std::chrono::steady_clock::now();
+    m_previewBrake.frame(now, work);
 
     std::shared_ptr<const PreviewScene> preview;
     {
-        std::lock_guard<std::mutex> lock(m_previewMutex);
+        std::lock_guard<LockableBase(std::mutex)> lock(m_previewMutex);
         preview = m_previewScene;
     }
     auto* compositor = m_rendererService ? m_rendererService->getCompositorSystem() : nullptr;
-    if (!preview || preview == m_previewDrawn || !compositor || !m_playbackPresenter) {
-        if (!preview) m_previewDrawn.reset();
+    if (!compositor || !m_playbackPresenter || preview == m_previewDrawn) return;
+    if (!preview) {
+        m_previewDrawn.reset();
+        compositor->clearPreview();
         return;
     }
-    if (now - m_showLateAt < 500ms && now - m_previewDrawnAt < 500ms) return;
+    if (!m_previewBrake.mayDraw(now)) return;
 
     ZoneScopedN("Engine::drawPreview");
     bus::RenderFrame rf;
@@ -6002,8 +6005,8 @@ void Engine::drawPreview(std::chrono::nanoseconds work) {
     }
     m_playbackPresenter->upload(uploads);
     compositor->updatePreview(rf);
-    m_previewDrawn   = std::move(preview);
-    m_previewDrawnAt = now;
+    m_previewDrawn = std::move(preview);
+    m_previewBrake.drawn(now);
 }
 
 void Engine::updateTake() {
@@ -6033,7 +6036,7 @@ void Engine::endHold() {
     m_timeline->releasePlayback();
     m_previewing = false;
     {
-        std::lock_guard<std::mutex> lock(m_previewMutex);
+        std::lock_guard<LockableBase(std::mutex)> lock(m_previewMutex);
         m_previewScene.reset();
     }
     showPreviewWindow(false);

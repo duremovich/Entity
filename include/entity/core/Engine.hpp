@@ -31,6 +31,8 @@ struct GLFWwindow;
 
 // Included for bus::SceneSnapshot cached in Engine (show thread).
 #include "entity/bus/Message.hpp"
+#include "entity/core/PreviewBrake.hpp"
+#include "entity/profile/Tracy.hpp"
 
 // Included for entity::plugin::SignalEmitPod used in postSignalEmit().
 #include "entity/plugin/PluginContext.hpp"
@@ -262,8 +264,10 @@ public:
     /** The picture of a screen after a take. Only made while somebody asks, so call it
      *  every frame. UINT32_MAX = not there yet, or nothing is held. */
     std::uint32_t previewSlot(entt::entity screen);
-    /** Clips whose change the preview can't show: they show the program's frame. */
-    int clipsPreviewedAsTheyWere() const;
+    /** False: the show leaves too few render targets for all of it. */
+    bool previewHasRoom() const;
+    /** Clips the preview gets wrong: they have one texture, and it is the program's. */
+    int clipsNotPreviewed() const;
     void showPreviewWindow(bool visible);
 
     /**
@@ -1266,16 +1270,15 @@ private:
     };
     void publishPreview();                        // editor
     void drawPreview(std::chrono::nanoseconds work);  // show; `work` of this frame so far, no waiting
-    std::mutex                                           m_previewMutex;
-    std::shared_ptr<const PreviewScene>                  m_previewScene;  // guarded by it
-    std::shared_ptr<const PreviewScene>                  m_previewDrawn;  // show thread
-    std::chrono::steady_clock::time_point                m_previewDrawnAt{};    // all show thread
-    std::chrono::steady_clock::time_point                m_showLateAt{};
-    std::chrono::steady_clock::time_point                m_lastShowFrameAt{};
-    double                                               m_usualShowMs{0.0};
+    TracyLockable(std::mutex, m_previewMutex);
+    std::shared_ptr<const PreviewScene> m_previewScene;  // guarded by it
+    // Show thread.
+    std::shared_ptr<const PreviewScene> m_previewDrawn;
+    PreviewBrake                        m_previewBrake;
+    // Editor.
     std::optional<std::chrono::steady_clock::time_point> m_previewAskedAt;
-    bool                                                 m_previewing{false};
-    bool                                                 m_previewSkip{false};
+    bool m_previewing{false};
+    bool m_previewSkip{false};
 
     void playFrom(HeldProgram* held);  // nullptr = the document
     void endHold();

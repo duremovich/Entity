@@ -130,12 +130,16 @@ Where this differs from the text above, this holds.
   is late or had much to do stops it for half a second. It uploads frames only for clips
   the held show doesn't have; the other textures are the show's. The scene goes through
   a shared pointer instead of the bus, which the show thread unpacks several times over.
+  It gets the render targets the show leaves, less 12, and the window says when that is
+  not enough. Two costs it can't avoid: effects run at the size of their source, so the
+  GPU does them again at half rate, and an effect used for the first time builds its
+  pipeline while the held show plays, not at the take.
   The Stage window still shows the program.
 
 Not there yet:
 
 - The preview shows a trimmed, moved or replaced clip with the picture it has on the
-  outputs, and says so.
+  outputs, and one that was deleted and brought back not at all. The window says so.
 - A playing clip that was trimmed, moved or given another file keeps its last picture
   after the take until its decoder has caught up (step 2).
 - The sound of a new clip starts a moment after the take: only its picture is waited for.

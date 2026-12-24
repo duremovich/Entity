@@ -13,6 +13,7 @@ add_executable(EntityMediaTests
     unit/EditorReadGateTests.cpp
     unit/TextureUploaderGenerationTests.cpp
     unit/UploadHeapBufferPoolTests.cpp
+    unit/PreviewBrakeTests.cpp
     unit/KeyframeRoundtripTests.cpp
     unit/KeyframeEasingTests.cpp
     unit/TimelineZoomLadderTests.cpp
