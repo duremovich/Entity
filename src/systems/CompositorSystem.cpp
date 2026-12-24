@@ -74,8 +74,17 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     // ------------------------------------------------------------------
     {
         ZoneScopedN("Compositor::pass1_generative");
+        // The opacity it is drawn with in PASS 2. The one in the layer's own
+        // snapshot is what is stored: keyframes and remote control replace it.
+        const auto isDrawn = [&rf](std::uint64_t entity) {
+            return std::any_of(rf.contentLayers.begin(), rf.contentLayers.end(),
+                               [&](const bus::ContentLayerSnapshot& cl) {
+                                   return cl.entity == entity &&
+                                          cl.opacity * cl.sectionFadeMultiplier > 0.0f;
+                               });
+        };
         for (const auto& gl : rf.generativeLayers) {
-            if (gl.opacity <= 0.0f) {
+            if (!isDrawn(gl.entity)) {
                 m_targets.keep(gl.entity);
                 setLayerSource(gl.entity, UINT32_MAX);  // not drawn this tick
                 continue;

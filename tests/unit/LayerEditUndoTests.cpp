@@ -229,7 +229,7 @@ TEST(EntityEdit, UndoTouchesOnlyWhatTheEditChanged) {
     }
     ASSERT_FALSE(edit.empty());
 
-    // Not on the undo stack: a gizmo turns the screen, the renderer moves its target.
+    // Not on the undo stack: a script turns the screen, the renderer moves its target.
     screen.rotation[1] = 90.0f;
     screen.renderTargetSlot = 7;
 

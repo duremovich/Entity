@@ -327,6 +327,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("SetClipOpacity", SetClipOpacityCommand::fromJson);
 
     // Remote-control patching commands (ADR-0028)
+    registerFactory("SetRemoteParam", SetRemoteParamCommand::fromJson);
     registerFactory("PatchLayerRemote",    PatchLayerRemoteCommand::fromJson);
     registerFactory("UnpatchLayerRemote",  UnpatchLayerRemoteCommand::fromJson);
     registerFactory("RenameRemotePatch",   RenameRemotePatchCommand::fromJson);

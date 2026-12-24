@@ -1022,6 +1022,24 @@ private:
     bool m_previousArmed{false};
 };
 
+/**
+ * A live value for a patched layer, like OSC sends to /entity/layer/<patchId>/<param>.
+ * JSON: { "type": "SetRemoteParam", "patchId": "title", "param": "opacity", "value": 1 }
+ */
+class SetRemoteParamCommand : public Command {
+public:
+    SetRemoteParamCommand(std::string patchId, std::string param, double value)
+        : m_patchId(std::move(patchId)), m_param(std::move(param)), m_value(value) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "SetRemoteParam"; }
+    nlohmann::json toJson() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+private:
+    std::string m_patchId;
+    std::string m_param;
+    double      m_value;
+};
+
 class RenameTrackCommand : public UndoableCommand {
 public:
     RenameTrackCommand(int trackIndex, std::string newName)

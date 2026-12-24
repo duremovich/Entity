@@ -44,4 +44,11 @@ of components to copy, and each list had forgotten different ones.
   away and came back. The presenter does it by texture slot and generation.
 - Parked ids add up until the project is closed. They are empty entities, one
   per removed layer or effect.
-- Creating layers and importing media are still not undoable.
+- Creating a layer is undone by parking it, too (#139): `CreateLayersCommand` for
+  every command that puts layers on the timeline. Undoing an import also takes the
+  track and the timeline length it added.
+- Widgets that write straight into a component become `EditPropertiesCommand`: one
+  step per drag, holding only the fields that changed. A new field that the
+  Properties window edits belongs in `EntityEdit.hpp`.
+- Not on the undo stack: adding and removing screens, props and projectors, and
+  calibration.

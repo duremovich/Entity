@@ -98,6 +98,19 @@ bool RemoteControlStore::setEngagedById(std::string_view patchId, bool e) {
     return true;
 }
 
+bool RemoteControlStore::setByName(std::string_view patchId, std::string_view param,
+                                   double value) {
+    const float f = static_cast<float>(value);
+    if (param == "opacity")  return setParamById(patchId, RemoteParam::Opacity,  f);
+    if (param == "pos/x")    return setParamById(patchId, RemoteParam::PosX,     f);
+    if (param == "pos/y")    return setParamById(patchId, RemoteParam::PosY,     f);
+    if (param == "scale/x")  return setParamById(patchId, RemoteParam::ScaleX,   f);
+    if (param == "scale/y")  return setParamById(patchId, RemoteParam::ScaleY,   f);
+    if (param == "rotation") return setParamById(patchId, RemoteParam::Rotation, f);
+    if (param == "remote")   return setEngagedById(patchId, value != 0.0);
+    return false;
+}
+
 bool RemoteControlStore::setTextById(std::string_view patchId,
                                      std::string_view text) {
     // Network text (OSC string args) is not guaranteed to be UTF-8. It is

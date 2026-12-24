@@ -204,6 +204,7 @@ entity_add_integration_test(undo_managed_media  undo_managed_media.json)
 entity_add_integration_test(undo_create_layers  undo_create_layers.json)
 # Solid layer golden — PASS 1 Kind::Solid fill through the PASS 2 blit.
 entity_add_integration_test(solid_layer_create solid_layer_create.json)
+entity_add_integration_test(remote_fades_in    remote_fades_in.json)
 # Alpha / layer order / effect input decoding. Several captures share one golden
 # on purpose: they are different routes to the same picture.
 entity_add_integration_test(layer_alpha_solid     layer_alpha_solid.json)

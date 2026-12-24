@@ -5619,6 +5619,24 @@ CommandPtr AssertClipFadeMultiplierCommand::fromJson(const nlohmann::json& j) {
                                                               expected, tolerance);
 }
 
+bool SetRemoteParamCommand::execute(Engine& engine) {
+    auto* store = engine.getRemoteControlStore();
+    if (store && store->setByName(m_patchId, m_param, m_value)) return true;
+    std::cerr << "[SetRemoteParam] no layer '" << m_patchId << "' or no parameter '" << m_param
+              << "'" << std::endl;
+    return false;
+}
+
+nlohmann::json SetRemoteParamCommand::toJson() const {
+    return {{"type", "SetRemoteParam"}, {"patchId", m_patchId}, {"param", m_param}, {"value", m_value}};
+}
+
+CommandPtr SetRemoteParamCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<SetRemoteParamCommand>(j.value("patchId", std::string{}),
+                                                   j.value("param", std::string{}),
+                                                   j.value("value", 0.0));
+}
+
 // ============================================================================
 // AssertRemoteRenderOpacityCommand (ADR-0028 Phase 9)
 // ============================================================================

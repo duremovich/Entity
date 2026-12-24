@@ -1,0 +1,21 @@
+{
+    "version": 1,
+    "description": "A generative layer parked at opacity 0 shows when remote control brings it up (ADR-0028). PASS 1 used to skip it by its stored opacity. Same golden as solid_layer_create: a red solid on a 64x64 screen, compose slot 1.",
+    "commands": [
+        {"type": "AddScreen", "name": "SolidScreen", "width": 64, "height": 64},
+        {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 0, "duration": 300},
+        {"type": "SetSolidColor", "trackIndex": 0, "clipIndex": 0, "r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0},
+        {"type": "PatchLayerRemote", "trackIndex": 0, "layerIndex": 0, "patchId": "title"},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "SetClipOpacity", "trackIndex": 0, "clipIndex": 0, "opacity": 0.0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AssertRemoteRenderOpacity", "patchId": "title", "expected": 0.0},
+        {"type": "SetRemoteParam", "patchId": "title", "param": "opacity", "value": 1.0},
+        {"type": "SetRemoteParam", "patchId": "title", "param": "remote", "value": 1.0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "AssertRemoteRenderOpacity", "patchId": "title", "expected": 1.0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/remote_fades_in/screen.hash", "goldenFilepath": "tests/goldens/solid_layer/solid_red_screen.hash", "composeSlot": 1},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "Exit"}
+    ]
+}

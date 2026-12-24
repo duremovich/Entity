@@ -37,24 +37,20 @@ that have moved on.
 | 0025 | [Timeline clock — separate rate authority from position authority](0025-clock-rate-vs-position-authority.md) | Accepted | 2026-05-21 |
 | 0026 | [Seek-sync preroll gate — hold playhead until all decoders reach the target frame](0026-seek-sync-preroll-gate.md) | Accepted | 2026-05-22 |
 | 0027 | [Signal Output Layer — timeline-driven OSC/plugin event dispatch](0027-signal-output-layer.md) | Accepted | 2026-06-02 |
+| 0028 | [Live remote control of layers — a value store beside the timeline](0028-remote-control-plane.md) | Accepted | 2026-07 (written 2026-12-23) |
 | 0029 | [Precomps — nested timeline containers via shadow-entity instancing](0029-precomps-shadow-entity-instancing.md) | Proposed | 2026-07-11 |
 | 0030 | [Undo identifies layers by entity id; removed layers are parked](0030-undo-by-entity-identity.md) | Accepted | 2026-12-23 |
 
-### Known gaps in the series (as of 2026-07-11)
+### Versions
 
-- **ADR-0028 is referenced by 40+ code sites but does not exist.** The
-  RemotePatch remote-control plane (RemoteControlStore, per-layer
-  patching, plugin API v2 `setRemoteParam`, schema v27) shipped without
-  its ADR being written. Tracked in issue #96.
-- **Project schema versions:** ADR coverage ends at v26 (ADR-0027).
-  v27 (RemotePatch persistence) and v28 (TrackUiState / hideShyTracks /
-  editorLayout embed) are documented only in the changelog comment block
-  in `include/entity/project/ProjectSerializer.hpp` — treat that header
-  as the schema's source of truth.
-- **Plugin API versions:** 0 → 1 (`drainSignalEmits`) is documented in
-  ADR-0027; 1 → 2 (`setRemoteParam` / `setRemoteParamString`) awaits
-  ADR-0028. Current version constant: `plugin-api/.../Plugin.hpp`
-  `PLUGIN_API_VERSION`.
+- **Project schema:** the changelog comment in
+  `include/entity/project/ProjectSerializer.hpp` is the source of truth. Most
+  versions have an ADR behind them; v28 (track names, shy tracks, embedded editor
+  layout) and v30 to v31 are described only there. v29 is in ADR-0019, v32 in
+  ADR-0011.
+- **Plugin API** (`PLUGIN_API_VERSION` in `plugin-api/.../Plugin.hpp`): 0 → 1
+  `drainSignalEmits`, ADR-0027; 1 → 2 `setRemoteParam` and
+  `setRemoteParamString`, ADR-0028.
 
 ### A note on "Context source" links
 

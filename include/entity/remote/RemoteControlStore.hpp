@@ -63,6 +63,9 @@ public:
     // --- any thread: live plane (by id) ---
     bool setParamById(std::string_view patchId, RemoteParam p, float value);
     bool setEngagedById(std::string_view patchId, bool engaged);
+    /** `param` as in the OSC address: "opacity", "pos/x", "pos/y", "scale/x",
+     *  "scale/y", "rotation", or "remote" to engage (anything but 0). */
+    bool setByName(std::string_view patchId, std::string_view param, double value);
     bool setTextById(std::string_view patchId, std::string_view text);
 
     // --- show thread: render-rate reads (slot-indexed) ---

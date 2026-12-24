@@ -76,7 +76,7 @@ template <> struct EditableFields<Projector> {
 /**
  * What a direct edit of one entity's components changed, field by field. Undo
  * touches only those fields: the rest of the component may have changed since by
- * something that isn't on the undo stack (a gizmo, a projector calibration).
+ * something that isn't on the undo stack (a script, a projector calibration).
  */
 class EntityEdit {
 public:
