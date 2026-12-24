@@ -4,6 +4,7 @@
 #include "entity/components/AudioSource.hpp"
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
+#include "entity/components/ContentRouting.hpp"
 #include "entity/components/ContentRoutingRef.hpp"
 #include "entity/components/Effect.hpp"
 #include "entity/components/EffectAnimatedParameters.hpp"
@@ -57,8 +58,10 @@ using Copied = entt::type_list<
     TextLayerState, SolidLayerState, PrecompInstance, PrecompShadow, ObjectAnimationLayer,
     ObjectAnimationOutput, SignalLayer>;
 
-// Clip is copied by hand, its open decoder is in HeldMedia, the rest is for the editor.
-using LeftOut = entt::type_list<Clip, ClipDecodeState, LayerTrackUiState, ScaleLock, ParkedEntity>;
+// Clip is copied by hand, its open decoder is in HeldMedia, the rest is for the editor
+// (ContentRouting: the loader's copy, playback reads the asset).
+using LeftOut = entt::type_list<Clip, ClipDecodeState, ContentRouting, LayerTrackUiState,
+                                ScaleLock, ParkedEntity>;
 
 template <typename... C>
 bool isOneOf(const entt::type_info& type, entt::type_list<C...>) {

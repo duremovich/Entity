@@ -56,7 +56,7 @@ def run(commands: list) -> str:
     if proc.returncode != 0:
         print("\n".join((proc.stdout + proc.stderr).splitlines()[-80:]))
         sys.exit(f"FAIL: the editor returned {proc.returncode}")
-    return proc.stdout
+    return proc.stdout + proc.stderr
 
 
 def check(condition: bool, what: str) -> None:
@@ -129,9 +129,10 @@ def part_media() -> None:
          # Another project ends the hold.
          {"type": "SaveProject", "filepath": (WORK / "show.entity").as_posix()}, HOLD,
          {"type": "LoadProject", "filepath": (WORK / "show.entity").as_posix()}, wait(0.5),
-         {"type": "AssertProgramHeld", "held": False}, picture("loaded"),
+         {"type": "AssertProgramHeld", "held": False}, picture("loaded"), HOLD, *TAKE,
          wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 2}])
     check(shown("faded") == shown("before"), "a fader waits")
+    check("component not covered" not in log, "nothing is left out of the copy")
     check(shown("swapped") == shown("before"), "other media waits")
     check(shown("taken") != shown("before"), "the take shows it")
     first_hold = log[log.index("[Program] held"):log.index("[Program] taken")]

@@ -14,7 +14,13 @@ int RemoteControlStore::allocateSlot(const std::string& patchId) {
     if (patchId.empty()) return -1;
     std::lock_guard<std::mutex> lock(m_idMutex);
     if (const int slot = findSlotLocked(patchId); slot >= 0) {
-        return m_heldFrees.erase(slot) ? slot : -1;
+        if (m_heldFrees.erase(slot) == 0) return -1;
+        // Taken over: this is its name now, any other one goes at the take.
+        for (const auto& [id, s] : m_idToSlot) {
+            if (s == slot && id != patchId) m_heldIds.insert(id);
+        }
+        m_heldIds.erase(patchId);
+        return slot;
     }
     for (int i = 0; i < kMaxRemotePatches; ++i) {
         Slot& s = m_slots[static_cast<std::size_t>(i)];

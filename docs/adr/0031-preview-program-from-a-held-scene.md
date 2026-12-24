@@ -131,6 +131,7 @@ Not there yet:
 - A playing clip that was trimmed, moved or given another file keeps its last picture
   after the take until its decoder has caught up (step 2).
 - The sound of a new clip starts a moment after the take: only its picture is waited for.
-- Restore Original and an import that replaces a file the held show plays are refused.
+- Restore Original is refused for a file the held show plays. An import that should
+  replace such a file is linked from where it lies instead.
 - No Drop button: undo, then take.
 - Content routings are not held, like the rest of the stage.

@@ -3,6 +3,7 @@
 #include "entity/bus/Serialization.hpp"
 #include "entity/components/AnimatedProperties.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
+#include "entity/components/ContentRouting.hpp"
 #include "entity/components/Effect.hpp"
 #include "entity/components/EffectChain.hpp"
 #include "entity/components/GenerativeLayer.hpp"
@@ -191,6 +192,7 @@ TEST_F(HeldProgramTest, TakeHandsTheBreakStateBack) {
 TEST_F(HeldProgramTest, AForgottenComponentIsReported) {
     struct SomethingNew { int x{0}; };
     const auto e = clip(0, 100, 0, 1);
+    doc.emplace<ContentRouting>(e);  // as after loading a project
     EXPECT_TRUE(HeldProgram(doc, nullptr).forgottenComponents(doc).empty());
     doc.emplace<SomethingNew>(e);
     EXPECT_EQ(HeldProgram(doc, nullptr).forgottenComponents(doc).size(), 1u);
@@ -205,6 +207,21 @@ TEST_F(HeldProgramTest, ASlotThatComesLateStillArrives) {
     held.giveSlot(screen, 9, 5);
     EXPECT_EQ(held.registry().get<VideoTexture>(e).descriptorSlot, 7u);
     EXPECT_EQ(held.registry().get<VideoTexture>(e).generation, 3u);
+}
+
+TEST(HeldRemoteSlots, ASlotTakenOverByItsOldNameKeepsThat) {
+    remote::RemoteControlStore store;
+    const auto works = [&](const char* id) {
+        return store.setParamById(id, remote::RemoteParam::Opacity, 0.5f);
+    };
+    const int slot = store.allocateSlot("a");
+    store.holdFrees(true);
+    ASSERT_TRUE(store.renameSlot(slot, "b"));
+    store.freeSlot(slot);
+    ASSERT_EQ(store.allocateSlot("a"), slot);
+    store.holdFrees(false);
+    EXPECT_TRUE(works("a"));
+    EXPECT_FALSE(works("b"));
 }
 
 TEST(HeldRemoteSlots, KeepTheirOldNameUntilTheTake) {
