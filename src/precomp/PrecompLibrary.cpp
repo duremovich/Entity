@@ -90,6 +90,7 @@ std::unique_ptr<PrecompDefinition> PrecompLibrary::take(const std::string& id) {
     const auto it = std::find_if(m_definitions.begin(), m_definitions.end(),
                                  [&](const auto& def) { return def->id == id; });
     if (it == m_definitions.end()) return nullptr;
+    if (m_removing) m_removing(id);
     auto def = std::move(*it);
     m_definitions.erase(it);
     return def;

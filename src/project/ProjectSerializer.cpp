@@ -1789,8 +1789,10 @@ static void loadTracks(const json& tracksJson, Timeline& timeline,
                                                            FrameNumber{0});
                             pre.leadFrames = std::max(ps.value("leadFrames", FrameNumber{0}),
                                                       FrameNumber{0});
-                            pre.speed        = ps.value("speed", 1.0);
-                            pre.playbackMode = static_cast<PlaybackMode>(ps.value("playbackMode", 0));
+                            pre.speed = std::clamp(ps.value("speed", 1.0), 0.01, 100.0);
+                            pre.playbackMode = static_cast<PlaybackMode>(
+                                std::clamp(ps.value("playbackMode", 0), 0,
+                                           static_cast<int>(PlaybackMode::PingPong)));
                         }
                     } else {
                         // Muncher or unrecognised sub-kind — emplace Muncher state

@@ -4,6 +4,7 @@
 #include "entity/components/GenerativeLayer.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/MediaLayer.hpp"
+#include "entity/components/SolidLayerState.hpp"
 #include "entity/components/TextLayerState.hpp"
 #include "entity/components/Transform.hpp"
 #include "entity/components/VideoTexture.hpp"
@@ -639,6 +640,34 @@ TEST_F(PlaybackTimeAuthorityTest, PlayRightAfterThePark_KeepsLaterBreaks) {
     timeline.parkAtBreak(120);
     sched.tick(0.016);
     EXPECT_TRUE(timeline.sectionAtBreak());
+}
+
+// While the editor is stalled the show thread plays on with its last snapshot. A
+// layer that starts then has to be in it.
+TEST_F(PlaybackTimeAuthorityTest, AGenerativeLayerStartsDuringAStall) {
+    timeline.setFrameRate(30.0);
+    const auto e = registry.create();
+    auto& lay = registry.emplace<Layer>(e);
+    lay.kind       = Layer::Kind::Generative;
+    lay.startFrame = 50;
+    lay.duration   = 100;
+    registry.emplace<MediaLayer>(e);
+    registry.emplace<Transform>(e);
+    registry.emplace<GenerativeLayer>(e);
+    registry.emplace<SolidLayerState>(e);
+
+    bus::SceneSnapshot scene;
+    auth.buildSceneSnapshot(scene);
+    bus::RenderFrame frame;
+    auth.buildRenderFrame(frame, scene);
+    EXPECT_TRUE(frame.generativeLayers.empty());
+    timeline.seekToFrame(60);
+    auth.buildRenderFrame(frame, scene);
+    EXPECT_EQ(frame.generativeLayers.size(), 1u);
+    EXPECT_EQ(frame.contentLayers.size(), 1u);
+    timeline.seekToFrame(150);
+    auth.buildRenderFrame(frame, scene);
+    EXPECT_TRUE(frame.contentLayers.empty());
 }
 
 // MediaLayer::visible (#116): a hidden layer is left out of the draw list, but

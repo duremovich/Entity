@@ -117,6 +117,11 @@ void PropertyWindow::setTimeline(Timeline* timeline) {
     m_timeline = timeline;
 }
 
+void PropertyWindow::discardEdit() {
+    m_edit = {};
+    m_durationBefore.reset();
+}
+
 void PropertyWindow::render() {
     if (!m_timeline) {
         ImGui::Text("No timeline available");
@@ -180,13 +185,20 @@ void PropertyWindow::enqueue(CommandPtr command) {
 
 void PropertyWindow::commitEdit() {
     if (!m_dispatcher) return;
+    // Said outright: a script command that switches tabs gets here too.
+    const auto send = [this](CommandPtr command) {
+        if (m_engine && m_timeline != m_engine->getTimeline()) {
+            command->setPrecomp(m_engine->openPrecomp());
+        }
+        m_dispatcher->enqueue(std::move(command));
+    };
     if (!m_edit.empty()) {
-        m_dispatcher->enqueue(std::make_unique<EditPropertiesCommand>(m_edited, std::move(m_edit)));
+        send(std::make_unique<EditPropertiesCommand>(m_edited, std::move(m_edit)));
     }
     if (m_durationBefore && *m_durationBefore != m_timeline->getDuration()) {
         auto command = std::make_unique<SetTimelineDurationCommand>(m_timeline->getDuration());
         command->setPreviousDuration(*m_durationBefore);
-        m_dispatcher->enqueue(std::move(command));
+        send(std::move(command));
     }
     m_edit = {};
     m_durationBefore.reset();
@@ -884,7 +896,8 @@ void PropertyWindow::renderPlaybackSection() {
     // Section behavior policy. Normal: clip continues per its PlaybackMode
     // at section breaks (Loop / PingPong wraparound keeps cycling while the
     // playhead is parked). Locked: clip freezes with the playhead at any
-    // break, regardless of PlaybackMode.
+    // break, regardless of PlaybackMode. A precomp stands still with its instance.
+    if (m_timeline->getRegistry().all_of<PrecompMember>(selectedClip)) return;
     ImGui::Spacing();
     ImGui::Text("Section Behavior");
     if (ImGui::IsItemHovered()) {

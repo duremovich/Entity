@@ -165,7 +165,7 @@ public:
 
     /** Show a precomp's timeline in the Timeline window; "" = the main one. */
     void openPrecompTab(const std::string& id);
-    void closePrecompTab(const std::string& id);
+    void closePrecompTab(std::string id);  // a copy: callers pass an entry of the list
     const std::string& openPrecomp() const { return m_openPrecomp; }
     const std::vector<std::string>& precompTabs() const { return m_precompTabs; }
 

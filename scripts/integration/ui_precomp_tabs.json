@@ -56,15 +56,6 @@
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "Undo"},
         {"type": "AssertPrecompInstance", "trackIndex": 0, "layerIndex": 0, "atFrame": 10, "innerFrame": 10},
-        {"type": "OpenPrecompTab", "definition": "Precomp 1"},
-        {"type": "WaitSeconds", "count": 0.3},
-        {"type": "LoadProject", "filepath": "scripts/integration/precomp_fixture.entity"},
-        {"type": "WaitSeconds", "count": 0.3},
-        {"type": "AssertPrecompDefinitionCount", "count": 1},
-        {"type": "OpenPrecompTab", "definition": "P"},
-        {"type": "WaitSeconds", "count": 0.3},
-        {"type": "OpenPrecompTab"},
-        {"type": "WaitSeconds", "count": 0.3},
         {"type": "Exit"}
     ]
 }

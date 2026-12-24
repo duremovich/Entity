@@ -334,7 +334,8 @@ private:
     // Editor thread.
     std::string m_openPrecomp;
     std::function<void()> m_notInPrecomp;
-    std::string m_runningPrecomp;  // of the command that is executing
+    bool        m_commandRunning{false};
+    std::string m_runningPrecomp;  // that command's; empty = the main timeline
 
     std::deque<std::unique_ptr<UndoableCommand>> m_undoStack;
     std::deque<std::unique_ptr<UndoableCommand>> m_redoStack;

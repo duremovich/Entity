@@ -1,6 +1,6 @@
 {
     "version": 1,
-    "description": "A section break stops the main timeline; a precomp on it stops with it and goes on after GO (ADR-0029).",
+    "description": "A section break stops the main timeline; a precomp on it stops with it and goes on after GO (ADR-0029). Checks the playhead and the inner frame that follows from it, not the picture.",
     "commands": [
         {"type": "CreatePrecompDefinition", "name": "P", "width": 64, "height": 64, "frameRate": 30, "durationFrames": 16},
         {"type": "ImportVideo", "precomp": "P", "filepath": "test_media/gradient_seq/frame_000.png", "trackIndex": 0, "position": 0},

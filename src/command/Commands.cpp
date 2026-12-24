@@ -17,6 +17,7 @@
 #include "entity/components/ScaleLock.hpp"
 #include "entity/components/Clip.hpp"
 #include "entity/components/ClipDecodeState.hpp"
+#include "entity/components/Precomp.hpp"
 #include "entity/components/VideoTexture.hpp"
 #include "entity/components/FrameBuffer.hpp"
 #include "entity/components/ContentRouting.hpp"
@@ -165,8 +166,10 @@ entt::entity targetOrSelection(Engine& engine, const std::optional<uint32_t>& en
 // Transport Commands
 // ============================================================================
 
+// Never editTimeline(): the show thread runs these while the editor is stalled, maybe in
+// the middle of a command for a precomp.
 bool PlayCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.editTimeline()) {
+    if (auto* timeline = engine.getTimeline()) {
         timeline->play();
         return true;
     }
@@ -179,7 +182,7 @@ CommandPtr PlayCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool PauseCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.editTimeline()) {
+    if (auto* timeline = engine.getTimeline()) {
         timeline->pause();
         return true;
     }
@@ -192,7 +195,7 @@ CommandPtr PauseCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool TogglePlayPauseCommand::execute(Engine& engine) {
-    auto* timeline = engine.editTimeline();
+    auto* timeline = engine.getTimeline();
     if (!timeline) return false;
 
     if (timeline->getPlaybackState() == PlaybackState::Playing) {
@@ -209,7 +212,7 @@ CommandPtr TogglePlayPauseCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SeekCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.editTimeline()) {
+    if (auto* timeline = engine.getTimeline()) {
         timeline->seek(m_time);
         engine.requestSignalReset();
         return true;
@@ -227,7 +230,7 @@ CommandPtr SeekCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SeekToFrameCommand::execute(Engine& engine) {
-    auto* timeline = engine.editTimeline();
+    auto* timeline = engine.getTimeline();
     if (!timeline) return false;
     timeline->seekToFrame(m_frame);
     engine.requestSignalReset();
@@ -8231,8 +8234,10 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     // Hand the freshly-opened decoder to ClipDecodeState. The old
     // ClipDecodeState's decoder is destroyed by emplace_or_replace —
     // safe because the DecodeWorker holds its own decoder, not this one.
-    auto& state = reg.emplace_or_replace<ClipDecodeState>(clipEnt);
-    state.decoder = std::move(newDecoder);
+    // What is in a precomp doesn't play itself; its copies open the file.
+    if (!reg.all_of<PrecompMember>(clipEnt)) {
+        reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
+    }
 
     // Mark loaded so DecodeSystem creates a fresh worker next tick
     // (which will spin up its own decoder against the new filepath).
@@ -8301,8 +8306,9 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     clip->decoding         = false;
 
     if (reopenOk) {
-        auto& state = reg.emplace_or_replace<ClipDecodeState>(clipEnt);
-        state.decoder = std::move(newDecoder);
+        if (!reg.all_of<PrecompMember>(clipEnt)) {
+            reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
+        }
         clip->loaded = true;
         if (auto* vt = reg.try_get<VideoTexture>(clipEnt)) {
             vt->width        = clip->width;

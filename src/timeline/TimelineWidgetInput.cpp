@@ -1854,7 +1854,8 @@ void TimelineWidget::handleContextMenus() {
             // Route to... submenu — all routing kinds (Direct / Tiled /
             // FeedMap). Auto-direct entries first (one per Screen), then
             // user-created. ASCII kind badges per ImGui font constraint.
-            const bool canRoute = isClipKind && hasIdx;
+            const bool inPrecomp = registry.all_of<PrecompMember>(m_rightClickedClip);
+            const bool canRoute  = isClipKind && hasIdx && !inPrecomp;
             if (canRoute && ImGui::BeginMenu("Route to...")) {
                 const auto* currentRef = registry.try_get<ContentRoutingRef>(m_rightClickedClip);
                 const entt::entity currentAsset = currentRef ? currentRef->asset : entt::null;
@@ -1967,7 +1968,7 @@ void TimelineWidget::handleContextMenus() {
             // Remote Control patch/unpatch — content layers only (not OA,
             // not Signal). These are document edits, so they need hasIdx.
             {
-                const bool canPatch = hasIdx &&
+                const bool canPatch = hasIdx && !inPrecomp &&
                     registry.all_of<Layer>(m_rightClickedClip) &&
                     !registry.all_of<ObjectAnimationLayer>(m_rightClickedClip) &&
                     !registry.all_of<SignalLayer>(m_rightClickedClip);

@@ -5,6 +5,7 @@
 #include <entt/entt.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -83,6 +84,11 @@ public:
     /** By id, or by name (the first one) for scripts. */
     PrecompDefinition* find(const std::string& idOrName);
 
+    /** Called before a definition goes, for whoever shows its timeline. */
+    void setRemovingCallback(std::function<void(const std::string& id)> callback) {
+        m_removing = std::move(callback);
+    }
+
     /** Take a definition out, with its layers, and put it back (undo). */
     std::unique_ptr<PrecompDefinition> take(const std::string& id);
     void put(std::unique_ptr<PrecompDefinition> definition);
@@ -100,6 +106,7 @@ private:
     std::string generateId() const;
 
     entt::registry& m_registry;
+    std::function<void(const std::string&)> m_removing;
     std::vector<std::unique_ptr<PrecompDefinition>> m_definitions;
 };
 

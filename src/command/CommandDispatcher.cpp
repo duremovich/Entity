@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <utility>
 #include <filesystem>
 #include <string_view>
 #include <unordered_set>
@@ -48,6 +49,14 @@ bool CommandDispatcher::worksInPrecomp(const Command& command) {
 
 bool CommandDispatcher::runOnItsTimeline(Engine& engine, Command& command,
                                          const std::function<bool()>& run) {
+    // Also around commands for the main timeline: what they enqueue is theirs, not
+    // for the tab that is open. Undo runs inside a command.
+    struct Scope {
+        CommandDispatcher& d;
+        const bool         wasRunning = std::exchange(d.m_commandRunning, true);
+        const std::string  before     = std::exchange(d.m_runningPrecomp, std::string{});
+        ~Scope() { d.m_commandRunning = wasRunning; d.m_runningPrecomp = before; }
+    } scope{*this};
     if (command.precomp().empty()) return run();
     auto* library = engine.getPrecompLibrary();
     auto* def = library ? library->find(command.precomp()) : nullptr;
@@ -58,11 +67,10 @@ bool CommandDispatcher::runOnItsTimeline(Engine& engine, Command& command,
         return false;
     }
     command.setPrecomp(def->id);  // a rename must not redirect undo
-    struct Scope {
+    struct Edited {
         Engine& engine;
-        std::string& running;
-        ~Scope() { engine.setEditedPrecomp(nullptr); running.clear(); }
-    } scope{engine, m_runningPrecomp};
+        ~Edited() { engine.setEditedPrecomp(nullptr); }
+    } edited{engine};
     engine.setEditedPrecomp(def);
     m_runningPrecomp = def->id;
     const bool ok = run();
@@ -77,14 +85,15 @@ void CommandDispatcher::enqueue(CommandPtr command) {
     static const std::unordered_set<std::string_view> kMainOnly{
         "AddSectionBreak", "AddCueAt", "CreateObjectAnimationLayer", "CreateMuncherLayer",
         "CreateTextLayer", "CreateSolidLayer", "CreateSignalLayer", "CreateClipLayer",
-        "CreatePrecompInstance"};
-    if (!m_openPrecomp.empty() && m_runningPrecomp.empty() &&
+        "CreatePrecompInstance", "SetClipTargetScreen", "SetContentRouting", "PatchLayerRemote",
+        "UnpatchLayerRemote", "SetClipSectionBehavior"};
+    if (!m_openPrecomp.empty() && !m_commandRunning &&
         kMainOnly.contains(command->getTypeName())) {
         if (m_notInPrecomp) m_notInPrecomp();
         return;
     }
     // A command that a command makes stays on the same timeline.
-    const std::string& precomp = !m_runningPrecomp.empty() ? m_runningPrecomp : m_openPrecomp;
+    const std::string& precomp = m_commandRunning ? m_runningPrecomp : m_openPrecomp;
     if (!precomp.empty() && command->precomp().empty() && worksInPrecomp(*command)) {
         command->setPrecomp(precomp);
     }

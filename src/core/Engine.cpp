@@ -304,6 +304,10 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // Precomp definition library (ADR-0029). Definition Timelines share
     // m_registry and are never handed to playback systems.
     m_precompLibrary = std::make_unique<PrecompLibrary>(m_registry);
+    m_precompLibrary->setRemovingCallback([this](const std::string& id) {
+        if (id == m_openPrecomp && m_propertyWindow) m_propertyWindow->discardEdit();
+        closePrecompTab(id);
+    });
     m_commandDispatcher->setNotInPrecompCallback([this] {
         m_notices.post(NoticeCenter::Severity::Info, NoticeCenter::Presentation::Toast,
                        "Not in a precomp",
@@ -4662,7 +4666,7 @@ void Engine::openPrecompTab(const std::string& id) {
     }
 }
 
-void Engine::closePrecompTab(const std::string& id) {
+void Engine::closePrecompTab(std::string id) {
     if (id == m_openPrecomp) openPrecompTab({});
     std::erase(m_precompTabs, id);
     if (m_timelineWindow) m_timelineWindow->dropPrecompWidget(id);

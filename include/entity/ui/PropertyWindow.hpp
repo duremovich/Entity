@@ -63,6 +63,8 @@ public:
 
     /** The timeline whose selection is shown: the main one, or an open precomp's. */
     void setTimeline(Timeline* timeline);
+    /** Forget an unfinished edit: what it is about is being deleted. */
+    void discardEdit();
     const char* getName() const override { return "Properties"; }
 
     ImGuiWindowFlags getWindowFlags() const override {

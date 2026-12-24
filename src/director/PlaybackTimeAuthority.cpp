@@ -905,25 +905,14 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
             out.objectAnimationLayers.push_back(std::move(oas));
     }
 
-    // Generative layer catalog — Muncher and (eventually) other procedural
-    // kinds. Filter to currently-active timeline frames here so the show
-    // thread doesn't need to re-check start/duration. ADR-0014: editor
-    // thread is the sole reader of GenerativeLayer / MunchersGameState.
+    // Generative layer catalog, precomp instances included. All of them, like the
+    // clips: while the editor is stalled the playhead can get to one that wasn't
+    // active yet. buildRenderFrame leaves out what isn't active.
+    // ADR-0014: editor thread is the sole reader of GenerativeLayer /
+    // MunchersGameState.
     out.generativeLayers.clear();
     for (auto [entity, layer, gen] :
             m_registry.view<Layer, GenerativeLayer>().each()) {
-        // Active window extended by sectionFadeTailFrames the same way
-        // isClipActiveAtFrame does for Clips. With Fix 1 this returns >= 1
-        // for any layer whose end aligns with a break, so trailing-edge
-        // generatives stay in the snapshot during the at-break park (and
-        // through any post-end fade-out tail). Without this a Text or
-        // Muncher layer ending on a break would drop the moment the
-        // playhead reached the break — same bug as Fix 1, same fix.
-        const FrameNumber layerEnd   = layer.startFrame + layer.duration;
-        const FrameNumber tailFrames = sectionFadeTailFrames(layerEnd);
-        if (currentFrameForOA < layer.startFrame ||
-            currentFrameForOA >= layerEnd + tailFrames) continue;
-
         bus::GenerativeLayerSnapshot snap;
         snap.entity       = static_cast<std::uint64_t>(entity);
         snap.targetScreen = resolveTargetScreen(m_registry, entity, gen.targetScreen);

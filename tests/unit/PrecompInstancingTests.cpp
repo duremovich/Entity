@@ -2,6 +2,8 @@
 // show side draws from them. No Engine, no GPU.
 
 #include "entity/bus/Serialization.hpp"
+#include "entity/command/CommandDispatcher.hpp"
+#include "entity/command/Commands.hpp"
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
 #include "entity/components/Precomp.hpp"
@@ -283,6 +285,26 @@ TEST_F(PrecompInstancingTest, SplitHalvesPlayOnAsOne) {
         main.parkLayer(a);
         main.parkLayer(b);
     }
+}
+
+// Track and clip numbers from a precomp's tab must not land on the main timeline.
+TEST(PrecompCommandRules, TheTabRefusesWhatOnlyTheMainTimelineHas) {
+    CommandDispatcher dispatcher;
+    int refused = 0;
+    dispatcher.setNotInPrecompCallback([&] { ++refused; });
+    dispatcher.setOpenPrecomp("precomp-1");
+    dispatcher.enqueue(std::make_unique<SetClipTargetScreenCommand>(0, 0, "Screen B"));
+    dispatcher.enqueue(std::make_unique<PatchLayerRemoteCommand>(0, 0));
+    dispatcher.enqueue(std::make_unique<UnpatchLayerRemoteCommand>(0, 0));
+    dispatcher.enqueue(
+        std::make_unique<SetClipSectionBehaviorCommand>(0, 0, SectionBehavior::Locked));
+    EXPECT_EQ(refused, 4);
+    EXPECT_EQ(dispatcher.getPendingCount(), 0u);
+
+    // Scripts and OSC mean the main timeline.
+    dispatcher.enqueue("PatchLayerRemote", {{"trackIndex", 0}, {"clipIndex", 0}});
+    EXPECT_EQ(refused, 4);
+    EXPECT_EQ(dispatcher.getPendingCount(), 1u);
 }
 
 TEST_F(PrecompInstancingTest, SaveAndLoad) {
