@@ -34,6 +34,7 @@ struct UiAction {
         FocusWindow,   // ref = window name
         AssertItemExists, // ref = item path
         Drag,          // ref = window; press at `from`, release at `to`
+        Type,          // textValue into the focused field
     };
     enum class ValueType { None, Int, Float, Text };
 
@@ -43,6 +44,7 @@ struct UiAction {
     ValueType   valueType{ValueType::None};
     double      numericValue{0.0};
     std::string textValue;
+    bool        rightButton{false};
     float       from[2]{0.0f, 0.0f};  // pixels from the window's top left
     float       to[2]{0.0f, 0.0f};
 

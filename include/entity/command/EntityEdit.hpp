@@ -11,6 +11,7 @@
 #include "entity/components/Prop.hpp"
 #include "entity/components/Screen.hpp"
 #include "entity/components/SignalLayer.hpp"
+#include "entity/components/TextLayerState.hpp"
 #include "entity/components/Transform.hpp"
 
 #include <array>
@@ -55,6 +56,14 @@ template <> struct EditableFields<SignalLayer> {
         &SignalLayer::address, &SignalLayer::args, &SignalLayer::srcMin, &SignalLayer::srcMax,
         &SignalLayer::outMin, &SignalLayer::outMax, &SignalLayer::outType};
 };
+// Text has commands of its own. This is for typing that is left by selecting
+// something else, when its widget never gets to enqueue one.
+template <> struct EditableFields<TextLayerState> {
+    static constexpr std::tuple list{
+        &TextLayerState::text, &TextLayerState::fontFamily, &TextLayerState::fontSize,
+        &TextLayerState::color, &TextLayerState::alignment, &TextLayerState::bold,
+        &TextLayerState::italic};
+};
 template <> struct EditableFields<Screen> {
     static constexpr std::tuple list{
         &Screen::name, &Screen::modelEntity, &Screen::width, &Screen::height, &Screen::position,
@@ -91,7 +100,8 @@ public:
         std::optional<Layer>, std::optional<Transform>, std::optional<MediaLayer>,
         std::optional<AnimatedProperties>, std::optional<ContentRoutingRef>,
         std::optional<GenerativeLayer>, std::optional<ObjectAnimationLayer>,
-        std::optional<SignalLayer>, std::optional<Screen>, std::optional<Prop>,
+        std::optional<SignalLayer>, std::optional<TextLayerState>,
+        std::optional<Screen>, std::optional<Prop>,
         std::optional<Projector>>;
 
     enum class Side { Before, After };
@@ -170,12 +180,15 @@ private:
         forFields<C>([&](size_t i, auto field) {
             if (change.changed[i]) c.*field = from.*field;
         });
-        if constexpr (std::is_same_v<C, Transform>) c.dirty = true;
+        if constexpr (std::is_same_v<C, Transform> || std::is_same_v<C, TextLayerState>) {
+            c.dirty = true;
+        }
     }
 
     std::tuple<Change<Layer>, Change<Transform>, Change<MediaLayer>, Change<AnimatedProperties>,
                Change<ContentRoutingRef>, Change<GenerativeLayer>, Change<ObjectAnimationLayer>,
-               Change<SignalLayer>, Change<Screen>, Change<Prop>, Change<Projector>>
+               Change<SignalLayer>, Change<TextLayerState>,
+               Change<Screen>, Change<Prop>, Change<Projector>>
         m_changes;
 };
 

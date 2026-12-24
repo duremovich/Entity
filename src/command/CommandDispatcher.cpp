@@ -315,6 +315,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("UiFocusWindow", UiActionCommand::fromJson);
     registerFactory("UiAssertItemExists", UiActionCommand::fromJson);
     registerFactory("UiDrag", UiActionCommand::fromJson);
+    registerFactory("UiType", UiActionCommand::fromJson);
 
     registerFactory("CaptureScreenshot", CaptureScreenshotCommand::fromJson);
     registerFactory("CaptureHash", CaptureHashCommand::fromJson);

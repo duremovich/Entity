@@ -511,6 +511,9 @@ public:
     const std::vector<MediaLibraryEntry>& loadedMediaFiles() const { return m_loadedMediaFiles; }
     std::vector<MediaLibraryEntry>& loadedMediaFilesMutable() { return m_loadedMediaFiles; }
 
+    /** Set missingOnDisk of the managed media from what is on disk now. */
+    void markMissingMedia();
+
     // --- Object library (3D models) -----------------------------------------
 
     /**

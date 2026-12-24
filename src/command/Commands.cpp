@@ -1306,6 +1306,8 @@ bool UiActionCommand::execute(Engine& engine) {
     else if (m_typeName == "UiFocusWindow")      action.kind = UiAction::Kind::FocusWindow;
     else if (m_typeName == "UiAssertItemExists") action.kind = UiAction::Kind::AssertItemExists;
     else if (m_typeName == "UiDrag")             action.kind = UiAction::Kind::Drag;
+    else if (m_typeName == "UiType")             action.kind = UiAction::Kind::Type;
+    action.rightButton = m_rightButton;
     action.ref = m_ref;
     action.checked = m_checked;
     for (size_t i = 0; i < 2; ++i) {
@@ -1350,8 +1352,9 @@ nlohmann::json UiActionCommand::toJson() const {
     if (m_typeName == "UiDrag") {
         j["from"] = m_from;
         j["to"]   = m_to;
+        if (m_rightButton) j["button"] = "right";
     }
-    if (m_typeName == "UiInputValue") {
+    if (m_typeName == "UiInputValue" || m_typeName == "UiType") {
         if (m_valueKind == 1) j["value"] = static_cast<int64_t>(m_numericValue);
         else if (m_valueKind == 2) j["value"] = m_numericValue;
         else if (m_valueKind == 3) j["value"] = m_textValue;
@@ -1371,6 +1374,7 @@ CommandPtr UiActionCommand::fromJson(const nlohmann::json& j) {
     cmd->m_checked = j.value("checked", true);
     cmd->m_from = j.value("from", cmd->m_from);
     cmd->m_to   = j.value("to", cmd->m_from);
+    cmd->m_rightButton = j.value("button", std::string{}) == "right";
     if (j.contains("value")) {
         const auto& v = j["value"];
         if (v.is_number_integer())      { cmd->m_valueKind = 1; cmd->m_numericValue = v.get<double>(); }
@@ -2132,11 +2136,15 @@ entt::entity resolveLayer(Engine& engine, int trackIndex, int clipIndex);
 }  // namespace
 
 bool EditPropertiesCommand::execute(Engine& engine) {
-    return m_edit.apply(engine.getRegistry(), m_entity, EntityEdit::Side::After);
+    if (!m_edit.apply(engine.getRegistry(), m_entity, EntityEdit::Side::After)) return false;
+    dropStaleReferences(engine.getRegistry(), m_entity);  // deleted since
+    return true;
 }
 
 bool EditPropertiesCommand::undo(Engine& engine) {
-    return m_edit.apply(engine.getRegistry(), m_entity, EntityEdit::Side::Before);
+    if (!m_edit.apply(engine.getRegistry(), m_entity, EntityEdit::Side::Before)) return false;
+    dropStaleReferences(engine.getRegistry(), m_entity);  // deleted since
+    return true;
 }
 
 nlohmann::json EditPropertiesCommand::toJson() const {

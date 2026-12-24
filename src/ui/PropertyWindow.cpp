@@ -120,29 +120,30 @@ void PropertyWindow::render() {
     // enqueues a command of its own for it.
     auto& registry = m_timeline->getRegistry();
     const entt::entity shown   = shownEntity();
-    const EntityEdit::State before = EntityEdit::capture(registry, shown);
-    const Timecode durationBefore  = m_timeline->getDuration();
     // An edit of something else, left by a click elsewhere.
     if (m_edited != shown) commitEdit();
-    m_enqueued = false;
+    m_edited      = shown;
+    m_frameBefore = EntityEdit::capture(registry, shown);
+    m_frameDurationBefore = m_timeline->getDuration();
 
     renderContents();
 
     if (!m_dispatcher) return;
-    m_edited = shown;
-    m_edit.add(before, EntityEdit::capture(registry, shown));
-    if (m_timeline->getDuration() != durationBefore && !m_durationBefore) {
-        m_durationBefore = durationBefore;
+    // A click straight into another widget: what changed until now was the last
+    // one's edit, what changed in this frame (a slider jumps to the mouse) is the
+    // new one's.
+    if (focusMoved()) commitEdit();
+    m_edit.add(m_frameBefore, EntityEdit::capture(registry, shown));
+    if (m_timeline->getDuration() != m_frameDurationBefore && !m_durationBefore) {
+        m_durationBefore = m_frameDurationBefore;
     }
-    if (m_enqueued) {
-        m_edit = {};
-        m_durationBefore.reset();
-    }
+    m_editActiveId = ImGui::GetActiveID();
+    if (m_editActiveId == 0) commitEdit();
+}
+
+bool PropertyWindow::focusMoved() const {
     const ImGuiID active = ImGui::GetActiveID();
-    // A slider jumps to the mouse on the frame it becomes active: that is the
-    // start of its drag, not an edit of its own.
-    if (active == 0 || (m_editActiveId != 0 && active != m_editActiveId)) commitEdit();
-    m_editActiveId = active;
+    return active != 0 && m_editActiveId != 0 && active != m_editActiveId;
 }
 
 entt::entity PropertyWindow::shownEntity() const {
@@ -159,18 +160,25 @@ entt::entity PropertyWindow::shownEntity() const {
 
 void PropertyWindow::enqueue(CommandPtr command) {
     m_dispatcher->enqueue(std::move(command));
-    m_enqueued = true;
+    // The command covers what this widget wrote. If another widget has taken over
+    // in this frame, that was in earlier frames.
+    m_edit = {};
+    m_durationBefore.reset();
+    if (!focusMoved()) {
+        m_frameBefore = EntityEdit::capture(m_timeline->getRegistry(), m_edited);
+        m_frameDurationBefore = m_timeline->getDuration();
+    }
 }
 
 void PropertyWindow::commitEdit() {
     if (!m_dispatcher) return;
     if (!m_edit.empty()) {
-        enqueue(std::make_unique<EditPropertiesCommand>(m_edited, std::move(m_edit)));
+        m_dispatcher->enqueue(std::make_unique<EditPropertiesCommand>(m_edited, std::move(m_edit)));
     }
     if (m_durationBefore && *m_durationBefore != m_timeline->getDuration()) {
         auto command = std::make_unique<SetTimelineDurationCommand>(m_timeline->getDuration());
         command->setPreviousDuration(*m_durationBefore);
-        enqueue(std::move(command));
+        m_dispatcher->enqueue(std::move(command));
     }
     m_edit = {};
     m_durationBefore.reset();
@@ -283,7 +291,15 @@ void PropertyWindow::renderContents() {
     if (ImGui::CollapsingHeader("Content Routing", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto* clipRW = registry.try_get<Clip>(selectedClip);
         if (clipRW) {
-            entt::entity prevLegacyScreen = clipRW->targetScreen;
+            // Of the routing itself: Clip::targetScreen isn't restored by undo.
+            const auto directScreen = [&]() -> entt::entity {
+                const auto* ref = registry.try_get<ContentRoutingRef>(selectedClip);
+                const auto* asset = ref && registry.valid(ref->asset)
+                    ? registry.try_get<ContentRoutingAsset>(ref->asset) : nullptr;
+                return asset && asset->kind == RouteMode::Direct && asset->targets.size() == 1
+                    ? asset->targets.front().screen : entt::entity{entt::null};
+            };
+            const entt::entity prevLegacyScreen = directScreen();
             std::string prevName = "All Screens";
             if (prevLegacyScreen != entt::null) {
                 if (auto* prev = registry.try_get<Screen>(prevLegacyScreen))
@@ -294,12 +310,7 @@ void PropertyWindow::renderContents() {
                 const entt::entity newAsset = newRef ? newRef->asset : entt::null;
                 const auto* newAssetData = (newAsset != entt::null)
                     ? registry.try_get<ContentRoutingAsset>(newAsset) : nullptr;
-                entt::entity legacyScreen = entt::null;
-                if (newAssetData &&
-                    newAssetData->kind == RouteMode::Direct &&
-                    newAssetData->targets.size() == 1) {
-                    legacyScreen = newAssetData->targets.front().screen;
-                }
+                const entt::entity legacyScreen = directScreen();
                 std::string newScreenName = "All Screens";
                 if (legacyScreen != entt::null) {
                     if (auto* s = registry.try_get<Screen>(legacyScreen))

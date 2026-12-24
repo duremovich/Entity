@@ -165,4 +165,7 @@ struct SplitKeyframes {
  */
 SplitKeyframes splitKeyframesAt(const std::vector<Keyframe>& keys, FrameNumber offset);
 
+/** Clear a layer's references to screens, props and routings that no longer exist. */
+void dropStaleReferences(entt::registry& registry, entt::entity layer);
+
 } // namespace entity

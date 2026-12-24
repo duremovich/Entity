@@ -2060,6 +2060,11 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                     }
                 }
             }
+            // Before the clips open their files: a clip falls back to another
+            // version when the newest is gone. The scanner only reports files
+            // that go away while it watches.
+            projectMgr->markMissingMedia();
+
             // v18 — object library. Pre-v18 projects don't carry this
             // key; the library starts empty and any existing Model
             // entities load via their stored filepath as Linked.

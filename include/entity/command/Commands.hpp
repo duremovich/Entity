@@ -800,7 +800,10 @@ private:
  *   UiDrag              {ref, from, to}       left-drag inside a window; ref is
  *                                             the window, from/to are [x, y] in
  *                                             pixels from its top left. The same
- *                                             point twice is a click.
+ *                                             point twice is a click. "button":
+ *                                             "right" for the other button.
+ *   UiType              {value}               type text into the focused field,
+ *                                             without Enter
  *
  * All accept optional timeoutSeconds (default 10). Completion rides the
  * dispatcher wait-predicate: the command returns after enqueueing and the
@@ -826,6 +829,7 @@ public:
     int         m_valueKind{0};   // 0 none, 1 int, 2 float, 3 text
     double      m_numericValue{0.0};
     std::string m_textValue;
+    bool m_rightButton{false};
     std::array<float, 2> m_from{};
     std::array<float, 2> m_to{};
 

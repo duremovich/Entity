@@ -317,7 +317,9 @@ private:
     void         renderContents();
     void         commitEdit();
     void         enqueue(std::unique_ptr<class Command> command);
-    bool                    m_enqueued{false};  // during this render()
+    bool         focusMoved() const;  // from one widget to another in this frame
+    EntityEdit::State       m_frameBefore;  // during render(): what isn't accounted for yet
+    Timecode                m_frameDurationBefore{0};
     entt::entity            m_edited{entt::null};
     EntityEdit              m_edit;
     std::optional<Timecode> m_durationBefore;

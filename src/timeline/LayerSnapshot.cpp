@@ -104,6 +104,23 @@ bool isRuntimeOnlyLayerComponent(const entt::type_info& info) {
         || info == entt::type_id<EffectChainRenderTargets>();
 }
 
+void emplaceEffectNode(entt::registry& registry, entt::entity e,
+                       const LayerSnapshot::EffectNode& node, entt::entity owner) {
+    if (node.effect) {
+        registry.emplace<Effect>(e, *node.effect).ownerLayer = owner;
+    }
+    if (node.params)     registry.emplace<EffectParameters>(e, *node.params);
+    if (node.animParams) registry.emplace<EffectAnimatedParameters>(e, *node.animParams);
+}
+
+bool canUnpark(const entt::registry& registry, entt::entity e) {
+    if (e == entt::null) return false;
+    if (registry.valid(e)) return registry.all_of<ParkedEntity>(e);
+    return true;  // destroyed; unparkEntity finds out whether the id is free
+}
+
+} // namespace
+
 // The library objects a layer points at can be deleted while the snapshot sits
 // in the undo stack or the clipboard, and their ids reused.
 void dropStaleReferences(entt::registry& registry, entt::entity e) {
@@ -126,23 +143,6 @@ void dropStaleReferences(entt::registry& registry, entt::entity e) {
         oa->target = entt::null;
     }
 }
-
-void emplaceEffectNode(entt::registry& registry, entt::entity e,
-                       const LayerSnapshot::EffectNode& node, entt::entity owner) {
-    if (node.effect) {
-        registry.emplace<Effect>(e, *node.effect).ownerLayer = owner;
-    }
-    if (node.params)     registry.emplace<EffectParameters>(e, *node.params);
-    if (node.animParams) registry.emplace<EffectAnimatedParameters>(e, *node.animParams);
-}
-
-bool canUnpark(const entt::registry& registry, entt::entity e) {
-    if (e == entt::null) return false;
-    if (registry.valid(e)) return registry.all_of<ParkedEntity>(e);
-    return true;  // destroyed; unparkEntity finds out whether the id is free
-}
-
-} // namespace
 
 void LayerSnapshot::setPlacement(FrameNumber start, FrameNumber dur) {
     if (Layer* l = get<Layer>()) {

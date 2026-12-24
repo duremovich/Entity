@@ -1757,8 +1757,13 @@ void TimelineWidget::handleContextMenus() {
 
             if (ImGui::MenuItem("Cut", "Ctrl+X", false, isCopyable)) {
                 if (m_commandDispatcher) {
-                    m_commandDispatcher->enqueue(std::make_unique<CutClipCommand>(
-                        static_cast<uint32_t>(m_rightClickedClip)));
+                    // Like Copy below: the whole selection, if the clip is part of it.
+                    m_commandDispatcher->enqueue(
+                        m_timeline->getSelectedClips().size() > 1 &&
+                                m_timeline->isSelected(m_rightClickedClip)
+                            ? std::make_unique<CutClipCommand>()
+                            : std::make_unique<CutClipCommand>(
+                                  static_cast<uint32_t>(m_rightClickedClip)));
                 }
             }
             // Phase 13: group copy when the right-clicked clip is part of a

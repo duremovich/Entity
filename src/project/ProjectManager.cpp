@@ -594,6 +594,16 @@ ProjectManager::findLatestInGroup(const std::string& storedPath) const {
     return best;
 }
 
+void ProjectManager::markMissingMedia() {
+    for (auto& e : m_loadedMediaFiles) {
+        if (e.pathKind != PathKind::Managed) continue;
+        const auto path = entity::utf8ToPath(resolveMediaPath(e.originalPath));
+        std::error_code ec;
+        e.missingOnDisk = path.is_absolute() && !std::filesystem::exists(path, ec);
+        if (e.missingOnDisk) std::cout << "[ProjectManager] missing " << e.originalPath << std::endl;
+    }
+}
+
 void ProjectManager::removeMediaFile(const std::string& originalPath) {
     m_loadedMediaFiles.erase(
         std::remove_if(m_loadedMediaFiles.begin(), m_loadedMediaFiles.end(),

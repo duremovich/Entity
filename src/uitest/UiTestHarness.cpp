@@ -183,7 +183,7 @@ void UiTestHarness::runSession(void* testContext) {
                       (hovered ? hovered->Name : "nothing");
                 break;
             }
-            ctx->MouseDown(0);
+            ctx->MouseDown(action.rightButton ? 1 : 0);
             ctx->Yield(2);
             if (from.x != to.x || from.y != to.y) {
                 // In steps: the drag threshold has to be seen being crossed.
@@ -194,10 +194,13 @@ void UiTestHarness::runSession(void* testContext) {
                     ctx->Yield();
                 }
             }
-            ctx->MouseUp(0);
+            ctx->MouseUp(action.rightButton ? 1 : 0);
             ctx->Yield(2);
             break;
         }
+        case UiAction::Kind::Type:
+            ctx->KeyCharsAppend(action.textValue.c_str());
+            break;
         case UiAction::Kind::AssertItemExists: {
             ImGuiTestItemInfo* info =
                 ctx->ItemInfo(action.ref.c_str(), ImGuiTestOpFlags_NoError);

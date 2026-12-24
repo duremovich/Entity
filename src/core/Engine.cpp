@@ -593,14 +593,24 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             if (probe->framerate <= 0.0 || probe->totalFrames <= 0) return 0.0;
             return static_cast<double>(probe->totalFrames) / probe->framerate;
         });
-        timelineWidget->setMediaMissingLookup([this](const std::string& path) {
+        // Asked for every clip in every frame: remember the answers for a while.
+        timelineWidget->setMediaMissingLookup([this, known = std::unordered_map<std::string, bool>{},
+                                               since = -1](const std::string& path) mutable {
             if (!m_projectManager) return false;
+            if (const int now = ImGui::GetFrameCount(); since < 0 || now - since >= 15) {
+                known.clear();
+                since = now;
+            }
             // Almost always none; the lookup below walks the library.
             const auto& files = m_projectManager->loadedMediaFiles();
             if (std::none_of(files.begin(), files.end(),
                              [](const auto& e) { return e.missingOnDisk; })) return false;
-            const auto* entry = m_projectManager->findLatestInGroup(path);
-            return entry && entry->missingOnDisk;
+            const auto [it, asked] = known.try_emplace(path, false);
+            if (asked) {
+                const auto* entry = m_projectManager->findLatestInGroup(path);
+                it->second = entry && entry->missingOnDisk;
+            }
+            return it->second;
         });
     }
     m_windowManager->registerWindow(std::move(timelineWindow));
@@ -3000,8 +3010,11 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 if (ctrlPressed && !shiftPressed) {
                     entt::entity selectedClip = m_timeline->getSelectedClip();
                     if (selectedClip != entt::null && m_commandDispatcher) {
-                        m_commandDispatcher->enqueue(std::make_unique<CutClipCommand>(
-                            static_cast<uint32_t>(selectedClip)));
+                        m_commandDispatcher->enqueue(
+                            m_timeline->getSelectedClips().size() > 1
+                                ? std::make_unique<CutClipCommand>()
+                                : std::make_unique<CutClipCommand>(
+                                      static_cast<uint32_t>(selectedClip)));
                     }
                 }
                 break;
@@ -5172,18 +5185,6 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
                 } catch (const std::exception& ex) {
                     std::cerr << "[Engine] initial scan: skipping entry: " << ex.what() << std::endl;
                 }
-            }
-        }
-
-        // The scanner only reports files that go away while it watches. Those
-        // that were gone before the project was opened are found here.
-        for (auto& e : m_projectManager->loadedMediaFilesMutable()) {
-            if (e.pathKind != ProjectManager::PathKind::Managed) continue;
-            std::error_code mec;
-            e.missingOnDisk =
-                !std::filesystem::exists(projectRoot / entity::utf8ToPath(e.originalPath), mec);
-            if (e.missingOnDisk) {
-                std::cout << "[Engine] missing " << e.originalPath << std::endl;
             }
         }
 
