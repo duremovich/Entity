@@ -336,6 +336,11 @@ entity_add_integration_test(section_keyframe_freeze section_keyframe_freeze.json
 # clearing when the user clicks Play instead of pressing GO.
 entity_add_integration_test(section_manual_resume   section_manual_resume.json)
 
+# Fades around a break: a clip that starts at the break stays hidden while parked,
+# and one that ends there is held, then fades out after it.
+entity_add_integration_test(at_break_starting_clip_invisible at_break_starting_clip_invisible.json)
+entity_add_integration_test(section_fade_after_break section_fade_after_break.json)
+
 # Phase C — Normal continuation phase (Loop / PingPong cycling at-break)
 # plus Locked-overrides-PlaybackMode regression guard.
 entity_add_integration_test(section_loop_normal     section_loop_normal.json)

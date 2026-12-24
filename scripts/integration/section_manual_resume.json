@@ -7,14 +7,15 @@
         {"type": "WaitFrames", "count": 10},
         {"type": "SetClipDuration", "trackIndex": 0, "clipIndex": 0, "duration": 300},
         {"type": "AddSectionBreak", "breakFrame": 60, "name": "Break1"},
-        {"type": "AddSectionBreak", "breakFrame": 150, "name": "Break2"},
+        {"type": "AddSectionBreak", "breakFrame": 280, "name": "Break2"},
         {"type": "SeekToFrame", "frame": 0},
         {"type": "WaitFrames", "count": 5},
         {"type": "Play"},
         {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 40},
+        {"type": "WaitSeconds", "count": 0.3},
         {"type": "AssertPlayheadAtFrame", "frame": 60, "tolerance": 2},
         {"type": "Play"},
-        {"type": "WaitFrames", "count": 30},
+        {"type": "WaitUntilPlayheadAtLeast", "frame": 70, "timeoutSeconds": 20},
         {"type": "AssertPlaybackState", "state": "Playing"},
         {"type": "Exit"}
     ]

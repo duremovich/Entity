@@ -13,11 +13,12 @@
         {"type": "WaitFrames", "count": 5},
         {"type": "Play"},
         {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 10},
+        {"type": "WaitSeconds", "count": 0.3},
         {"type": "AssertPlayheadAtFrame", "frame": 8, "tolerance": 2},
         {"type": "WaitUntilClipMediaFrame", "trackIndex": 0, "clipIndex": 0, "expected": 14, "tolerance": 2, "timeoutSeconds": 10},
         {"type": "WaitUntilClipMediaFrame", "trackIndex": 0, "clipIndex": 0, "expected": 1, "tolerance": 2, "timeoutSeconds": 10},
         {"type": "SectionGo"},
-        {"type": "WaitFrames", "count": 30},
+        {"type": "WaitUntilPlayheadAtLeast", "frame": 20, "timeoutSeconds": 20},
         {"type": "AssertPlaybackState", "state": "Playing"},
         {"type": "Exit"}
     ]
