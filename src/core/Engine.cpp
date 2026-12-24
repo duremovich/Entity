@@ -100,6 +100,7 @@
 #include <filesystem>
 #include <cassert>
 #include <algorithm>
+#include <map>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -5230,7 +5231,6 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
 
     // Reset signal arm/rate-limit state on load so cues don't mis-fire.
     requestSignalReset();
-    clearPendingImports();
 
     // Output windows: no pre-load teardown needed since issue #76 — window
     // slots live in OutputManager's show-owned map (not the registry), so
@@ -5238,7 +5238,10 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     // vanish from the post-load snapshot and renderOutputs' reconciliation
     // sweep destroys their windows on the show thread a frame later.
 
-    bool ok = m_projectManager->load(filepath, [this] { closePrecompTabs(); });
+    bool ok = m_projectManager->load(filepath, [this] {
+        closePrecompTabs();
+        clearPendingImports();
+    });
     if (!ok) {
         const std::string fileName = entity::pathToUtf8(filepath.filename());
         std::string reason = m_projectManager->lastLoadError();
@@ -5921,6 +5924,9 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
     if (clip->totalMediaFrames > 0 && clip->mediaOutFrame >= clip->totalMediaFrames) {
         clip->mediaOutFrame = clip->totalMediaFrames - 1;
     }
+    if (clip->totalMediaFrames > 0 && clip->mediaStartFrame >= clip->totalMediaFrames) {
+        clip->mediaStartFrame = 0;
+    }
 
     if (m_registry.all_of<PrecompMember>(clipEntity)) return;  // its copies play
 
@@ -5970,8 +5976,9 @@ std::vector<entt::entity> Engine::closeMediaFile(const std::filesystem::path& ab
 }
 
 void Engine::rollToLatest(const std::vector<std::string>& storedPaths) {
-    std::vector<entt::entity> clips;
-    for (auto [e, clip, state] : m_registry.view<Clip, ClipDecodeState>().each()) {
+    std::vector<entt::entity>   clips;
+    std::map<std::string, bool> plays;  // many clips may share a file
+    for (auto [e, clip] : m_registry.view<Clip>().each()) {
         if (!versionTagOf(clip.filepath).empty()) continue;  // pinned
         const std::string group = groupKeyOf(clip.filepath);
         if (std::none_of(storedPaths.begin(), storedPaths.end(),
@@ -5979,10 +5986,16 @@ void Engine::rollToLatest(const std::vector<std::string>& storedPaths) {
             continue;
         }
         const std::string latest = resolveMediaPath(clip.filepath);
-        if (state.decoder && state.decoder->getFilePath() == latest) continue;
+        // A clip whose file was missing has no state.
+        const auto* state = m_registry.try_get<ClipDecodeState>(e);
+        if (state && state->decoder && state->decoder->getFilePath() == latest) continue;
         // Never let go of a file that plays for one that doesn't.
-        auto probe = createDecoder(detectMediaType(latest));
-        if (!probe || probe->open(latest) != Result::Success) continue;
+        const auto [known, isNew] = plays.try_emplace(latest, false);
+        if (isNew) {
+            const auto probe = createDecoder(detectMediaType(latest));
+            known->second    = probe && probe->open(latest) == Result::Success;
+        }
+        if (!known->second) continue;
         std::cout << "[Engine] " << clip.filepath << " now plays " << latest << std::endl;
         clips.push_back(e);
     }

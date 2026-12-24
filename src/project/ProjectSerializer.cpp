@@ -2220,6 +2220,17 @@ std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
                 entry.erase("probe");
             }
         }
+        // A file that turned up in content/: opening the project finds it again.
+        if (project.contains("mediaLibrary")) {
+            auto& entries = project["mediaLibrary"].get_ref<json::array_t&>();
+            std::erase_if(entries, [](const json& entry) {
+                return entry.value("pathKind", "") == "managed" &&
+                       entry.value("transcodedPath", "").empty() &&
+                       entry.value("variant", "").empty() &&
+                       !entry.contains("archivedOriginal") &&
+                       !entry.contains("inputColorSpaceOverride");
+            });
+        }
         if (project.contains("precompDefinitions")) {
             for (auto& def : project["precompDefinitions"]) {
                 for (auto& track : def["tracks"]) {
@@ -2230,6 +2241,13 @@ std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
         for (auto& track : project["tracks"]) {
             for (auto& layer : track["layers"]) {
                 dropAnimatedValues(layer);
+                // Read from the file, which may have got a newer version.
+                if (layer.value("kind", "") == "clip") {
+                    for (const char* key :
+                         {"mediaType", "width", "height", "hasAlpha", "totalMediaFrames"}) {
+                        layer.erase(key);
+                    }
+                }
                 // Appears when the file is opened, not only when edited.
                 if (layer.contains("audio") && layer["audio"] == defaultAudio) layer.erase("audio");
             }
@@ -2755,6 +2773,7 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
                     }
                 }
             }
+            projectMgr->dropEntriesOfLogicalPaths();
             // Before the clips open their files: a clip falls back to another
             // version when the newest is gone. The scanner only reports files
             // that go away while it watches.

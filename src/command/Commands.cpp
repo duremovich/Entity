@@ -7,6 +7,7 @@
 #include "entity/uitest/UiTestHarness.hpp"
 #include "entity/render/OutputManager.hpp"
 #include "entity/components/OutputDisplay.hpp"
+#include "entity/components/OutputSurface.hpp"
 #include "entity/bus/Message.hpp"
 #include "entity/bus/Serialization.hpp"
 #include "entity/dmx/OutboundBridge.hpp"
@@ -720,7 +721,12 @@ std::string ImportVideoCommand::getDescription() const {
 CommandPtr ImportVideoCommand::fromJson(const nlohmann::json& j) {
     std::string filepath = j.value("filepath", "");
     int trackIndex = j.value("trackIndex", 0);
-    Timecode position = j.value("position", 0);
+    Timecode position = j.value("position", Timecode{0});
+    if (position > 0 && position < 10000) {
+        std::cerr << "[ImportVideo] position " << position
+                  << " is in microseconds, so that is the first frame. Meant as a frame number?"
+                  << std::endl;
+    }
     return std::make_unique<ImportVideoCommand>(filepath, trackIndex, position);
 }
 
@@ -6479,6 +6485,12 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
     od.width           = m_width;
     od.height          = m_height;
     od.enabled         = haveDisplay;
+    if (m_direct && m_softEdgeRight > 0.0f) {
+        OutputSurface& surface = registry.emplace<OutputSurface>(registry.create());
+        surface.corners        = {{{-1.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, -1.0f}, {-1.0f, -1.0f}}};
+        surface.outputIndex    = od.outputIndex;
+        surface.softEdge.right = m_softEdgeRight;
+    }
 
     std::cout << "[AddProjectorOutput] " << (m_direct ? "Direct" : "Projector")
               << " -> screen '" << m_screenName << "', output "
@@ -6492,7 +6504,7 @@ bool AddProjectorOutputCommand::execute(Engine& engine) {
 nlohmann::json AddProjectorOutputCommand::toJson() const {
     return {{"type", "AddProjectorOutput"}, {"screenName", m_screenName},
             {"displayIndex", m_displayIndex}, {"width", m_width}, {"height", m_height},
-            {"direct", m_direct}};
+            {"direct", m_direct}, {"softEdgeRight", m_softEdgeRight}};
 }
 
 std::string AddProjectorOutputCommand::getDescription() const {
@@ -6505,7 +6517,8 @@ CommandPtr AddProjectorOutputCommand::fromJson(const nlohmann::json& j) {
         j.value("displayIndex", int32_t{0}),
         std::max(16, j.value("width", int32_t{320})),
         std::max(16, j.value("height", int32_t{180})),
-        j.value("direct", false));
+        j.value("direct", false),
+        j.value("softEdgeRight", 0.0f));
 }
 
 bool ReopenProjectViaLauncherCommand::execute(Engine& engine) {
@@ -8417,6 +8430,17 @@ bool SetClipMediaCommand::undo(Engine& engine) {
     clip->decoding         = false;
 
     if (reopenOk) {
+        // Nor need it be as long as it was: a newer version may have come.
+        clip->width            = newDecoder->getWidth();
+        clip->height           = newDecoder->getHeight();
+        clip->hasAlpha         = newDecoder->hasAlpha();
+        clip->totalMediaFrames = newDecoder->getDuration();
+        if (clip->totalMediaFrames > 0) {
+            if (clip->mediaOutFrame >= clip->totalMediaFrames) {
+                clip->mediaOutFrame = clip->totalMediaFrames - 1;
+            }
+            if (clip->mediaStartFrame >= clip->totalMediaFrames) clip->mediaStartFrame = 0;
+        }
         if (!reg.all_of<PrecompMember>(clipEnt)) {
             reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
         }

@@ -142,6 +142,9 @@ private:
     // Allocated lazily only for alpha content, sized rowPitch*height, reused
     // across frames (no per-frame allocation). Unused for non-alpha paths.
     std::vector<uint8_t> m_alphaScratch;
+
+    // RGBA8 through m_swsContext. Only writes to `dst`.
+    bool scaleInto(const AVFrame* src, uint8_t* dst, int rowPitch);
 };
 
 } // namespace entity

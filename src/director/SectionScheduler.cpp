@@ -73,7 +73,7 @@ void SectionScheduler::tick(double deltaTimeSeconds) {
         // during editor stalls); this editor-side write keeps the registry
         // ClipPlaybackPhase component live for the PropertyWindow and is the
         // value go() snapshots.
-        if (m_atBreak && !m_timeline->sectionAtBreak()) {
+        if (m_atBreak && !m_timeline->isParkedAtBreak()) {
             // Moved away from the break: show the frame it was moved to.
             m_atBreak = false;
             clearAllContinuation();

@@ -517,6 +517,10 @@ public:
     const std::vector<MediaLibraryEntry>& loadedMediaFiles() const { return m_loadedMediaFiles; }
     std::vector<MediaLibraryEntry>& loadedMediaFilesMutable() { return m_loadedMediaFiles; }
 
+    /** Projects saved before 2027 may list "tone.mov" next to tone_v1 and tone_v2, for a
+     *  clip that plays the latest. It hides the versions from the clip. */
+    void dropEntriesOfLogicalPaths();
+
     /** Set missingOnDisk of the managed media from what is on disk now. */
     void markMissingMedia();
 

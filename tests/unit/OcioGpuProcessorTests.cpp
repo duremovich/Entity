@@ -174,7 +174,8 @@ TEST(OcioGpuProcessorTests, MissingColorSpaceReturnsNull) {
 
     auto proc = mgr.buildInputProcessor("DefinitelyNotAColorSpace_xyz123", "ACEScg");
     EXPECT_EQ(proc, nullptr);
-    EXPECT_EQ(mgr.inputCacheSize(), 0u);
+    // Remembered: it is asked for on every draw.
+    EXPECT_EQ(mgr.inputCacheSize(), 1u);
 }
 
 TEST(OcioGpuProcessorTests, FunctionNamesAreSafeHlslIdentifiers) {

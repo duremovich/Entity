@@ -177,22 +177,63 @@ def versions(editor: Path) -> None:
     clip = project["tracks"][0]["layers"][0]
     clip.update(mediaStartFrame=20, mediaOutFrame=140)
     PROJECT.write_text(json.dumps(project), encoding="utf-8")
-    silent = [*PLAYS[:-1], {"type": "AssertAudioCaptureRms", "minRms": -1, "maxRms": 0.0001}]
+    # The clip starts 20 frames into its file.
+    plays = [PLAYS[0], {**PLAYS[1], "expected": 60}, *PLAYS[2:]]
+    silent = [*plays[:-1], {"type": "AssertAudioCaptureRms", "minRms": -1, "maxRms": 0.0001}]
 
     def pin(path: str) -> dict:
         return {"type": "SetClipsMedia", "clips": [[0, 0]], "filepath": path}
 
-    lands = threading.Timer(4.0, lambda: shutil.copy(WORK / "tone_v2.mov", content / "tone_v2.mov"))
-    lands.start()
+    def lands(source: Path, signal: str) -> tuple[threading.Thread, list]:
+        """Copies v2 in when the script gets to the returned commands."""
+        flag = WORK / f"{signal}.hash"
+
+        def copy() -> None:
+            while not flag.exists() and not stop.wait(0.05):
+                pass
+            if flag.exists():
+                shutil.copy(source, content / "tone_v2.mov")
+
+        thread = threading.Thread(target=copy, daemon=True)
+        thread.start()
+        return thread, [{"type": "CaptureHash", "hashFilepath": flag.as_posix()},
+                        {"type": "WaitSeconds", "count": 9.0}]
+
+    stop = threading.Event()
+    copied, new_version = lands(WORK / "tone_v2.mov", "lands")
     run(editor, "a new version lands", [
-        *silent, {"type": "WaitSeconds", "count": 9.0}, *PLAYS, SAVED,
+        *silent, *new_version, *plays, SAVED,
         pin("content/tone_v1.mov"), *silent, UNSAVED, {"type": "SaveProject"},
-        {"type": "Undo"}, *PLAYS, {"type": "Redo"}, *silent])
-    lands.join()
+        {"type": "Undo"}, *plays, {"type": "Redo"}, *silent])
+    copied.join(5)
     check(saved_clip()["filepath"] == "content/tone_v1.mov", "the pin is saved")
     check((saved_clip()["mediaStartFrame"], saved_clip()["mediaOutFrame"]) == (20, 140),
           "another version keeps the in and out points")
-    run(editor, "pinned after loading", [*silent, pin("content/tone.mov"), *PLAYS])
+    run(editor, "pinned after loading", [*silent, pin("content/tone.mov"), *plays])
+
+    # Back to "latest" when that has become a shorter file.
+    unpinned = json.dumps(project)
+    PROJECT.write_text(unpinned, encoding="utf-8")
+    (content / "tone_v2.mov").unlink()
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(SOURCE), "-t", "2", "-c", "copy",
+                    str(WORK / "short_v2.mov")], check=True)
+    copied, new_version = lands(WORK / "short_v2.mov", "short")
+    # Inside the two seconds: after them there is nothing to hear.
+    early = [{**PLAYS[0], "frame": 5}, {**PLAYS[1], "expected": 25}, *PLAYS[2:]]
+    run(editor, "undo of a pin after a shorter version came", [
+        pin("content/tone_v1.mov"), *new_version, {"type": "Undo"}, *early,
+        {"type": "SaveProject"}])
+    copied.join(5)
+    check(saved_clip()["mediaOutFrame"] < 70, "the out point is in the new file")
+
+    # The clip's own file is gone, and a new version comes.
+    PROJECT.write_text(unpinned, encoding="utf-8")
+    (content / "tone_v1.mov").unlink()
+    (content / "tone_v2.mov").unlink()
+    copied, new_version = lands(WORK / "tone_v2.mov", "missing")
+    run(editor, "a new version of a missing file", [*new_version, *plays])
+    copied.join(5)
+    stop.set()
 
 
 if __name__ == "__main__":

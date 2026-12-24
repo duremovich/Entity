@@ -27,6 +27,7 @@ namespace {
 struct DmxTabState {
     std::vector<entity::dmx::Mapping> mappings;
     std::string                       lastSyncedJson;
+    bool                              unsaved{false};
     bool                              jsonModeOpen{false};
     std::string                       jsonBuf;
 };
@@ -51,11 +52,13 @@ const char* kTriggerKindLabels[] = {
 void syncFromJsonIfChanged(ProjectManager& pm, DmxTabState& s) {
     std::string current = pm.getDmxMappingsJson();
     if (current == s.lastSyncedJson) return;
+    s.unsaved = false;
     s.mappings = entity::dmx::parseMappingsJson(current);
     s.lastSyncedJson = current;
 }
 
 void writeBack(Engine& engine, ProjectManager& pm, DmxTabState& s) {
+    s.unsaved        = false;
     s.lastSyncedJson = entity::dmx::serializeMappingsJson(s.mappings);
     if (auto* dispatcher = engine.getCommandDispatcher()) {
         dispatcher->enqueue(std::make_unique<SetDmxMappingsJsonCommand>(
@@ -213,7 +216,7 @@ void renderTableEditor(Engine& engine, ProjectManager& pm, DmxTabState& s) {
                 ImGui::TableSetColumnIndex(7);
                 if (ImGui::SmallButton("X##rm")) rowToDelete = i;
 
-                if (dirty) writeBack(engine, pm, s);
+                s.unsaved |= dirty;
                 ImGui::PopID();
             }
             ImGui::EndTable();
@@ -250,6 +253,7 @@ struct OscInboundRoute {
 struct OscInboundTabState {
     std::vector<OscInboundRoute> routes;
     std::string                  lastSyncedJson;
+    bool                         unsaved{false};
 };
 
 OscInboundTabState& oscInboundState() {
@@ -325,11 +329,13 @@ void setOscMappings(Engine& engine, bool out, const std::string& json) {
 void syncOscInboundIfChanged(ProjectManager& pm, OscInboundTabState& s) {
     std::string current = pm.getOscInboundMappingsJson();
     if (current == s.lastSyncedJson) return;
+    s.unsaved = false;
     s.routes        = parseOscInboundJson(current);
     s.lastSyncedJson = current;
 }
 
 void writeBackOscInbound(Engine& engine, OscInboundTabState& s) {
+    s.unsaved        = false;
     s.lastSyncedJson = serializeOscInboundJson(s.routes);
     setOscMappings(engine, false, s.lastSyncedJson);
 }
@@ -426,7 +432,7 @@ void renderOscInboundTab(Engine& engine, ProjectManager& pm, OscInboundTabState&
         ImGui::TableSetColumnIndex(3);
         if (ImGui::SmallButton("X##rm")) rowToDelete = i;
 
-        if (dirty) writeBackOscInbound(engine, s);
+        s.unsaved |= dirty;
         ImGui::PopID();
     }
     ImGui::EndTable();
@@ -461,6 +467,7 @@ struct OscOutboundTabState {
         { "heartbeat",              "/entity/out/heartbeat",             "", true },
     };
     std::string lastSyncedJson;
+    bool unsaved{false};
 };
 
 OscOutboundTabState& oscOutboundState() {
@@ -583,11 +590,13 @@ std::string serializeOscOutboundJson(const OscOutboundTabState& s) {
 void syncOscOutboundIfChanged(ProjectManager& pm, OscOutboundTabState& s) {
     std::string current = pm.getOscOutboundMappingsJson();
     if (current == s.lastSyncedJson) return;
+    s.unsaved = false;
     parseOscOutboundJson(current, s);
     s.lastSyncedJson = current;
 }
 
 void writeBackOscOutbound(Engine& engine, OscOutboundTabState& s) {
+    s.unsaved        = false;
     s.lastSyncedJson = serializeOscOutboundJson(s);
     setOscMappings(engine, true, s.lastSyncedJson);
 }
@@ -647,7 +656,7 @@ void renderOscOutboundTab(Engine& engine, ProjectManager& pm, OscOutboundTabStat
         ImGui::TableSetColumnIndex(2);
         if (ImGui::Checkbox("##en", &ev.enabled)) dirty = true;
 
-        if (dirty) writeBackOscOutbound(engine, s);
+        s.unsaved |= dirty;
         ImGui::PopID();
     }
     ImGui::EndTable();
@@ -663,6 +672,14 @@ void ShowControlWindow::render() {
     if (!pm) {
         ImGui::TextDisabled("No active project.");
         return;
+    }
+
+    // One command per edit instead of one per key. Here and not in the tabs: a click
+    // on another tab ends the typing too.
+    if (!ImGui::GetIO().WantTextInput) {
+        if (dmxState().unsaved) writeBack(*m_engine, *pm, dmxState());
+        if (oscInboundState().unsaved) writeBackOscInbound(*m_engine, oscInboundState());
+        if (oscOutboundState().unsaved) writeBackOscOutbound(*m_engine, oscOutboundState());
     }
 
     if (ImGui::BeginTabBar("ShowControlTabs")) {

@@ -67,9 +67,7 @@ public:
 
     /**
      * Draw a stage prop — non-screen mesh geometry rendered with matte
-     * shading instead of a video texture. Props don't get the screen
-     * elevation offset since their position is meant to be honest
-     * (set pieces sit on the floor at y=0). A null/invalid mesh draws
+     * shading instead of a video texture. A null/invalid mesh draws
      * nothing but the AABB wireframe.
      * @param displayColor RGBA matte tint, multiplied by simple Lambert lighting.
      */

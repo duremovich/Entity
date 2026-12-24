@@ -12,7 +12,7 @@
             "type": "ImportVideo",
             "filepath": "tests/fixtures/audio/tone_1khz.mov",
             "trackIndex": 0,
-            "position": 300
+            "position": 10000000
         },
         {
             "type": "WaitFrames",

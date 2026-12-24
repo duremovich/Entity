@@ -18,11 +18,20 @@ bool flushToDisk(const std::filesystem::path& path) {
 #ifdef _WIN32
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    // Some network drives can't, and say so.
-    const bool ok = FlushFileBuffers(file) || GetLastError() == ERROR_INVALID_FUNCTION;
+    if (file == INVALID_HANDLE_VALUE) return true;  // written all the same
+    // Network and sync drives may refuse to flush. Only what says that the data
+    // isn't there may stop a save.
+    const DWORD error = FlushFileBuffers(file) ? ERROR_SUCCESS : GetLastError();
     CloseHandle(file);
-    return ok;
+    switch (error) {
+        case ERROR_DISK_FULL:
+        case ERROR_HANDLE_DISK_FULL:
+        case ERROR_DISK_QUOTA_EXCEEDED:
+        case ERROR_WRITE_FAULT:
+        case ERROR_IO_DEVICE:
+        case ERROR_CRC: return false;
+        default:        return true;
+    }
 #else
     const int file = open(path.c_str(), O_WRONLY);
     if (file < 0) return false;

@@ -6,6 +6,7 @@
 
 #include "entity/core/PathUtf8.hpp"
 #include "entity/ui/PropertyWindow.hpp"
+#include "entity/timeline/FreeSpot.hpp"
 #include "entity/ui/VersionMenu.hpp"
 #include "entity/ui/MathInput.hpp"
 #include "entity/timeline/Timeline.hpp"
@@ -1572,9 +1573,7 @@ void PropertyWindow::renderTimelineProperties() {
         const auto& reg = m_timeline->getRegistry();
         for (const entt::entity t : m_timeline->getTracks()) {
             for (const entt::entity e : reg.get<TimelineTrack>(t).layers) {
-                if (const auto* lay = reg.try_get<Layer>(e)) {
-                    last = std::max(last, lay->startFrame + lay->duration);
-                }
+                if (const auto span = layerSpan(reg, e)) last = std::max(last, span->second);
             }
         }
         shortest = std::min(currentDuration, m_timeline->frameToTime(last));

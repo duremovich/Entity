@@ -23,6 +23,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <algorithm>
+#include <optional>
 #include <cmath>
 
 namespace entity {
@@ -543,6 +544,9 @@ void OutputManager::renderOutputs(const bus::RenderFrame& rf) {
 }
 
 void OutputManager::destroyOutputWindowFor(entt::entity outputEntity) {
+    std::erase_if(m_projectorPictures, [&](const auto& picture) {
+        return picture.first.first == static_cast<std::uint64_t>(outputEntity);
+    });
     auto it = m_windowSlots.find(outputEntity);
     if (it == m_windowSlots.end()) return;
 
@@ -779,10 +783,9 @@ void OutputManager::renderToOutput(
             const calibration::Lens<float> lens(proj.fovDegrees, aspect, proj.distortionK1,
                                                 proj.distortionK2);
             // Once for all targets: calibration points belong to the projector.
-            calibration::ResidualWarp warp;
-            if (proj.useResidualWarp && proj.isCalibrated) {
-                warp = calibration::ResidualWarp(vp, lens, proj.calibrationPoints);
-            }
+            const bool warped =
+                proj.useResidualWarp && proj.isCalibrated && !proj.calibrationPoints.empty();
+            std::optional<calibration::ResidualWarp> warp;  // made when a picture needs it
 
             // Per-target draw loop. Each screen contributes its own
             // compose-target texture and mesh. If a target has no live
@@ -833,8 +836,8 @@ void OutputManager::renderToOutput(
                 madeFrom.insert(madeFrom.end(), {lens.halfSize.x, lens.halfSize.y, lens.k1, lens.k2,
                                                  static_cast<float>(output.width),
                                                  static_cast<float>(output.height),
-                                                 warp.empty() ? 0.0f : 1.0f});
-                if (!warp.empty()) {
+                                                 warped ? 1.0f : 0.0f});
+                if (warped) {
                     // Together with the pose, which is in vp.
                     for (int column = 0; column < 4; ++column) {
                         for (int row = 0; row < 4; ++row) madeFrom.push_back(vp[column][row]);
@@ -850,7 +853,12 @@ void OutputManager::renderToOutput(
                     picture.modelEntity  = screen.modelEntity;
                     picture.meshRevision = screen.meshRevision;
                     picture.vertices.clear();
-                    const ProjectorMesh builder(lens, warp, {output.width, output.height});
+                    if (!warp) {
+                        warp = warped
+                                   ? calibration::ResidualWarp(vp, lens, proj.calibrationPoints)
+                                   : calibration::ResidualWarp();
+                    }
+                    const ProjectorMesh builder(lens, *warp, {output.width, output.height});
                     std::vector<ProjectorMesh::Corner> corners;
                     if (mesh) {
                         // ShowMeshStore::provision validated the payload: whole

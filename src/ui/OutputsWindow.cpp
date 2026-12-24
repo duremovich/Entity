@@ -425,7 +425,8 @@ void OutputsWindow::handleInteraction(const ImVec2& canvasPos, const ImVec2& can
     }
 
     // Handle mouse click, unless another window lies on top
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered()) {
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
         bool foundCorner = false;
 
         // First check if clicking a corner handle of selected surface

@@ -1133,13 +1133,13 @@ float TimelineWidget::renderClip(entt::entity clipEntity, int trackIndex, ImVec2
     const bool pinned = !versionTagOf(clip->filepath).empty() && clipMax.x - clipMin.x > 24.0f;
     if (pinned) {
         const ImU32  color = IM_COL32(255, 215, 90, 255);
-        const ImVec2 head(clipMax.x - 9.0f, clipMin.y + 8.0f);
+        const ImVec2 head(clipMax.x - 13.0f, clipMin.y + 8.0f);
         drawList->AddCircleFilled(head, 3.5f, color);
         drawList->AddLine(ImVec2(head.x, head.y + 3.0f), ImVec2(head.x, head.y + 10.0f), color, 1.5f);
     }
 
     constexpr float kLabelPaddingPx = 5.0f;
-    const float     kLabelRightPadPx = pinned ? 17.0f : 4.0f;
+    const float     kLabelRightPadPx = pinned ? 21.0f : 4.0f;
     float availableWidth = (clipMax.x - clipMin.x) - kLabelPaddingPx - kLabelRightPadPx;
     if (availableWidth > 0.0f) {
         ImVec2 fullSize = ImGui::CalcTextSize(filename.c_str());

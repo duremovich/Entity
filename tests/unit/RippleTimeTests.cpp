@@ -470,6 +470,21 @@ TEST_F(RippleTimeTest, KeyframesStayWithThePictureAlsoOfEffects) {
     EXPECT_EQ(keys(), Pair(120, 120));
 }
 
+TEST(FreeSpot, AMediaClipIsAsLongAsItsClip) {
+    entt::registry     registry;
+    const entt::entity e = registry.create();
+    EXPECT_FALSE(layerSpan(registry, e));
+    Layer& layer     = registry.emplace<Layer>(e);
+    layer.startFrame = 10;
+    layer.duration   = 50;
+    EXPECT_EQ(layerSpan(registry, e), std::pair(FrameNumber{10}, FrameNumber{60}));
+    // Set Duration changes the Clip only.
+    Clip& clip      = registry.emplace<Clip>(e);
+    clip.startFrame = 10;
+    clip.duration   = 90;
+    EXPECT_EQ(layerSpan(registry, e), std::pair(FrameNumber{10}, FrameNumber{100}));
+}
+
 TEST(FreeSpot, NeverOverlapsAndNeverStartsBeforeZero) {
     EXPECT_EQ(nearestFreeStart(10, 50, {}), 10);
     EXPECT_EQ(nearestFreeStart(-10, 50, {}), 0);

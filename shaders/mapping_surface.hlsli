@@ -18,7 +18,7 @@ struct MappingPSInput {
     // eliminates the diagonal "paper fold" crease produced by the
     // rasterizer's affine attribute interpolation.
     float3 perspUV : TEXCOORD0;
-    float2 surfaceUV : TEXCOORD1;  // UV within surface for soft edge calc
+    float3 surfaceUV : TEXCOORD1;  // UV within surface for soft edge calc, as perspUV
 };
 
 // Constant buffer for mapping surface properties
@@ -77,5 +77,8 @@ float computeSoftEdge(float2 uv) {
         edge *= smoothstep(1.0f, 1.0f - softEdgeBottom, uv.y);
     }
 
-    return edge;
+    // The fade is a share of the light: two projectors' halves add up to one.
+    // It is applied to display values, which a projector turns into light with
+    // a gamma of about 2.2.
+    return pow(edge, 1.0f / 2.2f);
 }

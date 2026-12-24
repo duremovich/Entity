@@ -513,6 +513,7 @@ struct ProjectorRefineFunctor {
     bool  lockFov{false};
     bool  lockDistortion{false};
     float lockedFovValue{50.0f};
+    glm::vec2 lockedLens{0.0f};
 
     int inputs() const { return 9; }  // pos(3) + euler(3) + fov(1) + k1, k2(2)
     // At least as many as inputs, or Eigen refuses; the extra ones are zero.
@@ -523,8 +524,8 @@ struct ProjectorRefineFunctor {
         const glm::vec3 euler(static_cast<float>(x(3)), static_cast<float>(x(4)), static_cast<float>(x(5)));
         const float fov = lockFov ? lockedFovValue
                                   : std::clamp(static_cast<float>(x(6)), 5.0f, 170.0f);
-        const calibration::Lens<double> lens(fov, aspect, lockDistortion ? 0.0 : x(7),
-                                             lockDistortion ? 0.0 : x(8));
+        const calibration::Lens<double> lens(fov, aspect, lockDistortion ? lockedLens.x : x(7),
+                                             lockDistortion ? lockedLens.y : x(8));
         const glm::mat4 vp =
             calibration::projectorViewProjection(pos, euler, fov, aspect, nearClip, farClip);
 
@@ -562,6 +563,7 @@ static CalibrationResult runLMOnce(const std::vector<CorrespondencePair>& pairs,
     functor.lockFov         = lockFov;
     functor.lockDistortion  = lockDistortion;
     functor.lockedFovValue  = std::clamp(initialFovDegrees, 5.0f, 170.0f);
+    functor.lockedLens      = {initialK1, initialK2};
 
     Eigen::NumericalDiff<ProjectorRefineFunctor> numDiff(functor, 1e-8);
     Eigen::LevenbergMarquardt<Eigen::NumericalDiff<ProjectorRefineFunctor>> lm(numDiff);
@@ -592,8 +594,8 @@ static CalibrationResult runLMOnce(const std::vector<CorrespondencePair>& pairs,
     result.fovDegrees    = lockFov
                            ? functor.lockedFovValue
                            : std::clamp(static_cast<float>(x(6)), 5.0f, 170.0f);
-    result.distortionK1  = lockDistortion ? 0.0f : static_cast<float>(x(7));
-    result.distortionK2  = lockDistortion ? 0.0f : static_cast<float>(x(8));
+    result.distortionK1  = lockDistortion ? initialK1 : static_cast<float>(x(7));
+    result.distortionK2  = lockDistortion ? initialK2 : static_cast<float>(x(8));
 
     Eigen::VectorXd residuals(2 * pairs.size());
     functor(x, residuals);
@@ -669,7 +671,8 @@ CalibrationResult CalibrationSolver::solveRefine(
     const glm::vec3& initialRotEuler,
     float initialFovDegrees,
     bool lockFov,
-    bool lockDistortion)
+    bool lockDistortion,
+    const glm::vec2& currentLens)
 {
     CalibrationResult result;
     result.method = SolveMethod::DLT;
@@ -686,7 +689,11 @@ CalibrationResult CalibrationSolver::solveRefine(
     // Apply console line. Auto-lock removed; user-controlled via checkbox.
     // Except where there is nothing left to fit it to: 4 or 5 points are 8 or 10
     // numbers for 9 unknowns.
-    lockDistortion = lockDistortion || pairs.size() < 6;
+    glm::vec2 startLens(0.0f);
+    if (!lockDistortion && pairs.size() < 6) {
+        lockDistortion = true;
+        startLens      = currentLens;
+    }
 
     // ===========================================================================
     // Aggressive multi-start: try ~12 seeds covering the parameter space, then
@@ -753,7 +760,7 @@ CalibrationResult CalibrationSolver::solveRefine(
     seedResults.reserve(seeds.size() + 4);
 
     for (const auto& [pos, rot, fov] : seeds) {
-        auto r = runLMOnce(pairs, outputSize, pos, rot, fov, 0.0f, 0.0f,
+        auto r = runLMOnce(pairs, outputSize, pos, rot, fov, startLens.x, startLens.y,
                            lockFov, lockDistortion);
         if (r.success) seedResults.push_back(r);
     }
@@ -846,32 +853,27 @@ CalibrationResult CalibrationSolver::solveRefine(
         // Any fit gets better with a point less. With this few it says nothing
         // about the point, only that there are nine unknowns.
         if (kept.size() < 8) break;
-        auto perPoint = computePerPointResiduals(kept, best);
-        std::vector<float> sorted = perPoint;
-        std::sort(sorted.begin(), sorted.end());
-        float median = sorted[sorted.size() / 2];
-        // Tightened threshold so a single ~3× outlier (e.g., median 5, worst
-        // 15) actually triggers trimming. Was max(3×median, 8); now max(2.5×, 5).
-        float threshold = std::max(2.5f * median, 5.0f);
+        const auto perPoint = computePerPointResiduals(kept, best);
+        if (*std::max_element(perPoint.begin(), perPoint.end()) <= 5.0f) break;
 
-        size_t worstIdx = 0;
-        float  worstResidual = -1.0f;
-        for (size_t i = 0; i < perPoint.size(); ++i) {
-            if (perPoint[i] > worstResidual) {
-                worstResidual = perPoint[i];
-                worstIdx = i;
+        // The fit bends towards a wrong point, so the one furthest off may well be
+        // a right one. Leave out each in turn and see which helps most.
+        size_t                          worstIdx = 0;
+        std::vector<CorrespondencePair> trimmed;
+        CalibrationResult               trimmedResult;
+        for (size_t i = 0; i < kept.size(); ++i) {
+            std::vector<CorrespondencePair> without = kept;
+            without.erase(without.begin() + static_cast<std::ptrdiff_t>(i));
+            const auto r = runLMOnce(without, outputSize,
+                                     best.position, best.rotationEuler, best.fovDegrees,
+                                     best.distortionK1, best.distortionK2, lockFov, lockDistortion);
+            if (r.success && (!trimmedResult.success || r.rmsErrorPixels < trimmedResult.rmsErrorPixels)) {
+                trimmedResult = r;
+                trimmed       = std::move(without);
+                worstIdx      = i;
             }
         }
-        if (worstResidual <= threshold) break; // no clear outlier
-
-        // Try without that one point
-        std::vector<CorrespondencePair> trimmed = kept;
-        trimmed.erase(trimmed.begin() + worstIdx);
-
-        auto trimmedResult = runLMOnce(trimmed, outputSize,
-                                        best.position, best.rotationEuler, best.fovDegrees,
-                                        best.distortionK1, best.distortionK2,
-                                        lockFov, lockDistortion);
+        if (!trimmedResult.success) break;
         for (int it = 0; it < 10; ++it) {
             auto r = runLMOnce(trimmed, outputSize,
                                 trimmedResult.position, trimmedResult.rotationEuler,

@@ -1,13 +1,31 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later WITH Plugin-Linking-Exception
+#include "entity/components/Clip.hpp"
+#include "entity/components/Layer.hpp"
 #include "entity/core/Types.hpp"
+
+#include <entt/entt.hpp>
 
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
 #include <utility>
 #include <vector>
 
 namespace entity {
+
+/** Start and end on the timeline. Edits of a media clip's length change its Clip;
+ *  Layer has the rest. */
+inline std::optional<std::pair<FrameNumber, FrameNumber>> layerSpan(const entt::registry& registry,
+                                                                    entt::entity          e) {
+    if (const auto* clip = registry.try_get<Clip>(e)) {
+        return std::pair{clip->startFrame, clip->startFrame + clip->duration};
+    }
+    if (const auto* layer = registry.try_get<Layer>(e)) {
+        return std::pair{layer->startFrame, layer->startFrame + layer->duration};
+    }
+    return std::nullopt;
+}
 
 /** The start nearest to `wanted` where `duration` frames touch none of `taken`
  *  (start, end). There is always one: after the last. */

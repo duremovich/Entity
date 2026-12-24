@@ -1,0 +1,74 @@
+{
+    "version": 1,
+    "description": "Soft edges fade the light evenly (#7): in the middle of the fade an output gives half the light, 0.5^(1/2.2) of the display value, so two overlapping projectors add up to one. Before, it was half the value, a fifth of the light. Passes without checking when there is no display.",
+    "commands": [
+        {
+            "type": "AddScreen",
+            "name": "S",
+            "width": 64,
+            "height": 64
+        },
+        {
+            "type": "ImportVideo",
+            "filepath": "tests/fixtures/color/hap_q.mov",
+            "trackIndex": 0,
+            "position": 0
+        },
+        {
+            "type": "AddProjectorOutput",
+            "screenName": "S",
+            "displayIndex": 0,
+            "width": 256,
+            "height": 128,
+            "direct": true,
+            "softEdgeRight": 0.5
+        },
+        {
+            "type": "WaitUntilOutputPixels",
+            "output": "DirectOutput_S",
+            "timeoutSeconds": 20,
+            "tolerance": 5,
+            "points": [
+                {
+                    "x": 0.25,
+                    "y": 0.5,
+                    "rgb": [
+                        207,
+                        207,
+                        207
+                    ]
+                },
+                {
+                    "x": 0.625,
+                    "y": 0.5,
+                    "rgb": [
+                        192,
+                        192,
+                        192
+                    ]
+                },
+                {
+                    "x": 0.75,
+                    "y": 0.5,
+                    "rgb": [
+                        151,
+                        151,
+                        151
+                    ]
+                },
+                {
+                    "x": 0.875,
+                    "y": 0.5,
+                    "rgb": [
+                        89,
+                        89,
+                        89
+                    ]
+                }
+            ]
+        },
+        {
+            "type": "Exit"
+        }
+    ]
+}

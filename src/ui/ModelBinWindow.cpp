@@ -109,17 +109,13 @@ void ModelBinWindow::renderPendingImportModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(btnWidth, 0))) {
-            // Cancel = Link without remember (mirror of media's cancel).
-            m_engine->resolvePendingObjectImport(
-                Engine::ImportMode::Link, /*subfolder*/ "",
-                /*rememberStorage*/ false);
+            m_engine->cancelPendingObjectImport();
             m_modalLastFilepath.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     } else if (pending && m_modalLastFilepath == pending->sourceFilePath) {
-        m_engine->resolvePendingObjectImport(
-            Engine::ImportMode::Link, "", false);
+        m_engine->cancelPendingObjectImport();  // Esc
         m_modalLastFilepath.clear();
     }
 }

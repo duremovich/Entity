@@ -953,11 +953,13 @@ void ProjectorCalibrationWindow::renderSolveBar() {
     glm::vec3 initialPos(0.0f, 3.0f, 5.0f);
     glm::vec3 initialRot(-20.0f, 0.0f, 0.0f);
     float     initialFov = 50.0f;
+    glm::vec2 currentLens(0.0f);
     if (reg.valid(m_projectorEntity)) {
         if (const auto* p = reg.try_get<Projector>(m_projectorEntity)) {
             initialPos = glm::vec3(p->position[0], p->position[1], p->position[2]);
             initialRot = glm::vec3(p->rotation[0], p->rotation[1], p->rotation[2]);
             initialFov = p->fovDegrees;
+            currentLens = {p->distortionK1, p->distortionK2};
         }
     }
 
@@ -967,7 +969,7 @@ void ProjectorCalibrationWindow::renderSolveBar() {
         std::vector<CorrespondencePair> pairs(m_points.begin(), m_points.end());
         m_lastResult  = CalibrationSolver::solveRefine(pairs, m_outputSize,
                                                         initialPos, initialRot, initialFov,
-                                                        m_lockFov, m_lockDistortion);
+                                                        m_lockFov, m_lockDistortion, currentLens);
         m_hasSolution = m_lastResult.success;
         m_residuals   = m_hasSolution
             ? CalibrationSolver::perPointResiduals(pairs, m_outputSize, m_lastResult)

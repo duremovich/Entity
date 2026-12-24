@@ -171,6 +171,22 @@ TEST(ProjectManagerPath, AddMediaFileIsIdempotentAndPreservesKind) {
 }
 
 // #23
+TEST(ProjectManagerPath, AnEntryForTheLogicalPathDoesntHideTheVersions) {
+    using PathKind = entity::ProjectManager::PathKind;
+    TempProject            tp("logical");
+    entity::ProjectManager pm;
+    pm.setProjectPath(tp.projectFile);
+    pm.addMediaFile("content/tone_v1.mov", PathKind::Managed);
+    pm.addMediaFile("content/tone_v2.mov", PathKind::Managed);
+    pm.addMediaFile("content/tone.mov", PathKind::Linked);
+    pm.addMediaFile("C:/elsewhere/tone.mov", PathKind::Linked);
+    pm.addMediaFile("content/other.mov", PathKind::Managed);
+    pm.dropEntriesOfLogicalPaths();
+    EXPECT_EQ(pm.loadedMediaFiles().size(), 4u);
+    EXPECT_FALSE(pm.findEntry("content/tone.mov"));
+    EXPECT_NE(pm.decoderPathFor("content/tone.mov").find("tone_v2"), std::string::npos);
+}
+
 TEST(ProjectName, WindowsRulesAreCheckedUpFront) {
     using entity::ProjectManager;
     for (const char* ok : {"my-show", "Act 1 \xE2\x80\x94 Final", "console", "COM10", "v1.2", ".hidden"}) {

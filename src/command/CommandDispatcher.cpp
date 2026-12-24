@@ -279,8 +279,8 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
 
         // A wait that was there already belongs to the script, and must not slow
         // the user's commands down to one per frame.
-        const bool waiting =
-            m_waitFramesRemaining > 0 || m_waitUntilActive || m_waitPredicateActive;
+        const bool waiting = affinity != Affinity::Show &&
+            (m_waitFramesRemaining > 0 || m_waitUntilActive || m_waitPredicateActive);
         bool success = false;
         try {
             // The show thread's commands have no timeline of their own, and what

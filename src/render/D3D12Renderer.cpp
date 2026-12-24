@@ -6278,7 +6278,8 @@ void D3D12Renderer::drawMeshTriangles(TextureRef texture, const ProjectedVertex*
     tl_activeCmdList->SetGraphicsRootSignature(m_meshTriRootSignature.Get());
     tl_activeCmdList->SetGraphicsRootShaderResourceView(
         0, vb.buffer->GetGPUVirtualAddress() + vb.used);
-    vb.used += bytes;
+    // The next draw's view starts on a whole vertex and on 16 bytes.
+    vb.used += (bytes + 79) / 80 * 80;
     const float pixelConstants[2] = {brightness, gamma};
     tl_activeCmdList->SetGraphicsRoot32BitConstants(2, 2, pixelConstants, 0);
 

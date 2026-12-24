@@ -489,6 +489,12 @@ entity_add_integration_test(audio_follows_media_swap audio_follows_media_swap.js
 # Media on an empty clip, and other media on a clip the playhead is parked on.
 entity_add_integration_test(clip_media_shows clip_media_shows.json)
 
+# #6: the alpha plane of Hap Q Alpha.
+entity_add_integration_test(hap_q_alpha hap_q_alpha.json)
+
+# #7: two overlapping projectors add up to one.
+entity_add_integration_test(soft_edge_light soft_edge_light.json)
+
 # #138: a split clip shows the same frames as the whole one.
 entity_add_integration_test(split_clip_frames split_clip_frames.json)
 

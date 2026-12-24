@@ -322,13 +322,17 @@ Result HAPDecoder::decodeFrame(FrameNumber frameNumber, DecodedFrame& outFrame) 
     }
 
     // Hap Q Alpha (HapM): the alpha plane goes behind the colour.
-    const bool separateAlpha =
-        hap.alphaFormat == HapPixelFormat::BC4_UNORM &&
-        hap.colorSpace == HapColorSpace::YCoCg_scaled &&
-        hap.alphaData.size() ==
-            DecodedFrame::bytesFor(m_width, m_height, TextureFormat::BC4_UNORM);
+    // Either may be longer than it needs to be.
+    const std::size_t alphaBytes =
+        DecodedFrame::bytesFor(m_width, m_height, TextureFormat::BC4_UNORM);
+    const bool separateAlpha = hap.alphaFormat == HapPixelFormat::BC4_UNORM &&
+                               hap.colorSpace == HapColorSpace::YCoCg_scaled &&
+                               hap.alphaData.size() >= alphaBytes;
     if (separateAlpha) {
-        hap.textureData.insert(hap.textureData.end(), hap.alphaData.begin(), hap.alphaData.end());
+        hap.textureData.resize(
+            DecodedFrame::bytesFor(m_width, m_height, TextureFormat::BC3_UNORM));
+        hap.textureData.insert(hap.textureData.end(), hap.alphaData.begin(),
+                               hap.alphaData.begin() + static_cast<std::ptrdiff_t>(alphaBytes));
     }
 
     outFrame.cpuData = std::move(hap.textureData);

@@ -1,0 +1,30 @@
+{
+    "version": 1,
+    "description": "Hap Q Alpha (#6): with full alpha it is Hap Q, with none the layer below shows untouched, and with alpha in its left half only the right half shows the layer below. The last check needs a display. Media: tests/fixtures/color/make_hap_q_alpha.py.",
+    "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 1, "position": 0},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/hap_q_alpha/under.hash", "screen": "S"},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/color/hap_q.mov", "trackIndex": 0, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/hap_q_alpha/hap_q.hash", "screen": "S"},
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "DeleteClip"},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/color/hap_q_alpha_opaque.mov", "trackIndex": 0, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/hap_q_alpha/opaque.hash", "screen": "S", "goldenFilepath": "test_output/hap_q_alpha/hap_q.hash"},
+        {"type": "SelectClip", "trackIndex": 0, "clipIndex": 0},
+        {"type": "DeleteClip"},
+        {"type": "ImportVideo", "filepath": "tests/fixtures/color/hap_q_alpha_clear.mov", "trackIndex": 0, "position": 0},
+        {"type": "WaitUntilClipPresentedFrame", "trackIndex": 0, "clipIndex": 0, "expected": 0, "tolerance": 0, "timeoutSeconds": 20},
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "CaptureHash", "hashFilepath": "test_output/hap_q_alpha/clear.hash", "screen": "S", "goldenFilepath": "test_output/hap_q_alpha/under.hash"},
+        {"type": "SetClipMedia", "trackIndex": 0, "clipIndex": 0, "filepath": "tests/fixtures/color/hap_q_alpha_left.mov"},
+        {"type": "AddProjectorOutput", "screenName": "S", "displayIndex": 0, "width": 128, "height": 128, "direct": true},
+        {"type": "WaitUntilOutputPixels", "output": "DirectOutput_S", "timeoutSeconds": 20, "tolerance": 12, "points": [{"x": 0.25, "y": 0.25, "rgb": [207, 207, 207]}, {"x": 0.25, "y": 0.75, "rgb": [207, 207, 207]}, {"x": 0.75, "y": 0.25, "rgb": [84, 209, 43]}, {"x": 0.75, "y": 0.75, "rgb": [207, 207, 207]}]},
+        {"type": "Exit"}
+    ]
+}

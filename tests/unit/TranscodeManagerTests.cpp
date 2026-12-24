@@ -174,14 +174,18 @@ TEST(TranscodeManagerRoundTrip, TwoAtATime) {
     for (const auto& k : keys) mgr.enqueue(k, "hap", 0.0);
     int most = 0;
     for (bool busy = true; busy;) {
-        int running = 0;
+        std::vector<std::string> running;
         busy = false;
         for (const auto& k : keys) {
             const TranscodeState state = mgr.statusOf(k)->state;
-            running += state == TranscodeState::Running;
+            if (state == TranscodeState::Running) running.push_back(k);
             busy |= state == TranscodeState::Running || state == TranscodeState::Queued;
         }
-        most = std::max(most, running);
+        // One may have made way for the next while this read them. Those that still
+        // run were all running at once.
+        most = std::max(most, static_cast<int>(std::ranges::count_if(running, [&](const auto& k) {
+            return mgr.statusOf(k)->state == TranscodeState::Running;
+        })));
     }
     EXPECT_LE(most, TranscodeWorker::kMaxRunning);
     for (const auto& k : keys) EXPECT_EQ(mgr.statusOf(k)->state, TranscodeState::Done);

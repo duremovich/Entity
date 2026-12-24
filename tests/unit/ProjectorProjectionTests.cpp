@@ -172,19 +172,27 @@ std::vector<CalibrationPoint> measured(const Lens<float>& lens, float offBy) {
 }
 }  // namespace
 
-// #38: smooth through the points, where the old blend had a crease in each.
-TEST(ProjectorProjection, TheSplineIsSmoothAndHitsThePoints) {
-    const Lens<float>  lens(kFov, kAspect, 0.0f, 0.0f);
-    const auto         points = measured(lens, 0.02f);
-    const ResidualWarp warp(viewProjection(), lens, points);
-    ASSERT_TRUE(warp.isSpline());
+// #38: the old blend went flat around each point, so it showed them as dents.
+TEST(ProjectorProjection, TheSplineHitsThePointsAndIsEvenInBetween) {
+    const Lens<float> lens(kFov, kAspect, 0.0f, 0.0f);
+    const auto        points = measured(lens, 0.02f);
+    const ResidualWarp uneven(viewProjection(), lens, points);
+    ASSERT_TRUE(uneven.isSpline());
     for (std::size_t i = 0; i < points.size(); ++i) {
         const glm::vec2 at = *projectToUv(viewProjection(), kWorld[i], lens);
-        expectNear(warp.apply(at), {points[i].projectorUV[0], points[i].projectorUV[1]}, 1e-4f);
-        // The slope on both sides of the point is the same.
-        const glm::vec2 h(0.002f, 0.0f);
-        const glm::vec2 left = warp.apply(at) - warp.apply(at - h), right = warp.apply(at + h) - warp.apply(at);
-        expectNear(left / h.x, right / h.x, 0.1f);
+        expectNear(uneven.apply(at), {points[i].projectorUV[0], points[i].projectorUV[1]}, 1e-4f);
+    }
+
+    // Points that are all off by an even stretch: so is everything else.
+    const auto stretched = [](glm::vec2 uv) { return uv * glm::vec2(1.04f, 0.97f) + 0.01f; };
+    auto       even      = points;
+    for (std::size_t i = 0; i < even.size(); ++i) {
+        const glm::vec2 to  = stretched(*projectToUv(viewProjection(), kWorld[i], lens));
+        even[i].projectorUV = {to.x, to.y};
+    }
+    const ResidualWarp warp(viewProjection(), lens, even);
+    for (const glm::vec2 uv : {glm::vec2(0.1f), glm::vec2(0.5f), glm::vec2(0.42f, 0.61f), glm::vec2(0.9f)}) {
+        expectNear(warp.apply(uv), stretched(uv), 1e-3f);
     }
 }
 
@@ -262,6 +270,45 @@ TEST(CalibrationSolver, FourPointsAreEnough) {
                                                   kEuler + glm::vec3(2, -2, 2), kFov, true);
     ASSERT_TRUE(r.success) << r.errorMessage;
     EXPECT_LT(r.rmsErrorPixels, 1.0f);
+}
+
+// Too few points to say anything about the lens: it stays what it was.
+TEST(CalibrationSolver, FourPointsKeepTheLens) {
+    std::vector<CorrespondencePair> pairs;
+    const Lens<float>               lens(kFov, kAspect, 0.12f, 0.03f);
+    for (const glm::vec3 w : {glm::vec3(-1, 0, 0), glm::vec3(1, 0, 0), glm::vec3(1, 1, 0),
+                              glm::vec3(-1, 1.2f, 0)}) {
+        pairs.push_back({w, *projectToUv(viewProjection(), w, lens)});
+    }
+    const auto r = CalibrationSolver::solveRefine(pairs, kOutput, kPos + glm::vec3(0.2f), kEuler,
+                                                  kFov, true, false, {0.12f, 0.03f});
+    ASSERT_TRUE(r.success) << r.errorMessage;
+    EXPECT_FLOAT_EQ(r.distortionK1, 0.12f);
+    EXPECT_FLOAT_EQ(r.distortionK2, 0.03f);
+    EXPECT_LT(r.rmsErrorPixels, 1.0f);
+}
+
+// All points on one small prop, a few pixels off: the far end of the picture must
+// not be thrown about by them.
+TEST(ResidualWarp, PointsCloseTogetherDontMoveTheRestFar) {
+    const Lens<float>               lens(kFov, kAspect, 0.0f, 0.0f);
+    std::vector<CalibrationPoint>   points;
+    int                             i = 0;
+    for (const glm::vec3 w : {glm::vec3(0, 0, 0), glm::vec3(0.1f, 0, 0), glm::vec3(0.1f, 0.1f, 0),
+                              glm::vec3(0, 0.1f, 0), glm::vec3(0.05f, 0.05f, 0),
+                              glm::vec3(0.07f, 0.02f, 0)}) {
+        const glm::vec2 uv = *projectToUv(viewProjection(), w, lens);
+        const float     off = (i++ % 2 ? 3.0f : -3.0f) / kOutput.x;
+        CalibrationPoint point;
+        point.worldPos    = {w.x, w.y, w.z};
+        point.projectorUV = {uv.x + off, uv.y};
+        points.push_back(point);
+    }
+    const ResidualWarp warp(viewProjection(), lens, points);
+    ASSERT_TRUE(warp.isSpline());
+    for (const glm::vec2 uv : {glm::vec2(0, 0), glm::vec2(1, 0), glm::vec2(0, 1), glm::vec2(1, 1)}) {
+        EXPECT_LT(glm::length((warp.apply(uv) - uv) * glm::vec2(kOutput)), 5.0f);
+    }
 }
 
 // One point placed wrong: the rest is solved, and the user is told which.

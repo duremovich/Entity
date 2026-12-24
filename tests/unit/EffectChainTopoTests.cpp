@@ -151,8 +151,8 @@ TEST(EffectChainTopo, CycleFallsBackToLinear) {
 TEST(EffectChainTopo, DiamondBranchesResolve) {
     // source fans out to a and b; both feed c... c has 1 input in v1
     // kinds, so model the diamond as: source→a, source→b, a→c,
-    // b unconsumed (dead branch). Verifies parallel branches sort and
-    // dead branches stay in the plan without cycling.
+    // b unconsumed (dead branch). Parallel branches sort, and
+    // what leads nowhere is not rendered.
     entt::registry reg;
     auto a = makeEffect(reg, "core.gaussian_blur");
     auto b = makeEffect(reg, "core.invert");
@@ -169,15 +169,13 @@ TEST(EffectChainTopo, DiamondBranchesResolve) {
 
     auto plan = effects::buildEffectExecutionPlan(reg, chain, &kindRegistry());
     EXPECT_FALSE(plan.linearFallback);
-    ASSERT_EQ(plan.steps.size(), 3u);
+    ASSERT_EQ(plan.steps.size(), 2u);
     const int aStep = stepOf(plan, a);
     const int cStep = stepOf(plan, c);
     EXPECT_LT(aStep, cStep);  // producer before consumer
     EXPECT_EQ(plan.steps[static_cast<std::size_t>(cStep)].inputs[0], aStep);
     EXPECT_EQ(plan.outputIndex, cStep);
-    // b reads the layer source on its own branch.
-    const int bStep = stepOf(plan, b);
-    EXPECT_EQ(plan.steps[static_cast<std::size_t>(bStep)].inputs[0], -1);
+    EXPECT_EQ(stepOf(plan, b), -1);
 }
 
 TEST(EffectChainTopo, DisabledOutputNodeResolvesToProducer) {

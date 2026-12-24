@@ -20,6 +20,7 @@
 #include <cstring>
 #include <cctype>
 #include <algorithm>
+#include <set>
 #include <iostream>
 #include <unordered_map>
 #include <unordered_set>
@@ -458,7 +459,11 @@ bool ProjectManager::load(const std::filesystem::path& filepath,
 
         // Original path is the identity — library already has it from the
         // serializer loading mediaLibrary above, but this is idempotent.
-        addMediaFile(mediaPath);
+        // "tone.mov" that stands for the latest of tone_v1, tone_v2... is no file
+        // of its own: as an entry it would hide the versions from the clip.
+        if (!versionTagOf(mediaPath).empty() || !findLatestInGroup(mediaPath)) {
+            addMediaFile(mediaPath);
+        }
 
         std::cout << "[ProjectManager] Loaded media: " << openPath << std::endl;
       } catch (const std::exception& e) {
@@ -621,6 +626,18 @@ ProjectManager::versionsOf(const std::string& storedPath) const {
         return compareVersionTags(versionTagOf(a->originalPath), versionTagOf(b->originalPath)) > 0;
     });
     return out;
+}
+
+void ProjectManager::dropEntriesOfLogicalPaths() {
+    std::set<std::string> managed;
+    for (const auto& e : m_loadedMediaFiles) {
+        if (e.pathKind == PathKind::Managed) managed.insert(groupKeyOf(e.originalPath));
+    }
+    // Linked media has absolute paths, so it never shares a folder with these.
+    std::erase_if(m_loadedMediaFiles, [&](const MediaLibraryEntry& e) {
+        return e.pathKind == PathKind::Linked && versionTagOf(e.originalPath).empty() &&
+               managed.contains(groupKeyOf(e.originalPath));
+    });
 }
 
 void ProjectManager::markMissingMedia() {

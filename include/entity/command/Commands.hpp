@@ -3425,9 +3425,11 @@ private:
 class AddProjectorOutputCommand : public Command {
 public:
     AddProjectorOutputCommand(std::string screenName, int32_t displayIndex,
-                              int32_t width, int32_t height, bool direct)
+                              int32_t width, int32_t height, bool direct,
+                              float softEdgeRight = 0.0f)
         : m_screenName(std::move(screenName)), m_displayIndex(displayIndex),
-          m_width(width), m_height(height), m_direct(direct) {}
+          m_width(width), m_height(height), m_direct(direct),
+          m_softEdgeRight(softEdgeRight) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "AddProjectorOutput"; }
@@ -3442,6 +3444,7 @@ private:
     int32_t m_width;
     int32_t m_height;
     bool    m_direct;
+    float   m_softEdgeRight;  // with `direct`: through a surface that fades out there
 };
 
 /**

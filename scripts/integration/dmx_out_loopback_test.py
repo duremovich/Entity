@@ -5,25 +5,8 @@ Drives two SetDmxOut commands via a --script JSON. The plugin's
 OutboundSender emits ArtDmx packets at 44 Hz for the merged channel
 state (ch1=255, ch5=128 on universe 0).
 
-Strict assertions:
-  - SetDmxOut commands reached the dispatcher.
-  - Plugin's outbound sender started (proves OutboundBridge wiring).
-
-Best-effort assertion:
-  - Python sniffer on 127.0.0.1:6454 captures the emitted packet bytes.
-
-The sniffer capture is flaky on Windows: when external Art-Net traffic
-or other UDP services are active, the editor's outbound packets
-sometimes don't deliver to a sibling Python process via loopback even
-though the editor's sendto returns success. This is a Windows
-networking quirk we haven't fully tracked down (the same outbound
-sender ships packets fine to real network targets and to non-Python
-loopback listeners). Treated as informational here, not a failure.
-
-TODO: investigate the deeper Windows quirk with PresentMon-equivalent
-UDP tracing tools. Until resolved, the strict assertions + the
-manual Wireshark validation in the PR description are the load-bearing
-verification gates.
+Asserts that both commands reached the dispatcher, that the sender started, and
+that a sniffer on 127.0.0.1:6454 sees the channels.
 
 Usage:
     python scripts/integration/dmx_out_loopback_test.py
@@ -91,10 +74,15 @@ def main() -> int:
     print(f"Sniffer bound on 127.0.0.1:{DMX_PORT}")
 
     print(f"Spawning editor: {EDITOR_EXE}")
+    # Into a file: a pipe nobody reads yet fills up, and the editor would hang in
+    # its start-up output before it opens the socket.
+    log_path = REPO_ROOT / "debug" / "dmx_out_loopback.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [str(EDITOR_EXE), "--headless", "--script", str(SCRIPT_PATH)],
         cwd=str(REPO_ROOT), env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        stdout=log, stderr=subprocess.STDOUT,
         text=True, bufsize=1,
     )
 
@@ -122,14 +110,12 @@ def main() -> int:
     sniffer.close()
 
     try:
-        out, _ = proc.communicate(timeout=10)
+        proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         proc.kill()
-        out, _ = proc.communicate()
+        proc.wait()
 
-    log_path = REPO_ROOT / "debug" / "dmx_out_loopback.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(out)
+    out = log_path.read_text(encoding="utf-8", errors="replace")
 
     print(f"Sniffer captured {received} ArtDmx packet(s); universe-0 seen: {saw_universe0}; target combo seen: {saw_target}")
 
@@ -140,11 +126,7 @@ def main() -> int:
     #     SetDmxOutCommand (proves the OutboundBridge wiring works
     #     end-to-end through to the plugin's table).
     #
-    # The Python sniffer capture is informational on Windows
-    # (inter-process UDP loopback delivery for this socket pattern is
-    # flaky for reasons we haven't fully tracked down). The plugin's
-    # own per-tick send is verified separately by the OutboundSender's
-    # send loop; real-network consumers receive packets normally.
+    #  3. The packet arrives.
     if "dmx-artnet: outbound sender running at 44 Hz" not in out:
         print("FAIL: plugin never logged outbound-sender startup",
               file=sys.stderr)
@@ -158,13 +140,9 @@ def main() -> int:
               file=sys.stderr)
         return 1
 
-    if saw_target:
-        print("  ok: sniffer captured the target packet (bonus)")
-    else:
-        print("  note: sniffer didn't capture loopback packet (Windows UDP "
-              "loopback quirk; outbound path verified via SetDmxOut command "
-              "trace + plugin startup log)")
-
+    if not saw_target:
+        print("FAIL: no packet with ch1=255 and ch5=128", file=sys.stderr)
+        return 1
     print("PASS")
     return 0
 
