@@ -2350,9 +2350,7 @@ void Engine::resolvePendingImport(ImportMode mode,
             m_projectManager->projectPath().parent_path();
         const fs::path contentDir =
             projectRoot / ProjectManager::kContentDir;
-        const fs::path targetDir = subfolder.empty()
-            ? contentDir
-            : (contentDir / entity::utf8ToPath(subfolder));
+        const fs::path targetDir = entity::folderInside(contentDir, subfolder);
         const fs::path source = entity::utf8ToPath(p.sourceFilePath);
         const fs::path target = targetDir / source.filename();
 
@@ -3727,8 +3725,7 @@ std::string Engine::applyImportMode(const std::string& sourceAbsolutePath,
     // unsorted/ default is gone; users organize via the modal's subfolder
     // field (or after-the-fact via Explorer / drag — both pick up via
     // ContentScanner).
-    const fs::path targetDir = subfolder.empty() ? contentDir
-                                                  : (contentDir / entity::utf8ToPath(subfolder));
+    const fs::path targetDir = entity::folderInside(contentDir, subfolder);
     fs::create_directories(targetDir, ec);
     if (ec) {
         std::cerr << "[Engine] Failed to create import subfolder "
@@ -3833,8 +3830,7 @@ std::string Engine::applyObjectImportMode(const std::string& sourceAbsolutePath,
         }
     }
 
-    const fs::path targetDir = subfolder.empty() ? objectsDir
-                                                  : (objectsDir / entity::utf8ToPath(subfolder));
+    const fs::path targetDir = entity::folderInside(objectsDir, subfolder);
     fs::create_directories(targetDir, ec);
     if (ec) {
         std::cerr << "[Engine] Failed to create object subfolder "
@@ -3922,9 +3918,7 @@ void Engine::resolvePendingObjectImport(ImportMode mode,
             m_projectManager->projectPath().parent_path();
         const fs::path objectsDir =
             projectRoot / ProjectManager::kObjectsDir;
-        const fs::path targetDir = subfolder.empty()
-            ? objectsDir
-            : (objectsDir / entity::utf8ToPath(subfolder));
+        const fs::path targetDir = entity::folderInside(objectsDir, subfolder);
         const fs::path source = entity::utf8ToPath(p.sourceFilePath);
         const fs::path target = targetDir / source.filename();
 

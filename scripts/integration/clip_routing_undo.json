@@ -1,0 +1,20 @@
+{
+    "version": 1,
+    "description": "Routing a clip with a tiled routing to one screen, then undo: the tiled routing is back, not all screens. Redo goes to the one screen again.",
+    "commands": [
+        {"type": "AddScreen", "name": "Left", "width": 1920, "height": 1080},
+        {"type": "AddScreen", "name": "Right", "width": 1920, "height": 1080},
+        {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "SetContentRouting", "trackIndex": 0, "clipIndex": 0, "mode": "Tiled", "targets": [
+            {"screenName": "Left", "uvRect": [0, 0, 0.5, 1]},
+            {"screenName": "Right", "uvRect": [0.5, 0, 0.5, 1]}]},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Custom Routing 1"},
+        {"type": "SetClipTargetScreen", "trackIndex": 0, "clipIndex": 0, "screenName": "Left"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Left"},
+        {"type": "Undo"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Custom Routing 1"},
+        {"type": "Redo"},
+        {"type": "AssertLayerProperties", "trackIndex": 0, "layerIndex": 0, "routing": "Left"},
+        {"type": "Exit"}
+    ]
+}

@@ -16,6 +16,7 @@
 #include <entt/entt.hpp>
 #include <nlohmann/json.hpp>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <optional>
 #include <array>
@@ -1922,13 +1923,9 @@ private:
  */
 class SetClipTargetScreenCommand : public UndoableCommand {
 public:
+    // By name, as in the JSON. "All Screens" or empty: every visible screen.
     SetClipTargetScreenCommand(int trackIndex, int clipIndex, const std::string& screenName)
         : m_trackIndex(trackIndex), m_clipIndex(clipIndex), m_screenName(screenName) {}
-
-    // Screens are identified by name, not entity — matches JSON schema and
-    // survives project reloads where entt::entity values aren't stable.
-    // Pass "All Screens" (or empty) for the null-target case.
-    void setPreviousScreenName(std::string prev) { m_previousScreenName = std::move(prev); }
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
@@ -1942,7 +1939,11 @@ private:
     int m_trackIndex;
     int m_clipIndex;
     std::string m_screenName;
-    std::optional<std::string> m_previousScreenName;
+    struct Previous {
+        entt::entity asset{entt::null};
+        entt::entity screen{entt::null};
+    };
+    std::optional<Previous> m_previous;
 };
 
 /**
@@ -3538,25 +3539,31 @@ private:
 };
 
 /**
- * Test hook: destroy the named Model entity, as the Model Bin's delete
- * button does. Screens that referenced it keep the dangling id (the bake
- * treats it as no model). Not undoable.
+ * Delete a model and its entries in the object library; the files stay on disk.
+ * Screens and props keep the id: without a Model they draw a flat quad or nothing,
+ * and undo puts the model back on the same entity (ADR-0030).
  *
  * JSON: {"type":"DeleteModel","modelName":"Default 16:9 Plane"}
  */
-class DeleteModelCommand : public Command {
+class DeleteModelCommand : public UndoableCommand {
 public:
-    explicit DeleteModelCommand(std::string modelName) : m_modelName(std::move(modelName)) {}
+    explicit DeleteModelCommand(std::string modelName);
+    explicit DeleteModelCommand(entt::entity model);
+    ~DeleteModelCommand() override;
 
     bool execute(Engine& engine) override;
+    bool undo(Engine& engine) override;
+    bool targetGone(Engine& engine) const override;
     const char* getTypeName() const override { return "DeleteModel"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override;
-    Affinity getAffinity() const override { return Affinity::Editor; }
     static CommandPtr fromJson(const nlohmann::json& j);
 
 private:
     std::string m_modelName;
+    entt::entity m_model{entt::null};
+    struct Kept;  // while it is deleted
+    std::unique_ptr<Kept> m_kept;
 };
 
 /**

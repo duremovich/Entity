@@ -357,6 +357,9 @@ void MediaBinWindow::renderPendingImportModal() {
                     "land in content/ root.");
             }
             ImGui::EndDisabled();
+            const bool badFolder = m_modalChosenMode == 1 && m_modalSubfolderBuf[0] &&
+                                   !entity::staysInside(entity::utf8ToPath(m_modalSubfolderBuf));
+            if (badFolder) ImGui::TextDisabled("Not a folder in content/, it will go to content/ itself.");
 
             ImGui::Checkbox("Don't ask Storage again##store", &m_modalDontAskStorage);
             if (ImGui::IsItemHovered()) {
@@ -409,7 +412,8 @@ void MediaBinWindow::renderPendingImportModal() {
             // (the radio reflected the resolved value); newly-asked
             // fields use the radio's chosen value.
             const auto mode = static_cast<Engine::ImportMode>(m_modalChosenMode);
-            const std::string subfolder = m_modalSubfolderBuf;
+            std::string subfolder = m_modalSubfolderBuf;
+            if (!entity::staysInside(entity::utf8ToPath(subfolder))) subfolder.clear();
             const bool transcode = (m_modalChosenTranscode != 0);
             m_engine->resolvePendingImport(
                 mode, subfolder, transcode,

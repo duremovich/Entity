@@ -1,0 +1,22 @@
+{
+    "version": 1,
+    "description": "Deleting a model with the X in the Model Bin and undoing it, while the screen that uses it is selected: the screen has its model again. Drawing Properties must not clear the link in between.",
+    "commands": [
+        {"type": "WaitSeconds", "count": 0.5},
+        {"type": "UiClick", "ref": "//Show Control/#CLOSE"},
+        {"type": "UiClick", "ref": "//Effect Graph/#CLOSE"},
+        {"type": "AssertShowMeshState", "meshCount": 1},
+        {"type": "UiFocusWindow", "ref": "//Screens"},
+        {"type": "UiDrag", "ref": "//Screens", "from": [60, 70], "to": [60, 70]},
+        {"type": "UiFocusWindow", "ref": "//Properties"},
+        {"type": "UiClick", "ref": "//Properties/**/Transform"},
+        {"type": "UiFocusWindow", "ref": "//Model Bin"},
+        {"type": "UiClick", "ref": "//Model Bin/**/X"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertShowMeshState", "meshCount": 0},
+        {"type": "Undo"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertShowMeshState", "meshCount": 1},
+        {"type": "Exit"}
+    ]
+}

@@ -1927,8 +1927,7 @@ void TimelineWidget::handleContextMenus() {
                     if (!m_commandDispatcher) return;
                     const auto* asset = registry.try_get<ContentRoutingAsset>(p.asset);
                     // Direct with single target → SetClipTargetScreenCommand (matches
-                    // existing PropertyWindow dispatch + lets undo capture the
-                    // previous screen name as a string).
+                    // existing PropertyWindow dispatch).
                     if (asset && asset->kind == RouteMode::Direct &&
                         asset->targets.size() == 1) {
                         std::string screenName = "All Screens";

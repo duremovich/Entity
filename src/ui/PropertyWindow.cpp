@@ -2324,8 +2324,7 @@ void PropertyWindow::renderScreenProperties() {
             if (screen->modelEntity != entt::null && registry.valid(screen->modelEntity)) {
                 if (const Model* m = registry.try_get<Model>(screen->modelEntity))
                     currentModelName = m->name;
-                else
-                    applyModelToScreen(*screen, entt::null, nullptr);  // stale reference — clear it
+                // Deleted: the link stays, undo brings the model back.
             }
             ImGui::SetNextItemWidth(-1);
             if (ImGui::BeginCombo("##model_picker", currentModelName.c_str())) {
@@ -2343,13 +2342,12 @@ void PropertyWindow::renderScreenProperties() {
         }
 
         // Show mesh stats for assigned model
-        if (screen->modelEntity != entt::null && registry.valid(screen->modelEntity)) {
-            if (const Model* model = registry.try_get<Model>(screen->modelEntity)) {
-                ImGui::TextDisabled("%zu verts  %zu tris",
-                    model->mesh.vertices.size(), model->mesh.indices.size() / 3);
-                if (ImGui::SmallButton("Clear")) {
-                    applyModelToScreen(*screen, entt::null, nullptr);
-                }
+        if (const Model* model = registry.valid(screen->modelEntity)
+                ? registry.try_get<Model>(screen->modelEntity) : nullptr) {
+            ImGui::TextDisabled("%zu verts  %zu tris",
+                model->mesh.vertices.size(), model->mesh.indices.size() / 3);
+            if (ImGui::SmallButton("Clear")) {
+                applyModelToScreen(*screen, entt::null, nullptr);
             }
         } else {
             ImGui::TextDisabled("Drag a model from Model Bin, or pick above.");
@@ -2460,8 +2458,6 @@ void PropertyWindow::renderPropProperties() {
         if (prop->modelEntity != entt::null && registry.valid(prop->modelEntity)) {
             if (const Model* m = registry.try_get<Model>(prop->modelEntity))
                 currentModelName = m->name;
-            else
-                applyModelToProp(*prop, entt::null, nullptr);  // stale reference
         }
         ImGui::SetNextItemWidth(-1);
         if (ImGui::BeginCombo("##prop_model_picker", currentModelName.c_str())) {
@@ -2477,13 +2473,12 @@ void PropertyWindow::renderPropProperties() {
         ImGui::SameLine();
         ImGui::TextDisabled("Model");
 
-        if (prop->modelEntity != entt::null && registry.valid(prop->modelEntity)) {
-            if (const Model* model = registry.try_get<Model>(prop->modelEntity)) {
-                ImGui::TextDisabled("%zu verts  %zu tris",
-                    model->mesh.vertices.size(), model->mesh.indices.size() / 3);
-                if (ImGui::SmallButton("Clear")) {
-                    applyModelToProp(*prop, entt::null, nullptr);
-                }
+        if (const Model* model = registry.valid(prop->modelEntity)
+                ? registry.try_get<Model>(prop->modelEntity) : nullptr) {
+            ImGui::TextDisabled("%zu verts  %zu tris",
+                model->mesh.vertices.size(), model->mesh.indices.size() / 3);
+            if (ImGui::SmallButton("Clear")) {
+                applyModelToProp(*prop, entt::null, nullptr);
             }
         } else {
             ImGui::TextDisabled("Drag a model from Model Bin, or pick above.");

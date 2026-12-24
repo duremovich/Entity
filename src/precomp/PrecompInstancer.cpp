@@ -124,6 +124,9 @@ void adoptPrecompMember(entt::registry& registry, entt::entity layer,
     registry.emplace_or_replace<PrecompMember>(layer, definitionId);
     registry.remove<VideoTexture, FrameBuffer, AudioSource, ClipDecodeState, RemotePatch,
                     ContentRouting, ContentRoutingRef>(layer);
+    // The old link too, or a copy pasted back out would play on that screen.
+    if (auto* clip = registry.try_get<Clip>(layer)) clip->targetScreen = entt::null;
+    if (auto* gen = registry.try_get<GenerativeLayer>(layer)) gen->targetScreen = entt::null;
 }
 
 PrecompInstancer::PrecompInstancer(entt::registry& registry, PrecompLibrary& library,

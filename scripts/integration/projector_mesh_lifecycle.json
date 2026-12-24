@@ -21,6 +21,12 @@
         {"type": "DeleteModel", "modelName": "Default 16:9 Plane"},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "AssertShowMeshState", "meshCount": 0},
+        {"type": "Undo"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertShowMeshState", "meshCount": 1},
+        {"type": "Redo"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertShowMeshState", "meshCount": 0},
         {"type": "AssertPlaybackState", "state": "Playing"},
 
         {"type": "LoadProject", "filepath": "test_output/projector_mesh_lifecycle/test.entity"},

@@ -261,6 +261,7 @@ entity_add_integration_test(missing_media_gate missing_media_gate.json)
 # contract. Requires test_media/basic_loop.mov — generate once with
 # scripts/perf/setup-test-media.ps1 (CI runs it before ctest).
 entity_add_integration_test(park_then_import_visible park_then_import_visible.json)
+entity_add_integration_test(clip_routing_undo clip_routing_undo.json)
 # Phase D entry, subtask 8 -- per-tick Director->Renderer bus loop end-to-end.
 entity_add_integration_test(director_renderer_smoke director_renderer_smoke.json)
 
@@ -548,6 +549,7 @@ if(ENTITY_ENABLE_UI_TESTS)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
     entity_add_integration_test(ui_properties_undo ui_properties_undo.json)
     entity_add_integration_test(ui_layer_routing ui_layer_routing.json)
+    entity_add_integration_test(ui_model_delete_undo ui_model_delete_undo.json)
     entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
     entity_add_integration_test(ui_stage_undo ui_stage_undo.json)
     entity_add_integration_test(ui_precomp_tabs ui_precomp_tabs.json)

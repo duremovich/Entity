@@ -47,6 +47,7 @@
 #include "entity/effects/EffectKindRegistry.hpp"
 #include "entity/effects/EffectParamJson.hpp"
 #include "entity/media/ObjLoader.hpp"
+#include <algorithm>
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <optional>
@@ -2224,6 +2225,12 @@ std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
                 entry.erase("lastProbeMtimeUnix");
                 entry.erase("probe");
             }
+        }
+        // Undoing a delete puts these back at the end.
+        for (const char* unordered : {"models", "objectLibrary"}) {
+            if (!project.contains(unordered)) continue;
+            auto& entries = project[unordered].get_ref<json::array_t&>();
+            std::sort(entries.begin(), entries.end());
         }
         // A file that turned up in content/: opening the project finds it again.
         if (project.contains("mediaLibrary")) {

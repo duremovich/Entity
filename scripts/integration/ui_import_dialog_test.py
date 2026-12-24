@@ -3,6 +3,8 @@
 
 They go to the subfolder that was chosen, also when one of them has to ask
 another question first.
+
+And what deleting a model leaves for the next import of its file, and for undo.
 """
 
 import json
@@ -72,6 +74,33 @@ def main() -> None:
         {"type": "UiCheck", "ref": model + "Don't ask Storage again##obj_store"},
         {"type": "UiClick", "ref": model + "Import"},
     ], ["objects/parts/d.obj", "objects/parts/e.obj"])
+
+    project = (WORK / "again" / "show" / "show.entity")
+    save = {"type": "SaveProject", "filepath": project.as_posix()}
+    d = models[0].as_posix()
+    run(editor, "again", models, [
+        {"type": "UiClick", "ref": model + "Link to original location##obj_store"},
+        {"type": "UiCheck", "ref": model + "Don't ask Storage again##obj_store"},
+        {"type": "UiClick", "ref": model + "Import"},
+        {"type": "WaitSeconds", "count": 0.3},
+        save,
+        {"type": "DeleteModel", "modelName": "d"},
+        {"type": "AssertUnsavedChanges", "expected": True},
+        {"type": "Undo"},
+        {"type": "AssertUnsavedChanges", "expected": False},
+        # Its file is back as a new model: undo skips the delete.
+        {"type": "CreateSolidLayer", "trackIndex": 0, "startFrame": 0, "duration": 90},
+        {"type": "DeleteModel", "modelName": "d"},
+        {"type": "ImportFiles", "files": [d]},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Undo"},
+        {"type": "AssertTrackLayerCount", "trackIndex": 0, "count": 0},
+        save,
+    ], [])
+    names = sorted(m["name"] for m in json.loads(project.read_text(encoding="utf-8"))["models"])
+    if [n for n in names if n in "de"] != ["d", "e"]:
+        sys.exit(f"FAIL: again: models in the project: {names}")
+    print("ok: each file has one model")
 
 
 if __name__ == "__main__":

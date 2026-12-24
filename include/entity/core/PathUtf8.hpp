@@ -71,7 +71,19 @@ inline std::filesystem::path utf8ToPath(const std::string& utf8) {
 inline bool staysInside(const std::filesystem::path& relative) {
     if (relative.empty() || relative.has_root_path()) return false;
     const auto normal = relative.lexically_normal();
-    return normal != "." && *normal.begin() != "..";
+    // Windows drops dots and spaces at the end of a name: ".. " may be ".." to it.
+    for (const auto& part : normal) {
+        const std::string name = pathToUtf8(part);
+        if (!name.empty() && name.find_first_not_of(". ") == std::string::npos) return false;
+    }
+    return true;
+}
+
+/// `base` / `subfolder` as the user typed it, or `base` if that would lead out of it.
+inline std::filesystem::path folderInside(const std::filesystem::path& base,
+                                          const std::string& subfolder) {
+    const auto relative = utf8ToPath(subfolder);
+    return staysInside(relative) ? base / relative : base;
 }
 
 }  // namespace entity

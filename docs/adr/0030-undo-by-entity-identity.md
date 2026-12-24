@@ -67,4 +67,4 @@ Ctrl+Z must not light or darken a projector or move its picture to another displ
 So these are not undoable: the Enabled tick of an output or projector, and an
 output's display, resolution and window. An output that comes back is switched off.
 Undoing the creation of an output does remove it, also when it is lit by then.
-Also not undoable: calibration, and deleting a model.
+Deleting a model parks it the same way. Not undoable: calibration.

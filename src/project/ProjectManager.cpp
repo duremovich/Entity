@@ -1025,7 +1025,7 @@ ProjectManager::collectLinkedIntoProject(const std::string& subfolder) {
     const std::string sub = subfolder.empty()
                                 ? std::string(kUnsortedDir)
                                 : subfolder;
-    const fs::path targetDirAbs = projectRoot / kContentDir / sub;
+    const fs::path targetDirAbs = entity::folderInside(projectRoot / kContentDir, sub);
     const fs::path archiveDirAbs = targetDirAbs / kArchiveDir;
 
     std::error_code ec;

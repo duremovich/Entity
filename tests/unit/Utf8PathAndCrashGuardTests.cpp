@@ -192,7 +192,15 @@ TEST(PathUtf8, StaysInside) {
     for (const char* good : {"a.mov", "content/video/a.mov", "a/../b.mov", "..a/b"}) {
         EXPECT_TRUE(staysInside(good)) << good;
     }
-    for (const char* bad : {"", ".", "..", "../a", "a/../../b", "/a", "C:/a", "C:a", "//server/a"}) {
+    for (const char* bad : {"", ".", "..", "../a", "a/../../b", "/a", "C:/a", "C:a", "//server/a", ".. /a", "a/... "}) {
         EXPECT_FALSE(staysInside(bad)) << bad;
+    }
+}
+
+TEST(StaysInside, ImportFolderNeverLeavesTheProject) {
+    const std::filesystem::path base = "content";
+    EXPECT_EQ(entity::folderInside(base, "act1/b"), base / "act1/b");
+    for (const char* bad : {"", "..", "../../elsewhere", "a/../../b", "/etc", "C:/Windows"}) {
+        EXPECT_EQ(entity::folderInside(base, bad), base) << bad;
     }
 }

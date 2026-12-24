@@ -4013,15 +4013,6 @@ CommandPtr AddScreenCommand::fromJson(const nlohmann::json& j) {
 
 namespace {
 
-// Lookup screen name from entity. Returns "All Screens" for entt::null so
-// the string value round-trips through the command's public API cleanly.
-std::string screenNameForEntity(entt::registry& registry, entt::entity screen) {
-    if (screen == entt::null) return "All Screens";
-    auto* s = registry.try_get<Screen>(screen);
-    if (!s) return "All Screens";
-    return s->name;
-}
-
 // Apply a single-screen Direct target to a clip's ContentRoutingRef +
 // legacy alias. ADR-0022: ContentRoutingRef points at a library
 // ContentRoutingAsset; for a single-screen target we resolve to that
@@ -4055,9 +4046,8 @@ bool SetClipTargetScreenCommand::execute(Engine& engine) {
         return false;
     }
 
-    if (!m_previousScreenName.has_value()) {
-        m_previousScreenName = screenNameForEntity(registry, clip->targetScreen);
-    }
+    const auto* ref = registry.try_get<ContentRoutingRef>(clipEntity);
+    m_previous = Previous{ref ? ref->asset : entt::null, clip->targetScreen};
 
     // Find screen by name
     if (m_screenName == "All Screens" || m_screenName.empty()) {
@@ -4090,7 +4080,7 @@ bool SetClipTargetScreenCommand::execute(Engine& engine) {
 }
 
 bool SetClipTargetScreenCommand::undo(Engine& engine) {
-    if (!m_previousScreenName.has_value()) return false;
+    if (!m_previous) return false;
     auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
@@ -4100,17 +4090,9 @@ bool SetClipTargetScreenCommand::undo(Engine& engine) {
     auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) return false;
 
-    const std::string& name = *m_previousScreenName;
-    if (name == "All Screens" || name.empty()) {
-        applyClipTargetScreen(registry, clipEntity, *clip, entt::null);
-    } else {
-        entt::entity found = entt::null;
-        for (auto [e, s] : registry.view<Screen>().each()) {
-            if (s.name == name) { found = e; break; }
-        }
-        if (found == entt::null) return false;
-        applyClipTargetScreen(registry, clipEntity, *clip, found);
-    }
+    // The routing itself, which can be tiled or go to several screens.
+    registry.get_or_emplace<ContentRoutingRef>(clipEntity).asset = m_previous->asset;
+    clip->targetScreen = m_previous->screen;
     return true;
 }
 
@@ -6639,15 +6621,62 @@ CommandPtr ReloadModelMeshCommand::fromJson(const nlohmann::json& j) {
         j.value("subdivisions", 4));
 }
 
+struct DeleteModelCommand::Kept {
+    Model model;
+    std::vector<ProjectManager::ObjectLibraryEntry> files;
+};
+
+DeleteModelCommand::DeleteModelCommand(std::string modelName) : m_modelName(std::move(modelName)) {}
+DeleteModelCommand::DeleteModelCommand(entt::entity model) : m_model(model) {}
+DeleteModelCommand::~DeleteModelCommand() = default;
+
 bool DeleteModelCommand::execute(Engine& engine) {
     auto& registry = engine.getRegistry();
-    const entt::entity modelEntity = findModelByName(registry, m_modelName);
-    if (modelEntity == entt::null) {
+    if (m_model == entt::null) m_model = findModelByName(registry, m_modelName);
+    if (!registry.valid(m_model) || !registry.all_of<Model>(m_model)) {
         std::cerr << "[DeleteModel] Model not found: " << m_modelName << std::endl;
         return false;
     }
-    registry.destroy(modelEntity);
-    std::cout << "[DeleteModel] Destroyed '" << m_modelName << "'" << std::endl;
+    m_kept = std::make_unique<Kept>();
+    // The mesh can be large. on_destroy only needs the ids that stay behind.
+    m_kept->model = std::move(registry.get<Model>(m_model));
+    m_modelName   = m_kept->model.name;
+    // The library entries go too, or the files couldn't be imported again.
+    if (auto* pm = engine.getProjectManager(); pm && !m_kept->model.filepath.empty()) {
+        const std::string group = groupKeyOf(m_kept->model.filepath);
+        for (const auto& file : pm->loadedObjectFiles()) {
+            if (groupKeyOf(file.originalPath) == group) m_kept->files.push_back(file);
+        }
+        for (const auto& file : m_kept->files) pm->removeObjectFile(file.originalPath);
+    }
+    parkEntity(registry, m_model);
+    std::cout << "[DeleteModel] Deleted '" << m_modelName << "'" << std::endl;
+    return true;
+}
+
+bool DeleteModelCommand::targetGone(Engine& engine) const {
+    // Imported again since: the file has a model, and gets only one.
+    if (!m_kept || m_kept->model.filepath.empty()) return false;
+    for (auto [e, model] : engine.getRegistry().view<Model>().each()) {
+        if (model.filepath == m_kept->model.filepath) return true;
+    }
+    return false;
+}
+
+bool DeleteModelCommand::undo(Engine& engine) {
+    auto& registry = engine.getRegistry();
+    if (!m_kept || !unparkEntity(registry, m_model)) return false;
+    Model& model = registry.emplace<Model>(m_model, std::move(m_kept->model));
+    // The copies on the GPU and the show thread went with the delete.
+    model.vertexBufferSlot = UINT32_MAX;
+    model.indexBufferSlot  = UINT32_MAX;
+    model.gpuResourcesValid = false;
+    model.gpuUploadFailed   = false;
+    model.showMeshRevision  = 0;
+    if (auto* pm = engine.getProjectManager()) {
+        for (const auto& file : m_kept->files) pm->addObjectFile(file.originalPath, file.pathKind) = file;
+    }
+    m_kept.reset();
     return true;
 }
 
