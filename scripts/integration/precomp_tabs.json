@@ -1,6 +1,6 @@
 {
     "version": 1,
-    "description": "A precomp tab stays open while other things happen (ADR-0029): a script cuts on the main timeline (not in the tab), the precomp is taken back by undo or deleted, another project is loaded.",
+    "description": "A precomp tab stays open while other things happen (ADR-0029): a script cuts on the main timeline (not in the tab), the precomp is taken back by undo or deleted, a project fails to load (it stays) and another one is loaded.",
     "commands": [
         {"type": "CreatePrecompDefinition", "name": "Precomp 1", "width": 64, "height": 64, "frameRate": 30, "durationFrames": 100},
         {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0, "precomp": "Precomp 1"},
@@ -27,7 +27,13 @@
         {"type": "AssertPrecompDefinitionCount", "count": 1},
         {"type": "OpenPrecompTab", "definition": "Precomp 1"},
         {"type": "WaitSeconds", "count": 0.15},
+        {"type": "AssertPrecompTabs", "open": "Precomp 1", "count": 1},
+        {"type": "LoadProject", "filepath": "scripts/integration/failed_open_truncated.entity", "expectFailure": true},
+        {"type": "WaitSeconds", "count": 0.15},
+        {"type": "AssertPrecompTabs", "open": "Precomp 1", "count": 1},
         {"type": "LoadProject", "filepath": "scripts/integration/precomp_fixture.entity"},
+        {"type": "WaitSeconds", "count": 0.15},
+        {"type": "AssertPrecompTabs", "open": "", "count": 0},
         {"type": "WaitSeconds", "count": 0.15},
         {"type": "AssertPrecompDefinitionCount", "count": 1},
         {"type": "OpenPrecompTab", "definition": "P"},

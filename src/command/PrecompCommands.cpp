@@ -318,6 +318,25 @@ CommandPtr OpenPrecompTabCommand::fromJson(const json& j) {
     return std::make_unique<OpenPrecompTabCommand>(j.value("definition", ""));
 }
 
+bool AssertPrecompTabsCommand::execute(Engine& engine) {
+    const auto* def = engine.getPrecompLibrary()->find(engine.openPrecomp());
+    const std::string open = def ? def->name : "";
+    const std::size_t count = engine.precompTabs().size();
+    const bool ok = open == m_open && count == m_count;
+    (ok ? std::cout : std::cerr) << "[AssertPrecompTabs] " << (ok ? "OK" : "FAIL") << ": open '"
+                                 << open << "', " << count << " tab(s)" << std::endl;
+    return ok;
+}
+
+json AssertPrecompTabsCommand::toJson() const {
+    return {{"type", "AssertPrecompTabs"}, {"open", m_open}, {"count", m_count}};
+}
+
+CommandPtr AssertPrecompTabsCommand::fromJson(const json& j) {
+    return std::make_unique<AssertPrecompTabsCommand>(j.value("open", ""),
+                                                      j.value("count", std::size_t{0}));
+}
+
 bool AssertPrecompDefinitionCountCommand::execute(Engine& engine) {
     const auto* library = engine.getPrecompLibrary();
     const std::size_t actual = library ? library->count() : 0;

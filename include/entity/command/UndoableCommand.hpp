@@ -22,6 +22,10 @@ public:
     // state that must be preserved on subsequent runs (most commands don't).
     virtual bool redo(Engine& engine) { return execute(engine); }
 
+    // True if what this changed no longer exists and can't come back by undoing
+    // something else. The step is then skipped, so that Ctrl+Z still does something.
+    virtual bool targetGone(Engine&) const { return false; }
+
     // final: undoable commands MUST run on the editor thread. On success,
     // CommandDispatcher::processQueue pushes them onto the undo/redo deques,
     // which are unguarded and editor-thread-only (see CommandDispatcher.hpp

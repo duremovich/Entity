@@ -51,6 +51,9 @@ public:
      */
     void enqueue(CommandPtr command);
 
+    /** For windows that are about the main timeline whichever tab is open. */
+    void enqueueForMain(CommandPtr command);
+
     /**
      * While blocked, enqueue() ignores transport commands (with a log line).
      * Held during a project load or close: a GO pressed then was meant for the
@@ -190,7 +193,6 @@ public:
      * simply takes more ticks. Called by WaitUntilCommand.
      */
     using WaitPredicate = std::function<bool(Engine&, std::string& observedOut)>;
-    bool hasWaitPredicate() const { return m_waitPredicateActive; }
     void setWaitPredicate(std::string label, WaitPredicate predicate,
                           double timeoutSeconds) {
         if (refuseWaitOverwrite(label.c_str())) return;

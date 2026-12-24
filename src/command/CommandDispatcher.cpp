@@ -100,6 +100,10 @@ void CommandDispatcher::enqueue(CommandPtr command) {
     push(std::move(command));
 }
 
+void CommandDispatcher::enqueueForMain(CommandPtr command) {
+    push(std::move(command));
+}
+
 void CommandDispatcher::push(CommandPtr command) {
     std::lock_guard<std::mutex> lock(m_queueMutex);
     if (m_transportBlocks > 0 && command->isTransport()) {
@@ -323,7 +327,7 @@ bool CommandDispatcher::refuseWaitOverwrite(const char* what) {
     }
     std::cerr << "[Dispatcher] Refusing wait-state overwrite by \"" << what
               << "\": a wait is already active (runtime-enqueued wait during "
-              << "a script wait?). The command is dropped." << std::endl;
+              << "a script wait?). It runs, but nothing waits for it." << std::endl;
     return true;
 }
 
@@ -610,6 +614,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("CreatePrecompInstance",        CreatePrecompInstanceCommand::fromJson);
     registerFactory("SetPrecompInstance",           SetPrecompInstanceCommand::fromJson);
     registerFactory("OpenPrecompTab",               OpenPrecompTabCommand::fromJson);
+    registerFactory("AssertPrecompTabs",            AssertPrecompTabsCommand::fromJson);
     registerFactory("AssertPrecompDefinitionCount", AssertPrecompDefinitionCountCommand::fromJson);
     registerFactory("AssertPrecompInstance",        AssertPrecompInstanceCommand::fromJson);
 }
@@ -747,6 +752,7 @@ void CommandDispatcher::addErrorToResults(const std::string& error) {
 }
 
 bool CommandDispatcher::undo(Engine& engine) {
+    while (!m_undoStack.empty() && m_undoStack.back()->targetGone(engine)) m_undoStack.pop_back();
     if (m_undoStack.empty()) {
         std::cout << "[Undo] Nothing to undo" << std::endl;
         return false;
@@ -772,6 +778,7 @@ bool CommandDispatcher::undo(Engine& engine) {
 }
 
 bool CommandDispatcher::redo(Engine& engine) {
+    while (!m_redoStack.empty() && m_redoStack.back()->targetGone(engine)) m_redoStack.pop_back();
     if (m_redoStack.empty()) {
         std::cout << "[Redo] Nothing to redo" << std::endl;
         return false;

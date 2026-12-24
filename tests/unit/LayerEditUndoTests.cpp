@@ -5,6 +5,7 @@
 #include "entity/command/Commands.hpp"
 #include "entity/command/EntityEdit.hpp"
 #include "entity/components/TimelineTrack.hpp"
+#include "entity/core/Engine.hpp"
 #include "entity/timeline/Timeline.hpp"
 
 using namespace entity;
@@ -212,6 +213,32 @@ TEST(TransportBlock, IgnoresTransportSentWhileBlocked) {
     d.blockTransport(false);
     d.enqueue(std::make_unique<PlayCommand>());
     EXPECT_EQ(d.getPendingCount(), 3u);
+}
+
+// #140: a screen that is gone can't be edited back. Its steps must not use up a Ctrl+Z.
+TEST(UndoStack, SkipsStepsOfWhatIsGone) {
+    struct Step : UndoableCommand {
+        Step(std::string& log, char name, const bool& gone) : log(log), name(name), gone(gone) {}
+        std::string& log; char name; const bool& gone;
+        bool execute(Engine&) override { return !gone; }
+        bool undo(Engine&) override { if (!gone) log += name; return !gone; }
+        bool targetGone(Engine&) const override { return gone; }
+        const char* getTypeName() const override { return "Step"; }
+        nlohmann::json toJson() const override { return {}; }
+    };
+    Engine engine;
+    CommandDispatcher d;
+    std::string log;
+    bool gone = false;
+    const bool here = false;
+    d.enqueue(std::make_unique<Step>(log, 'a', here));
+    d.enqueue(std::make_unique<Step>(log, 'b', gone));
+    d.enqueue(std::make_unique<Step>(log, 'c', gone));
+    d.processQueue(engine, Affinity::Editor);
+    gone = true;
+    EXPECT_TRUE(d.undo(engine));
+    EXPECT_EQ(log, "a");
+    EXPECT_FALSE(d.undo(engine));
 }
 
 // #139: a drag in the Properties window that has no command of its own.

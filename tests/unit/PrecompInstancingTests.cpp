@@ -301,10 +301,15 @@ TEST(PrecompCommandRules, TheTabRefusesWhatOnlyTheMainTimelineHas) {
     EXPECT_EQ(refused, 4);
     EXPECT_EQ(dispatcher.getPendingCount(), 0u);
 
+    // The Cue List is about the main timeline, whatever is open.
+    dispatcher.enqueueForMain(std::make_unique<AddCueAtCommand>(1.0, 30, ""));
+    EXPECT_EQ(refused, 4);
+    EXPECT_EQ(dispatcher.getPendingCount(), 1u);
+
     // Scripts and OSC mean the main timeline.
     dispatcher.enqueue("PatchLayerRemote", {{"trackIndex", 0}, {"clipIndex", 0}});
     EXPECT_EQ(refused, 4);
-    EXPECT_EQ(dispatcher.getPendingCount(), 1u);
+    EXPECT_EQ(dispatcher.getPendingCount(), 2u);
 }
 
 TEST_F(PrecompInstancingTest, SaveAndLoad) {

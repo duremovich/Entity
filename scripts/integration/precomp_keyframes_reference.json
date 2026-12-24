@@ -1,9 +1,8 @@
 {
     "version": 1,
-    "description": "The picture that precomp_keyframes must match, made with an ordinary clip: opacity and blur radius halfway between two keyframes. That is the picture of precomp_group_reference. The first wait gives the screen render target 0 before the effect can take it.",
+    "description": "The picture that precomp_keyframes must match, made with an ordinary clip: opacity and blur radius halfway between two keyframes. That is the picture of precomp_group_reference.",
     "commands": [
         {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
-        {"type": "WaitUntilShowFrameCountAtLeast", "minCount": 60, "timeoutSeconds": 20},
         {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 1, "position": 0},
         {"type": "SetLayerDuration", "trackIndex": 1, "layerIndex": 0, "duration": 100},
         {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0},
@@ -15,7 +14,7 @@
         {"type": "UpsertEffectKeyframe", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "radius", "frame": 10, "value": 16.0},
         {"type": "SeekToFrame", "frame": 5},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_keyframes_reference/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "composeSlot": 0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_keyframes_reference/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "screen": "S"},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "Exit"}
     ]

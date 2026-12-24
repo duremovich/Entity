@@ -10,12 +10,12 @@
         {"type": "SetClipOpacity", "trackIndex": 0, "clipIndex": 0, "opacity": 0.5},
         {"type": "SeekToFrame", "frame": 5},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group_reference/group_half.hash", "goldenFilepath": "tests/goldens/precomp/group_half.hash", "composeSlot": 0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group_reference/group_half.hash", "goldenFilepath": "tests/goldens/precomp/group_half.hash", "screen": "S"},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "AddEffect", "kindStableId": "core.gaussian_blur", "trackIndex": 0, "clipIndex": 0},
         {"type": "SetEffectFloatParam", "effectIndex": 0, "paramName": "radius", "value": 8.0, "trackIndex": 0, "clipIndex": 0},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group_reference/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "composeSlot": 0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_group_reference/group_half_blur.hash", "goldenFilepath": "tests/goldens/precomp/group_half_blur.hash", "screen": "S"},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "Exit"}
     ]

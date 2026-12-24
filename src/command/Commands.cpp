@@ -1542,40 +1542,68 @@ CommandPtr MoveLayersCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<MoveLayersCommand>(std::move(addresses));
 }
 
-// The show thread takes the picture. Until it has, the script must not go on: on a
-// slow machine the next command's change would be in it.
-static void waitForCaptures(Engine& engine, const std::string& what) {
+// Ask for a picture, of `screen` if it has a name, else of `slot`. The show thread
+// takes it. Until it has, the script must not go on: on a slow machine the next
+// command's change would be in it.
+static bool capture(Engine& engine, const std::string& what, const std::string& screen,
+                    std::uint32_t slot, std::function<bool(CaptureBroker&, int)> request) {
+    auto* director = engine.getDirector();
+    auto* broker = director ? director->getCaptureBroker() : nullptr;
+    if (!broker) {
+        std::cerr << "[Capture] No capture broker available" << std::endl;
+        return false;
+    }
+    // A screen has no render target until the show thread has drawn it once.
+    const auto slotOf = [screen, slot](Engine& e) -> std::optional<std::uint32_t> {
+        if (screen.empty()) return slot;
+        for (auto [entity, s] : e.getRegistry().view<Screen>().each()) {
+            if (s.name == screen && s.renderTargetValid) return s.renderTargetSlot;
+        }
+        return std::nullopt;
+    };
+    auto now = slotOf(engine);
+    if (now && !request(*broker, static_cast<int>(*now))) return false;
+
     auto* dispatcher = engine.getCommandDispatcher();
-    if (!dispatcher || dispatcher->hasWaitPredicate()) return;  // not from a script
-    dispatcher->setWaitPredicate(what, [](Engine& e, std::string&) {
-        return !e.getDirector()->getCaptureBroker()->hasPending();
-    }, 20.0);
+    if (!dispatcher || dispatcher->isWaiting()) {  // not from a script
+        if (!now) std::cerr << "[Capture] No render target for screen '" << screen << "'" << std::endl;
+        return now.has_value();
+    }
+    dispatcher->setWaitPredicate(what,
+        [asked = now.has_value(), slotOf, screen, request](Engine& e, std::string& seen) mutable {
+            auto& b = *e.getDirector()->getCaptureBroker();
+            if (!asked) {
+                const auto at = slotOf(e);
+                if (!at) {
+                    seen = "no render target for screen '" + screen + "'";
+                    return false;
+                }
+                if (!request(b, static_cast<int>(*at))) return true;  // reported by the broker
+                asked = true;
+            }
+            return !b.hasPending();
+        }, 20.0);
+    return true;
 }
 
 bool CaptureScreenshotCommand::execute(Engine& engine) {
     std::cout << "[CaptureScreenshot] Queuing capture to: " << m_filepath << std::endl;
-
-    auto* director = engine.getDirector();
-    auto* broker = director ? director->getCaptureBroker() : nullptr;
-    if (!broker) {
-        std::cerr << "[CaptureScreenshot] No capture broker available" << std::endl;
-        return false;
-    }
-    if (!broker->requestScreenshotCapture(static_cast<int>(m_composeSlot), m_filepath,
-                                          m_region == Region::FullWindow)) {
-        return false;
-    }
-    waitForCaptures(engine, getDescription());
-    return true;
+    return capture(engine, getDescription(), m_region == Region::FullWindow ? "" : m_screen,
+                   m_composeSlot, [path = m_filepath, region = m_region](CaptureBroker& b, int slot) {
+                       return b.requestScreenshotCapture(slot, path, region == Region::FullWindow);
+                   });
 }
 
 nlohmann::json CaptureScreenshotCommand::toJson() const {
     std::string regionStr = (m_region == Region::FullWindow) ? "fullWindow" : "composeTarget";
-    return {
+    nlohmann::json j = {
         {"type", "CaptureScreenshot"},
         {"filepath", m_filepath},
-        {"region", regionStr}
+        {"region", regionStr},
+        {"composeSlot", m_composeSlot}
     };
+    if (!m_screen.empty()) j["screen"] = m_screen;
+    return j;
 }
 
 std::string CaptureScreenshotCommand::getDescription() const {
@@ -1590,24 +1618,18 @@ CommandPtr CaptureScreenshotCommand::fromJson(const nlohmann::json& j) {
         region = Region::FullWindow;
     }
     return std::make_unique<CaptureScreenshotCommand>(
-        filepath, region, j.value("composeSlot", 0u));
+        filepath, region, j.value("composeSlot", 0u), j.value("screen", ""));
 }
 
 bool CaptureHashCommand::execute(Engine& engine) {
-    std::cout << "[CaptureHash] Queuing hash of compose target " << m_composeSlot
+    std::cout << "[CaptureHash] Queuing hash of "
+              << (m_screen.empty() ? "compose target " + std::to_string(m_composeSlot)
+                                   : "screen '" + m_screen + "'")
               << " -> " << m_hashFilepath << std::endl;
-    auto* director = engine.getDirector();
-    auto* broker = director ? director->getCaptureBroker() : nullptr;
-    if (!broker) {
-        std::cerr << "[CaptureHash] No capture broker available" << std::endl;
-        return false;
-    }
-    if (!broker->requestHashCapture(static_cast<int>(m_composeSlot), m_hashFilepath,
-                                    m_goldenFilepath)) {
-        return false;
-    }
-    waitForCaptures(engine, getDescription());
-    return true;
+    return capture(engine, getDescription(), m_screen, m_composeSlot,
+                   [path = m_hashFilepath, golden = m_goldenFilepath](CaptureBroker& b, int slot) {
+                       return b.requestHashCapture(slot, path, golden);
+                   });
 }
 
 nlohmann::json CaptureHashCommand::toJson() const {
@@ -1619,6 +1641,7 @@ nlohmann::json CaptureHashCommand::toJson() const {
     if (!m_goldenFilepath.empty()) {
         j["goldenFilepath"] = m_goldenFilepath;
     }
+    if (!m_screen.empty()) j["screen"] = m_screen;
     return j;
 }
 
@@ -1631,7 +1654,8 @@ CommandPtr CaptureHashCommand::fromJson(const nlohmann::json& j) {
     std::string hashFilepath = j.value("hashFilepath", "output.hash");
     std::string goldenFilepath = j.value("goldenFilepath", "");
     uint32_t composeSlot = j.value("composeSlot", 0u);
-    return std::make_unique<CaptureHashCommand>(hashFilepath, goldenFilepath, composeSlot);
+    return std::make_unique<CaptureHashCommand>(hashFilepath, goldenFilepath, composeSlot,
+                                                j.value("screen", ""));
 }
 
 // ============================================================================
@@ -2165,7 +2189,12 @@ bool EditPropertiesCommand::undo(Engine& engine) {
     return true;
 }
 
+bool EditPropertiesCommand::targetGone(Engine& engine) const {
+    return !engine.getRegistry().valid(m_entity);  // deleting a screen can't be undone
+}
+
 nlohmann::json EditPropertiesCommand::toJson() const {
+    // Not enough to run it again: nothing records scripts yet (#140).
     return {{"type", "EditProperties"}};
 }
 

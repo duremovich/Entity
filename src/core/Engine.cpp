@@ -5139,6 +5139,8 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     // vanish from the post-load snapshot and renderOutputs' reconciliation
     // sweep destroys their windows on the show thread a frame later.
 
+    const std::vector<std::string> tabs = m_precompTabs;
+    const std::string openTab = m_openPrecomp;
     closePrecompTabs();
     bool ok = m_projectManager->load(filepath);
     if (!ok) {
@@ -5164,6 +5166,8 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
                            "Could not open project",
                            "\"" + fileName + "\" could not be opened:\n" + reason +
                            "\n\nThe project that was open has not been changed.");
+            for (const std::string& id : tabs) openPrecompTab(id);
+            openPrecompTab(openTab);
         }
         return false;
     }

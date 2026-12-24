@@ -8,7 +8,7 @@
         {"type": "WaitSeconds", "count": 1.0},
         {"type": "AssertPrecompInstance", "trackIndex": 0, "layerIndex": 0, "shadows": 1, "atFrame": 20, "innerFrame": 4, "playbackMode": "Loop"},
         {"type": "AssertPrecompInstance", "trackIndex": 1, "layerIndex": 0, "shadows": 1, "atFrame": 20, "innerFrame": 13},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_persistence/two_at_20.hash", "goldenFilepath": "tests/goldens/precomp/two_at_20.hash", "composeSlot": 2},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_persistence/two_at_20.hash", "goldenFilepath": "tests/goldens/precomp/two_at_20.hash", "screen": "S"},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "SaveProject", "filepath": "test_output/precomp_persistence/show.entity"},
         {"type": "LoadProject", "filepath": "scripts/integration/undo_managed_media_fixture.entity"},

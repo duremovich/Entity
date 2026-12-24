@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <thread>
@@ -45,6 +46,9 @@ struct AudioDecodeWorker {
     // (AssertAudioWorkerSeekCountAtMost).
     static constexpr int64_t kNoExpectedSample =
         std::numeric_limits<int64_t>::min();
+    // The editor and the show thread overlap for a moment around a stall. One steer at
+    // a time, or one would compare with half of what the other wrote.
+    std::mutex            steerMutex;
     std::atomic<int64_t>  lastExpectedSample{kNoExpectedSample};
     std::atomic<int64_t>  lastExpectedSampleNs{0};
     std::atomic<int64_t>  lastMovedNs{0};  // see AudioSteerPoint::movedNs

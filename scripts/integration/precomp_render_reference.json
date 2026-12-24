@@ -12,11 +12,11 @@
         {"type": "SetClipScale", "trackIndex": 0, "clipIndex": 0, "x": 0.5, "y": 0.5},
         {"type": "SeekToFrame", "frame": 20},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_render_reference/two_at_20.hash", "goldenFilepath": "tests/goldens/precomp/two_at_20.hash", "composeSlot": 0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_render_reference/two_at_20.hash", "goldenFilepath": "tests/goldens/precomp/two_at_20.hash", "screen": "S"},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "SeekToFrame", "frame": 40},
         {"type": "WaitSeconds", "count": 1.0},
-        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_render_reference/two_at_40.hash", "goldenFilepath": "tests/goldens/precomp/two_at_40.hash", "composeSlot": 0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_render_reference/two_at_40.hash", "goldenFilepath": "tests/goldens/precomp/two_at_40.hash", "screen": "S"},
         {"type": "WaitSeconds", "count": 0.3},
         {"type": "Exit"}
     ]

@@ -137,6 +137,22 @@ private:
     std::string m_definition;
 };
 
+/** JSON: { "type": "AssertPrecompTabs", "open": "P", "count": 1 }. `open` is empty for the main timeline. */
+class AssertPrecompTabsCommand : public Command {
+public:
+    AssertPrecompTabsCommand(std::string open, std::size_t count)
+        : m_open(std::move(open)), m_count(count) {}
+
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "AssertPrecompTabs"; }
+    nlohmann::json toJson() const override;
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::string m_open;
+    std::size_t m_count;
+};
+
 /** { "type": "AssertPrecompDefinitionCount", "count": 1 } */
 class AssertPrecompDefinitionCountCommand : public Command {
 public:

@@ -360,6 +360,7 @@ void AudioSystem::steerAudioWorker(AudioDecodeWorker& w, const Clip& clip,
     const int64_t expectedSample =
         std::max<int64_t>(static_cast<int64_t>(std::round(loopFrame / fps * rate)), 0);
 
+    const std::lock_guard lock(w.steerMutex);
     const AudioSpan span = audioSpan(clip, rate);
     const bool inMoved  = w.inPointSample.exchange(span.in) != span.in;
     const bool outMoved = w.outPointSample.exchange(span.out) != span.out;

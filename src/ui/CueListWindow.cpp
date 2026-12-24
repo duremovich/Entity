@@ -197,7 +197,7 @@ void CueListWindow::render() {
                     }
                     dispatcher->enqueue(std::move(cmd));
                 } else {
-                    dispatcher->enqueue(std::make_unique<AddCueAtCommand>(
+                    dispatcher->enqueueForMain(std::make_unique<AddCueAtCommand>(
                         m_editNumber, m_editFrame, std::string(m_editLabelBuf)));
                 }
             }

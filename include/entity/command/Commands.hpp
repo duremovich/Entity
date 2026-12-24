@@ -846,8 +846,9 @@ public:
     };
 
     explicit CaptureScreenshotCommand(std::string filepath, Region region = Region::ComposeTarget,
-                                      std::uint32_t composeSlot = 0)
-        : m_filepath(std::move(filepath)), m_region(region), m_composeSlot(composeSlot) {}
+                                      std::uint32_t composeSlot = 0, std::string screen = {})
+        : m_filepath(std::move(filepath)), m_region(region), m_composeSlot(composeSlot)
+        , m_screen(std::move(screen)) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "CaptureScreenshot"; }
@@ -860,19 +861,23 @@ private:
     std::string m_filepath;
     Region m_region;
     std::uint32_t m_composeSlot{0};
+    std::string   m_screen;  // if set, its render target instead of m_composeSlot
 };
 
 // Capture a pixel-hash of a compose target. Used by integration tests for
-// deterministic output comparison. Writes "<hex> <WxH>\n" to `hashFilepath`.
+// deterministic output comparison. `screen` (a name) is safer than `composeSlot`:
+// effects and precomps take slots too, and which one a screen gets depends on timing.
+// Writes "<hex> <WxH>\n" to `hashFilepath`.
 // If `goldenFilepath` is non-empty, fails on mismatch with the golden file.
 class CaptureHashCommand : public Command {
 public:
     CaptureHashCommand(std::string hashFilepath,
                        std::string goldenFilepath = "",
-                       uint32_t composeSlot = 0)
+                       uint32_t composeSlot = 0, std::string screen = {})
         : m_hashFilepath(std::move(hashFilepath))
         , m_goldenFilepath(std::move(goldenFilepath))
-        , m_composeSlot(composeSlot) {}
+        , m_composeSlot(composeSlot)
+        , m_screen(std::move(screen)) {}
 
     bool execute(Engine& engine) override;
     const char* getTypeName() const override { return "CaptureHash"; }
@@ -885,6 +890,7 @@ private:
     std::string m_hashFilepath;
     std::string m_goldenFilepath;
     uint32_t m_composeSlot;
+    std::string m_screen;
 };
 
 // ============================================================================
@@ -1134,6 +1140,7 @@ public:
 
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
+    bool targetGone(Engine& engine) const override;
     const char* getTypeName() const override { return "EditProperties"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override { return "Edit properties"; }
