@@ -1542,6 +1542,16 @@ CommandPtr MoveLayersCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<MoveLayersCommand>(std::move(addresses));
 }
 
+// The show thread takes the picture. Until it has, the script must not go on: on a
+// slow machine the next command's change would be in it.
+static void waitForCaptures(Engine& engine, const std::string& what) {
+    auto* dispatcher = engine.getCommandDispatcher();
+    if (!dispatcher || dispatcher->hasWaitPredicate()) return;  // not from a script
+    dispatcher->setWaitPredicate(what, [](Engine& e, std::string&) {
+        return !e.getDirector()->getCaptureBroker()->hasPending();
+    }, 20.0);
+}
+
 bool CaptureScreenshotCommand::execute(Engine& engine) {
     std::cout << "[CaptureScreenshot] Queuing capture to: " << m_filepath << std::endl;
 
@@ -1551,9 +1561,12 @@ bool CaptureScreenshotCommand::execute(Engine& engine) {
         std::cerr << "[CaptureScreenshot] No capture broker available" << std::endl;
         return false;
     }
-    return broker->requestScreenshotCapture(static_cast<int>(m_composeSlot),
-                                            m_filepath,
-                                            m_region == Region::FullWindow);
+    if (!broker->requestScreenshotCapture(static_cast<int>(m_composeSlot), m_filepath,
+                                          m_region == Region::FullWindow)) {
+        return false;
+    }
+    waitForCaptures(engine, getDescription());
+    return true;
 }
 
 nlohmann::json CaptureScreenshotCommand::toJson() const {
@@ -1589,9 +1602,12 @@ bool CaptureHashCommand::execute(Engine& engine) {
         std::cerr << "[CaptureHash] No capture broker available" << std::endl;
         return false;
     }
-    return broker->requestHashCapture(static_cast<int>(m_composeSlot),
-                                      m_hashFilepath,
-                                      m_goldenFilepath);
+    if (!broker->requestHashCapture(static_cast<int>(m_composeSlot), m_hashFilepath,
+                                    m_goldenFilepath)) {
+        return false;
+    }
+    waitForCaptures(engine, getDescription());
+    return true;
 }
 
 nlohmann::json CaptureHashCommand::toJson() const {

@@ -190,6 +190,7 @@ public:
      * simply takes more ticks. Called by WaitUntilCommand.
      */
     using WaitPredicate = std::function<bool(Engine&, std::string& observedOut)>;
+    bool hasWaitPredicate() const { return m_waitPredicateActive; }
     void setWaitPredicate(std::string label, WaitPredicate predicate,
                           double timeoutSeconds) {
         if (refuseWaitOverwrite(label.c_str())) return;
