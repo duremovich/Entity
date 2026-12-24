@@ -9,7 +9,7 @@
 
 namespace entity {
 
-class D3D12Renderer;
+class IStageRenderer;
 
 /**
  * Stage3DRenderer - Renders a 3D stage environment using ImGui's DrawList.
@@ -106,20 +106,20 @@ public:
     };
 
     /**
-     * GPU-rasterized stage pass. Calls into D3D12Renderer's stage render
-     * target (ensureStageTarget / beginStageTarget / drawStageMesh / endStageTarget).
+     * GPU-rasterized stage pass. Draws into the IStageRenderer target
+     * (ensureStageTarget / beginStageTarget / drawStageMesh / endStageTarget).
      * Returns the ImTextureID of the stage render target for this frame, or 0
      * if the renderer is null or all draws are skipped.
      *
      * Must be called from the editor thread between beginEditorFrame and
      * endEditorFrame (ADR-0014: editor is sole D3D12 command recorder).
-     * @param renderer       Concrete D3D12Renderer; if null, returns 0.
+     * @param renderer       The backend's stage renderer; if null, returns 0.
      * @param camera         Camera to render from (aspectRatio must be set by caller).
      * @param draws          List of mesh draws; entries with meshSlot==UINT32_MAX skipped.
      * @param viewportWidth  ImGui content region width in pixels — passed to ensureStageTarget.
      * @param viewportHeight ImGui content region height in pixels — passed to ensureStageTarget.
      */
-    ImTextureID renderMeshes(D3D12Renderer* renderer,
+    ImTextureID renderMeshes(IStageRenderer* renderer,
                              const Camera& camera,
                              const std::vector<StageMeshDraw>& draws,
                              uint32_t viewportWidth,

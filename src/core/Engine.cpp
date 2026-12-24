@@ -20,7 +20,7 @@
 #include "entity/director/ShowMeshProvisioning.hpp"
 #include "entity/renderer/PlaybackPresenter.hpp"
 #include "entity/render/IRenderer.hpp"
-#include "entity/render/D3D12Renderer.hpp"
+#include "entity/render/IStageRenderer.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/ui/WindowManager.hpp"
 #include "entity/ui/ProjectLauncher.hpp"
@@ -259,9 +259,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // ctest timeout, and cascades the wedge into the next test (issue #69).
     // Interactive runs keep the normal path: autosave + recovery relaunch.
     if (headless) {
-        if (auto* d3d12 = m_rendererService->getD3D12Renderer()) {
-            d3d12->setExitProcessOnDeviceLost(true);
-        }
+        m_renderer->setExitProcessOnDeviceLost(true);
     }
 
     // GPU mesh lifecycle: deferred-free on model destruction.
@@ -320,8 +318,8 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     if (m_animationSystem) {
         m_animationSystem->setEffectKindRegistry(m_effectKindRegistry.get());
     }
-    if (auto* d3d = m_rendererService ? m_rendererService->getD3D12Renderer() : nullptr) {
-        d3d->setEffectKindRegistry(m_effectKindRegistry.get());
+    if (m_renderer) {
+        m_renderer->setEffectKindRegistry(m_effectKindRegistry.get());
     }
     if (m_projectManager) {
         // v29 serialization writes stable kind IDs + param names through
@@ -1356,12 +1354,8 @@ void Engine::run() {
                 uint64_t sf = m_showFrameCount.load(std::memory_order_relaxed);
                 if (sf >= static_cast<uint64_t>(s_forceDeviceLostFrame)) {
                     s_forceDeviceLostFrame = -1; // fire once
-                    if (auto* d3d = m_rendererService ? m_rendererService->getD3D12Renderer() : nullptr) {
-                        if (s_forceDeviceLostAtShowFrame) {
-                            d3d->failNextShowFrameForTesting();
-                        } else {
-                            d3d->setDeviceLostForTesting();
-                        }
+                    if (m_renderer) {
+                        m_renderer->loseDeviceForTesting(s_forceDeviceLostAtShowFrame);
                         std::cerr << "[Engine] ENTITY_FORCE_DEVICE_LOST_AT_FRAME: "
                                   << "synthetic device-lost "
                                   << (s_forceDeviceLostAtShowFrame
@@ -1920,9 +1914,8 @@ void Engine::showThreadMain() {
                             // Hot reload: evict the stale PSO (parks
                             // frame-aged; rebuilt from fresh bytecode on
                             // next drawEffectPass).
-                            if (auto* d3d = m_rendererService
-                                    ? m_rendererService->getD3D12Renderer() : nullptr) {
-                                d3d->invalidateEffectPso(body.kindIdHash);
+                            if (m_renderer) {
+                                m_renderer->invalidateEffectPso(body.kindIdHash);
                             }
                         } else if constexpr (std::is_same_v<T, bus::RequestComposeCapture>) {
                             // Capture requests are serviced by the pre-frame
@@ -2523,14 +2516,14 @@ void Engine::update() {
     //      Failed-upload marker writes still complete this tick.
     if (m_showFrameCount.load(std::memory_order_acquire) < 1) {
         // Show thread hasn't presented yet; defer all mesh uploads.
-    } else if (auto* d3d = m_rendererService ? m_rendererService->getD3D12Renderer() : nullptr) {
+    } else if (auto* stage = m_renderer ? m_renderer->stageRenderer() : nullptr) {
         auto modelView = m_registry.view<Model>();
         for (auto [e, m] : modelView.each()) {
             if (!m.gpuResourcesValid && !m.gpuUploadFailed && m.mesh.isValid()) {
                 // Sampled first: a free finishing during a failed upload must
                 // still count as "try again".
-                const bool slotsFreeing = d3d->slotFreesPending();
-                uint32_t slot = d3d->uploadMeshImmediate(m.mesh.vertices, m.mesh.indices);
+                const bool slotsFreeing = m_renderer->slotFreesPending();
+                uint32_t slot = stage->uploadMeshImmediate(m.mesh.vertices, m.mesh.indices);
                 if (slot != UINT32_MAX) {
                     m.vertexBufferSlot = slot;
                     m.indexBufferSlot  = slot;
@@ -2579,8 +2572,8 @@ uint64_t Engine::getFrameCount() const {
 }
 
 uint64_t Engine::getMeshUploadCount() const {
-    if (auto* d3d = m_rendererService ? m_rendererService->getD3D12Renderer() : nullptr) {
-        return d3d->getMeshUploadCount();
+    if (auto* stage = m_renderer ? m_renderer->stageRenderer() : nullptr) {
+        return stage->getMeshUploadCount();
     }
     return 0;
 }
@@ -4000,10 +3993,8 @@ bool Engine::replaceModelMesh(entt::entity modelEntity, MeshData&& mesh) {
     // editor stage draws keep working) and invalidate so the editor-tick
     // uploader allocates a fresh slot next frame.
     if (model->gpuResourcesValid && model->vertexBufferSlot != UINT32_MAX) {
-        if (auto* d3d = m_rendererService
-                            ? m_rendererService->getD3D12Renderer()
-                            : nullptr) {
-            d3d->scheduleMeshSlotFree(model->vertexBufferSlot);
+        if (auto* stage = m_renderer ? m_renderer->stageRenderer() : nullptr) {
+            stage->scheduleMeshSlotFree(model->vertexBufferSlot);
         }
         model->vertexBufferSlot = UINT32_MAX;
         model->indexBufferSlot  = UINT32_MAX;
@@ -5033,7 +5024,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     // PropertyWindow "Add Effect" menu under their declared category.
     // Compile failures log + skip — the kind doesn't appear, no crash.
     if (m_effectKindRegistry) {
-        if (auto* d3d = m_rendererService ? m_rendererService->getD3D12Renderer() : nullptr) {
+        if (auto* compiler = m_renderer ? m_renderer->runtimeShaderCompiler() : nullptr) {
             const std::filesystem::path projDir =
                 m_projectManager->projectPath().parent_path();
             const std::filesystem::path effectsDir = projDir / "effects";
@@ -5042,7 +5033,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
             const std::filesystem::path exeShadersDir =
                 std::filesystem::path("shaders");
             m_effectKindRegistry->scanUserEffects(
-                effectsDir, d3d->getRuntimeShaderCompiler(), exeShadersDir);
+                effectsDir, *compiler, exeShadersDir);
             // Cross-project hygiene: the PSO cache is process-lifetime,
             // so a user kind loaded for the previous project (same hash,
             // different bytecode) must be evicted now.
@@ -6133,8 +6124,8 @@ void Engine::onModelDestroyed(entt::registry& reg, entt::entity e) {
         m_transport->send(bus::Direction::D2R, bus::serialize(bus::Message{msg}));
     }
     if (!m.gpuResourcesValid) return;
-    if (auto* d3d = m_rendererService ? m_rendererService->getD3D12Renderer() : nullptr)
-        d3d->scheduleMeshSlotFree(m.vertexBufferSlot);
+    if (auto* stage = m_renderer ? m_renderer->stageRenderer() : nullptr)
+        stage->scheduleMeshSlotFree(m.vertexBufferSlot);
 }
 
 void Engine::onVideoTextureDestroyed(entt::registry& reg, entt::entity e) {

@@ -1,7 +1,8 @@
 #include "entity/ui/StageWindow.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/render/IRenderer.hpp"
-#include "entity/render/D3D12Renderer.hpp"
+#include "entity/render/IRenderer.hpp"
+#include "entity/render/IStageRenderer.hpp"
 #include "entity/render/DescriptorHeapLayout.hpp"
 #include "entity/renderer/Renderer.hpp"
 #include "entity/timeline/Timeline.hpp"
@@ -307,12 +308,8 @@ void StageWindow::render3DView() {
 
     Timeline* timeline = m_engine ? m_engine->getTimeline() : nullptr;
 
-    // D3D12Renderer needed for the GPU stage pass (renderMeshes).
-    D3D12Renderer* d3d = nullptr;
-    if (m_engine) {
-        if (auto* rs = m_engine->getRendererService())
-            d3d = rs->getD3D12Renderer();
-    }
+    IStageRenderer* stage = nullptr;
+    if (m_engine && m_engine->getRenderer()) stage = m_engine->getRenderer()->stageRenderer();
 
     // Get selected stage primitive for highlighting (mutually exclusive
     // between screens / props / projectors at the Timeline level).
@@ -391,8 +388,8 @@ void StageWindow::render3DView() {
                 }
             }
 
-            if (meshSlot == UINT32_MAX && d3d) {
-                meshSlot = d3d->getDefaultScreenMeshSlot();  // shared 16:9 quad
+            if (meshSlot == UINT32_MAX && stage) {
+                meshSlot = stage->getDefaultScreenMeshSlot();  // shared 16:9 quad
             }
 
             // Convert real-world size (meters) to vertex multiplier given the
@@ -414,8 +411,8 @@ void StageWindow::render3DView() {
             // sub-resource the show thread last finished, never the base slot
             // (which may be mid-write — reading it crashes the GPU).
             uint32_t stableSrv = UINT32_MAX;
-            if (d3d && screen.renderTargetValid && screen.renderTargetSlot != UINT32_MAX) {
-                stableSrv = d3d->getComposeTargetStableSrvSlot(screen.renderTargetSlot);
+            if (stage && screen.renderTargetValid && screen.renderTargetSlot != UINT32_MAX) {
+                stableSrv = stage->getComposeTargetStableSrvSlot(screen.renderTargetSlot);
             }
             // Stage-view-only opacity. Folded into tint.a; the stage RT
             // composites alpha-blended onto the editor window via ImGui's
@@ -507,7 +504,7 @@ void StageWindow::render3DView() {
         gpuCam.aspectRatio = contentSize.x / std::max(contentSize.y, 1.0f);
 
         ImTextureID stageTexId = m_3dRenderer->renderMeshes(
-            d3d, gpuCam, meshDraws,
+            stage, gpuCam, meshDraws,
             static_cast<uint32_t>(contentSize.x),
             static_cast<uint32_t>(contentSize.y));
 

@@ -16,6 +16,7 @@
 #include "entity/render/FrameFenceRing.hpp"
 #include "entity/render/GpuRetire.hpp"
 #include "entity/render/IRenderer.hpp"
+#include "entity/render/IStageRenderer.hpp"
 #include "entity/render/MeshUploader.hpp"
 #include "entity/render/RuntimeShaderCompiler.hpp"
 #include <d3d12.h>
@@ -50,7 +51,7 @@ using Microsoft::WRL::ComPtr;
 // types (TextureRef, glm::*) and delegate to the legacy methods internally.
 // Once all external callers migrate to the IRenderer API (Phase B task 18),
 // the legacy D3D12-typed methods will be removed.
-class D3D12Renderer : public IRenderer {
+class D3D12Renderer : public IRenderer, public IStageRenderer {
 public:
     D3D12Renderer();
     ~D3D12Renderer() override;
@@ -84,6 +85,10 @@ public:
     void failNextShowFrameForTesting() {
         m_failNextShowFrameForTesting.store(true, std::memory_order_release);
     }
+    void loseDeviceForTesting(bool atNextShowFrame) override {
+        if (atNextShowFrame) failNextShowFrameForTesting();
+        else                 setDeviceLostForTesting();
+    }
     bool gpuIdleForDestroyForTesting() { return gpuIdleForDestroy(); }
 
     // Headless/CI device-lost policy (issue #69). When enabled,
@@ -95,7 +100,7 @@ public:
     // the next test's startup. Never enabled in interactive mode — the GUI's
     // device-lost flow (autosave + --device-lost-recovery relaunch in
     // apps/editor/main.cpp) requires the normal shutdown to complete.
-    void setExitProcessOnDeviceLost(bool enable) {
+    void setExitProcessOnDeviceLost(bool enable) override {
         m_exitProcessOnDeviceLost.store(enable, std::memory_order_relaxed);
     }
     // Distinct from EXIT_FAILURE(1) (script command failures) so a ctest log
@@ -241,10 +246,11 @@ public:
     // setStageCamera uploads viewProj into the per-frame FrameCB; call once
     // per pass before any drawStageMesh calls.
     // -----------------------------------------------------------------------
-    void* ensureStageTarget(uint32_t width, uint32_t height);
-    void  beginStageTarget();
-    void  endStageTarget();
-    void  setStageCamera(const glm::mat4& viewProj);
+    IStageRenderer* stageRenderer() override { return this; }
+    void* ensureStageTarget(uint32_t width, uint32_t height) override;
+    void  beginStageTarget() override;
+    void  endStageTarget() override;
+    void  setStageCamera(const glm::mat4& viewProj) override;
     // `transparent=true` selects the no-depth-write premul-over PSO used
     // for back-to-front sorted transparent meshes (stage-view scrims).
     // Default false uses the opaque depth-writing PSO.
@@ -253,13 +259,13 @@ public:
                         const glm::vec4& tint,
                         uint32_t renderMode,
                         uint32_t textureSrvSlot,
-                        bool     transparent = false);
+                        bool     transparent = false) override;
     // Fullscreen pass that converts the premul stage RT into the straight-
     // alpha sibling RT. Called by Stage3DRenderer::renderMeshes between
     // endStageTarget() and handing the SRV to ImGui. Without this, ImGui's
     // straight-alpha composite would double-multiply alpha and darken
     // transparent meshes against the editor background.
-    void  applyStageDePremul();
+    void  applyStageDePremul() override;
 
     // -----------------------------------------------------------------------
     // Mesh lifecycle — editor thread only (ADR-0014).
@@ -273,23 +279,23 @@ public:
     // can reference it (m_meshSlots). Safe to call from on_destroy<Model>.
     // -----------------------------------------------------------------------
     uint32_t uploadMeshImmediate(const std::vector<MeshVertex>& vertices,
-                                  const std::vector<uint32_t>& indices);
-    void     scheduleMeshSlotFree(uint32_t slot);
+                                  const std::vector<uint32_t>& indices) override;
+    void     scheduleMeshSlotFree(uint32_t slot) override;
 
     // Returns the MeshUploader slot for the shared default 16:9 screen quad.
     // Uploaded once lazily on first ensureStageTarget call; UINT32_MAX until then.
-    uint32_t getDefaultScreenMeshSlot() const { return m_defaultScreenMeshSlot; }
+    uint32_t getDefaultScreenMeshSlot() const override { return m_defaultScreenMeshSlot; }
 
     // Total successful mesh uploads since construction. Used by integration tests
     // to verify upload pacing; load-bearing for mesh_upload_paces.json.
-    uint64_t getMeshUploadCount() const;
+    uint64_t getMeshUploadCount() const override;
 
     // Heap slot of the *stable* (last fully-rendered) sub-resource for a
     // compose target. Compose targets are triple-buffered; the show thread
     // rotates through writes. Reading from the base slot races against the
     // show thread's RT writes — use this for editor-thread sampling instead.
     // Returns UINT32_MAX if the slot is invalid or no frame is stable yet.
-    uint32_t getComposeTargetStableSrvSlot(uint32_t slot) const;
+    uint32_t getComposeTargetStableSrvSlot(uint32_t slot) const override;
 
     // -----------------------------------------------------------------------
     // Mesh-triangle rendering for projector output. Renders one triangle
@@ -322,7 +328,7 @@ public:
     // path. The registry is owned by Engine and outlives the renderer. The
     // pointer is read-only — engine effects register at startup and never
     // mutate; user effects mutate only on the editor thread (Phase 6).
-    void     setEffectKindRegistry(const effects::EffectKindRegistry* reg) {
+    void     setEffectKindRegistry(const effects::EffectKindRegistry* reg) override {
         m_effectKindRegistry = reg;
     }
 
@@ -330,7 +336,7 @@ public:
     // (notably Engine, for EffectKindRegistry::scanUserEffects) can
     // compile HLSL through the same DLL load + cache. Read-only access;
     // the compiler is thread-safe.
-    RuntimeShaderCompiler& getRuntimeShaderCompiler() { return m_runtimeCompiler; }
+    RuntimeShaderCompiler* runtimeShaderCompiler() override { return &m_runtimeCompiler; }
 
     /**
      * Phase C.12 #5 — bind the OcioManager that drives input + display
@@ -811,7 +817,7 @@ public:
     // Show-thread handler for InvalidateEffectPso: evict the cached PSO
     // for a user kind whose bytecode changed (or vanished); the next
     // drawEffectPass rebuilds from the fresh registry artifact.
-    void invalidateEffectPso(uint32_t kindIdHash);
+    void invalidateEffectPso(uint32_t kindIdHash) override;
 
 private:
 

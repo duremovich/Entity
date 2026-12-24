@@ -1,6 +1,6 @@
 #include "entity/ui/ProjectorCalibrationWindow.hpp"
 #include "entity/core/Engine.hpp"
-#include "entity/render/D3D12Renderer.hpp"
+#include "entity/render/IRenderer.hpp"
 #include "entity/renderer/Renderer.hpp"
 #include "entity/components/Projector.hpp"
 #include "entity/components/Screen.hpp"

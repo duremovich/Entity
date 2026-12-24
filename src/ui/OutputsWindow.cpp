@@ -5,7 +5,7 @@
 #include "entity/core/Engine.hpp"
 #include "entity/components/Projector.hpp"
 #include "entity/components/Screen.hpp"
-#include "entity/render/D3D12Renderer.hpp"
+#include "entity/render/IRenderer.hpp"
 #include "entity/render/OutputManager.hpp"
 #include <cstdio>
 #include <iostream>

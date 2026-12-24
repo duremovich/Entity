@@ -83,7 +83,6 @@ public:
     // until shutdown(); accessors return nullptr before initialize() and
     // after shutdown().
     IRenderer*         getRenderer() const noexcept;
-    D3D12Renderer*     getD3D12Renderer() const noexcept    { return m_d3d12Renderer.get(); }
     OutputManager*     getOutputManager() const noexcept    { return m_outputManager.get(); }
     FrameCache*        getFrameCache() const noexcept       { return m_frameCache.get(); }
     DecodeBufferPool*  getDecodeBufferPool() const noexcept { return m_decodeBufferPool.get(); }

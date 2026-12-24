@@ -1,5 +1,5 @@
 #include "entity/render/Stage3DRenderer.hpp"
-#include "entity/render/D3D12Renderer.hpp"
+#include "entity/render/IStageRenderer.hpp"
 #include "entity/systems/CameraControlSystem.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
@@ -249,7 +249,7 @@ void Stage3DRenderer::drawAxes(ImDrawList* drawList, ImVec2 screenPos, ImVec2 sc
                screenPos, screenSize, IM_COL32(80, 80, 255, 255), 3.0f);
 }
 
-ImTextureID Stage3DRenderer::renderMeshes(D3D12Renderer* renderer,
+ImTextureID Stage3DRenderer::renderMeshes(IStageRenderer* renderer,
                                           const Camera& camera,
                                           const std::vector<StageMeshDraw>& draws,
                                           uint32_t viewportWidth,

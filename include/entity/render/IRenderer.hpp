@@ -28,6 +28,9 @@ namespace entity {
 // includes <d3d12.h>). Concrete backends that override the method include the
 // full header in their own header (D3D12Renderer.hpp already does so).
 struct UploadHeapBuffer;
+class IStageRenderer;
+class RuntimeShaderCompiler;
+namespace effects { class EffectKindRegistry; }
 
 /**
  * Opaque texture reference — which pool the handle indexes is encoded in Kind.
@@ -455,6 +458,26 @@ public:
                                           uint32_t& outWidth,
                                           uint32_t& outHeight,
                                           std::vector<uint8_t>& outPixels) = 0;
+
+    // -----------------------------------------------------------------------
+    // Set-up and services
+    // -----------------------------------------------------------------------
+
+    /** The editor's 3D stage view. Null if the backend has none. */
+    virtual IStageRenderer* stageRenderer() { return nullptr; }
+
+    /** Resolves the kinds passed to drawEffectPass(). Outlives the renderer. */
+    virtual void setEffectKindRegistry(const effects::EffectKindRegistry* /*registry*/) {}
+    /** Show thread. The kind's shader has changed: build it again on next use. */
+    virtual void invalidateEffectPso(uint32_t /*kindIdHash*/) {}
+    /** Compiles user effects. Thread-safe. Null if the backend can't. */
+    virtual RuntimeShaderCompiler* runtimeShaderCompiler() { return nullptr; }
+
+    /** Headless runs: end the process when the device is lost. Shutting down
+     *  against a dead device can hang (#69). */
+    virtual void setExitProcessOnDeviceLost(bool /*enable*/) {}
+    /** Act as if the device were lost: now, or when the next show frame begins. */
+    virtual void loseDeviceForTesting(bool /*atNextShowFrame*/) {}
 };
 
 } // namespace entity
