@@ -6,7 +6,9 @@
 #include "entity/core/SceneState.hpp"
 #include "entity/project/ProjectManager.hpp"
 #include "entity/core/Settings.hpp"
+#include "entity/core/FileLock.hpp"
 #include "entity/media/ObjLoader.hpp"
+#include <map>
 #include "entity/media/TranscodeManager.hpp"
 #include "entity/ui/NoticeCenter.hpp"
 #include <entt/entt.hpp>
@@ -874,6 +876,11 @@ public:
     // Differs once another project is open.
     std::uint32_t projectsClosed() const { return m_projectsClosed; }
 
+    // Test hooks: hold the editor window's title bar, and the editor frames that ran
+    // while Windows had such a loop going.
+    void holdTitleBarForTesting(uint32_t ms);
+    uint32_t framesInsidePoll() const { return m_framesInsidePoll; }
+
     // Test hook: block the show thread for `ms` at the start of its next tick.
     void stallShowThreadForTesting(uint32_t ms) { m_stallShowMs.store(ms); }
 
@@ -1212,6 +1219,14 @@ private:
     // New versions that wait for the end of playback. Not in the library until
     // then, so nothing that opens a file in the meantime finds them.
     std::vector<std::string> m_heldVersions;
+    std::uint32_t m_framesInsidePoll{0};
+    void holdVersion(const std::string& storedPath);
+    // Another version, or a changed file, of a model in the project.
+    bool wouldReplaceModel(const std::string& storedPath) const;
+    // Nobody may overwrite a model's file while the project has it (#143).
+    void updateModelLocks();
+    std::map<std::string, FileLock> m_modelLocks;  // by absolute path
+    std::chrono::steady_clock::time_point m_nextModelLockCheck{};
     // True when the job is finished with, whether it worked or was given up.
     bool installManagedTranscode(const std::string& canonicalPath,
                                  const std::string& transcodedPath);

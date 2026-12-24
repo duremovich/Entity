@@ -429,6 +429,11 @@ iteration.
     clips outside the warm window shows nothing new until the editor wakes
     (arm the cue first). Text, solid and other generative layers, and signal
     layers, are also chosen by the editor and do not follow a jump until then.
+- Window drags (2026-12-24). Dragging or resizing the editor window, holding its title
+  bar or opening its menu was the longest stall: Windows runs its own message loop until
+  the user lets go. `ModalLoopTicker` now runs editor frames from a timer in that loop, so
+  this is no longer a stall, but for up to half a second when the title bar is pressed
+  and not moved. The fallback stays for everything else that takes long.
 
 **Constraint for future fallback systems.** Per the invariant above:
 a stall fallback must be a dedicated snapshot-consuming entry point

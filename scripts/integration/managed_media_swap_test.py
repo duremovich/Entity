@@ -15,10 +15,11 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PART = "versions" if "versions" in sys.argv[2:] else "files"  # two tests, run at the same time
+PART = sys.argv[2] if len(sys.argv) > 2 else "files"  # separate tests, run at the same time
 WORK = ROOT / "build" / "test-tmp" / f"managed_media_{PART}"
 SHOW = WORK / "show"
 PROJECT = SHOW / "show.entity"
@@ -119,7 +120,7 @@ def main() -> None:
     sys.stdout.reconfigure(errors="replace")  # the editor prints more than cp1252 has
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
-    parser.add_argument("part", choices=["files", "versions"])
+    parser.add_argument("part", choices=["files", "versions", "locks"])
     editor = parser.parse_args().editor.resolve()
     if not SOURCE.exists():
         sys.exit(f"FAIL: {SOURCE} is missing; run scripts/perf/setup-audio-fixtures.ps1")
@@ -127,6 +128,9 @@ def main() -> None:
     write_project()
     if PART == "versions":
         versions(editor)
+        return
+    if PART == "locks":
+        locks(editor)
         return
     before = PROJECT.read_bytes()
 
@@ -185,6 +189,54 @@ def main() -> None:
     still = (ROOT / "test_media" / "blend_bg" / "frame_000.png").read_bytes()
     check((SHOW / "content" / "still.png").read_bytes() == still, "the still is untouched")
     check(not (ARCHIVE.parent / "still.png").exists(), "and was not archived")
+
+
+def locks(editor: Path) -> None:
+    """Files of the open project can't be overwritten; new models wait (#143)."""
+    def model(size: int) -> str:
+        return f"v 0 0 0\nv {size} 0 0\nv 0 1 0\nf 1 2 3\n"
+
+    objects = SHOW / "objects"
+    objects.mkdir()
+    (objects / "stand_v1.obj").write_text(model(1), encoding="utf-8")
+    # A long sequence, which is locked in the background.
+    pictures = [WORK / "sequence" / f"f_{i:03}.png" for i in range(100)]
+    pictures[0].parent.mkdir()
+    for p in pictures:
+        shutil.copy(ROOT / "test_media" / "blend_bg" / "frame_000.png", p)
+    flag = WORK / "playing.hash"
+    results = {}
+
+    def overwrite() -> None:
+        while not flag.exists():
+            time.sleep(0.05)
+        for path in (MEDIA, objects / "stand_v1.obj", pictures[0], pictures[-1]):
+            for what, act in (("overwritten", lambda: path.write_bytes(b"other")),
+                              ("deleted", path.unlink)):
+                try:
+                    act()
+                    results[path.name, what] = True
+                except PermissionError:
+                    results[path.name, what] = False
+            results[path.name, "readable"] = len(path.read_bytes()) > 5
+        (objects / "stand_v2.obj").write_text(model(200), encoding="utf-8")
+
+    thread = threading.Thread(target=overwrite, daemon=True)
+    thread.start()
+    log = run(editor, "files of the open project", [
+        {"type": "ImportVideo", "filepath": pictures[0].as_posix(), "trackIndex": 1, "position": 0},
+        {"type": "WaitSeconds", "count": 1.5}, *PLAYS, {"type": "Play"},
+        {"type": "CaptureHash", "hashFilepath": flag.as_posix()}, *keep_playing(6),
+        {"type": "Pause"}, {"type": "WaitSeconds", "count": 3.0}, *PLAYS])
+    thread.join(5)
+    for name in ("tone.mov", "stand_v1.obj", pictures[0].name, pictures[-1].name):
+        for what in ("overwritten", "deleted"):
+            check(results.get((name, what)) is False, f"{name} can't be {what}")
+        check(results.get((name, "readable")) is True, f"{name} can be read")
+    check(after_pause(log, "Reloaded Model"), "the new model waited until playback stopped")
+    with MEDIA.open("ab"):
+        pass
+    print("ok: nothing is locked once the editor is closed")
 
 
 def versions(editor: Path) -> None:

@@ -5,6 +5,7 @@
 #include "entity/media/IDecodeBufferAllocator.hpp"
 #include <string>
 #include <memory>
+#include <vector>
 
 namespace entity {
 
@@ -100,6 +101,9 @@ public:
      * Get file path of currently opened media.
      */
     virtual const std::string& getFilePath() const = 0;
+
+    /** Every file the media is made of. */
+    virtual std::vector<std::string> files() const { return {getFilePath()}; }
 
     /**
      * Wire in a buffer allocator so the decoder writes into the correct

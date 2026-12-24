@@ -90,6 +90,7 @@
 #include "entity/components/Screen.hpp"
 #include "entity/components/Model.hpp"
 #include "entity/media/ObjLoader.hpp"
+#include "entity/ui/ModalLoopTicker.hpp"
 #include "entity/project/MediaVersioning.hpp"
 #include "entity/core/CrashLogger.hpp"
 #include <GLFW/glfw3.h>
@@ -1341,7 +1342,10 @@ void Engine::run() {
     m_editorDeltaTime = 0.0;
     double sinceLastTick = 0.0;  // not clamped
 
-    while (m_running) {
+    // While the user drags or resizes the window, or has its menu open, Windows
+    // keeps glfwPollEvents() busy; ModalLoopTicker runs the frames from in there.
+    bool busy = false;
+    const auto frame = [&](bool insidePoll) {
         ZoneScopedN("Engine::run iter");
 
         // The window's close button. Exits right away unless there is
@@ -1349,11 +1353,11 @@ void Engine::run() {
         if (glfwWindowShouldClose(m_window)) {
             glfwSetWindowShouldClose(m_window, GLFW_FALSE);
             confirmUnsavedChanges([this] { m_running = false; });
-            if (!m_running) break;
+            if (!m_running) return;
         }
 
-        // Per-iteration editor delta. Clamped to 50ms so a Win32 modal-loop
-        // wake-up (resize, title-bar drag) doesn't dump multiple seconds of
+        // Per-iteration editor delta. Clamped to 50ms so waking up from a hang
+        // doesn't dump multiple seconds of
         // delta into Timeline::update at once — the show thread covered the
         // stall via its fallback tick.
         {
@@ -1381,7 +1385,15 @@ void Engine::run() {
         }
 
         // Editor-only work: GLFW events, Editor-affinity commands, ImGui.
-        processEvents();
+        if (!insidePoll) processEvents();
+        if (!m_running) return;
+        // From here on a message loop must not start another frame. Should something
+        // in a frame run one, the editor stands still, as in any other hang.
+        busy = true;
+        struct Done {
+            bool& busy;
+            ~Done() { busy = false; }
+        } done{busy};
 
         // Synthetic crash injection for testing CrashLogger.
         // Set ENTITY_FORCE_CRASH_AT_FRAME=N to AV on editor loop iteration N.
@@ -1450,7 +1462,7 @@ void Engine::run() {
         if (m_showLauncher) {
             render();
             FrameMarkNamed("Editor");
-            continue;
+            return;
         }
 
         // Editor-affinity commands (undo/redo, UI mutations).
@@ -1576,6 +1588,22 @@ void Engine::run() {
         if (m_afterFrame) std::exchange(m_afterFrame, nullptr)();
 
         FrameMarkNamed("Editor");
+    };
+
+    {
+        std::exception_ptr error;  // must not pass through Windows' code
+        const ModalLoopTicker ticker(m_window, [&] {
+            if (!m_running || busy) return;
+            ++m_framesInsidePoll;
+            try {
+                frame(true);
+            } catch (...) {
+                error     = std::current_exception();
+                m_running = false;  // the frame that waits in glfwPollEvents() ends too
+            }
+        });
+        while (m_running) frame(false);
+        if (error) std::rethrow_exception(error);
     }
 
     // Stop the show thread.
@@ -2470,6 +2498,10 @@ const std::filesystem::path& Engine::getProjectPath() const {
     return m_projectManager ? m_projectManager->projectPath() : kEmpty;
 }
 
+void Engine::holdTitleBarForTesting(uint32_t ms) {
+    ModalLoopTicker::holdTitleBarForTesting(m_window, ms);
+}
+
 void Engine::processEvents() {
     ZoneScopedN("processEvents");
     glfwPollEvents();
@@ -2618,6 +2650,7 @@ void Engine::update() {
     // #27 — drain ContentScanner deltas just before DecodeSystem so any
     // freshly-discovered file is decoder-ready this same frame.
     drainContentScannerDeltas();
+    updateModelLocks();
     if (m_decodeSystem) {
         m_decodeSystem->update(m_registry, static_cast<float>(deltaTime));
     }
@@ -3868,6 +3901,7 @@ std::string Engine::applyObjectImportMode(const std::string& sourceAbsolutePath,
         // copy below uses overwrite_existing.
     }
 
+    m_modelLocks.clear();  // updateModelLocks() takes them again
     fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
     if (ec) {
         std::cerr << "[Engine] Failed to copy object " << entity::pathToUtf8(source)
@@ -4099,8 +4133,13 @@ void Engine::ingestObjectFile(const std::string& canonicalPath,
         }
     }
 
-    // Parse the mesh from the resolved (latest-version) file.
-    MeshData mesh = ObjLoader::load(resolved);
+    // The latest version, which need not be the file that just came.
+    std::string meshFile = m_projectManager->meshPathFor(logicalPath);
+    MeshData mesh = ObjLoader::load(meshFile);
+    if (!mesh.isValid() && meshFile != resolved) {
+        meshFile = resolved;
+        mesh     = ObjLoader::load(meshFile);
+    }
 
     if (modelEntity == entt::null) {
         modelEntity = m_registry.create();
@@ -4111,13 +4150,13 @@ void Engine::ingestObjectFile(const std::string& canonicalPath,
         model.gpuResourcesValid = false;  // editor tick uploads next frame
         std::cout << "[Engine] Created Model '" << model.name
                   << "' (filepath=" << model.filepath << ", source="
-                  << resolved << ")" << std::endl;
+                  << meshFile << ")" << std::endl;
     } else {
         // Existing Model for this group — hot-reload the mesh.
         replaceModelMesh(modelEntity, std::move(mesh));
         std::cout << "[Engine] Reloaded Model '"
                   << m_registry.get<Model>(modelEntity).name
-                  << "' from " << resolved << std::endl;
+                  << "' from " << meshFile << std::endl;
     }
 }
 
@@ -4349,7 +4388,7 @@ void Engine::ingestVideoClip(const std::string& canonicalPath, MediaType mediaTy
 
     // Keep the decoder: it says which file this clip opened.
     auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
-    state.decoder = std::move(m_decoder);  // Transfer ownership
+    state.open(std::move(m_decoder));
 
     // Re-create m_decoder as nullptr (no longer used for this clip)
     m_decoder = nullptr;
@@ -5080,7 +5119,7 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
 
         // Keep the decoder: it says which file this clip opened.
         auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
-        state.decoder = std::move(decoder);
+        state.open(std::move(decoder));
     }
 
     // Add clip to the selected track
@@ -5271,6 +5310,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
         closePrecompTabs();
         clearPendingImports();
         m_heldVersions.clear();  // files of the project that was open
+        m_modelLocks.clear();
     });
     if (!ok) {
         const std::string fileName = entity::pathToUtf8(filepath.filename());
@@ -5661,6 +5701,7 @@ void Engine::closeProject() {
         m_contentScanner->stop();
     }
     m_heldVersions.clear();
+    m_modelLocks.clear();
 
     // 7. Clear PM state (m_projectPath, mediaLibrary, policy).
     if (m_projectManager) {
@@ -5810,6 +5851,50 @@ bool Engine::wouldReplacePlayingFile(const std::string& storedPath) const {
     return false;
 }
 
+bool Engine::wouldReplaceModel(const std::string& storedPath) const {
+    const auto models = m_registry.view<Model>();
+    const bool used = std::any_of(models.begin(), models.end(), [&](entt::entity e) {
+        return models.get<Model>(e).filepath == toLogicalPath(storedPath);
+    });
+    if (!used) return false;
+    const auto* known = m_projectManager->findObjectEntry(storedPath);
+    if (!known) return true;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(
+        entity::utf8ToPath(m_projectManager->resolveObjectPath(storedPath)), ec);
+    return !ec && static_cast<std::int64_t>(size) != known->lastProbeSizeBytes;
+}
+
+void Engine::holdVersion(const std::string& storedPath) {
+    if (std::find(m_heldVersions.begin(), m_heldVersions.end(), storedPath) ==
+        m_heldVersions.end()) {
+        m_heldVersions.push_back(storedPath);
+    }
+    std::cout << "[ContentScanner] " << storedPath << " waits until playback stops" << std::endl;
+    m_notices.post(NoticeCenter::Severity::Info, NoticeCenter::Presentation::Toast,
+                   "New version waiting", "\"" + storedPath + "\" is used once playback stops.",
+                   "version-held");
+}
+
+void Engine::updateModelLocks() {
+    // A clip's files are locked by its ClipDecodeState. A mesh is read once and
+    // keeps nothing open, and models come and go in many places.
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_nextModelLockCheck || !m_projectManager) return;
+    m_nextModelLockCheck = now + std::chrono::seconds(1);
+
+    std::map<std::string, FileLock> locks;
+    for (auto [e, model] : m_registry.view<Model>().each()) {
+        const std::string path = m_projectManager->meshPathFor(model.filepath);
+        if (path.empty() || locks.contains(path)) continue;
+        const auto old = m_modelLocks.find(path);
+        locks[path]    = old != m_modelLocks.end() && old->second.held()
+                             ? std::move(old->second)
+                             : FileLock(entity::utf8ToPath(path));
+    }
+    m_modelLocks = std::move(locks);
+}
+
 void Engine::drainContentScannerDeltas() {
     ZoneScopedN("ContentScanner::drainDeltas");
     if (!m_contentScanner || !m_projectManager) return;
@@ -5817,7 +5902,11 @@ void Engine::drainContentScannerDeltas() {
     std::vector<ContentScanner::ScanDelta> deltas;
     if (!hold) {
         for (auto& path : std::exchange(m_heldVersions, {})) {
-            deltas.push_back({ContentScanner::DeltaKind::Added, ContentScanner::DeltaSource::Media,
+            const bool object = ContentScanner::isObjectExtensionStatic(
+                entity::utf8ToPath(path).extension());
+            deltas.push_back({ContentScanner::DeltaKind::Added,
+                              object ? ContentScanner::DeltaSource::Object
+                                     : ContentScanner::DeltaSource::Media,
                               std::move(path)});
         }
     }
@@ -5862,6 +5951,10 @@ void Engine::drainContentScannerDeltas() {
         switch (d.kind) {
             case ContentScanner::DeltaKind::Added: {
                 if (isObject) {
+                    if (hold && wouldReplaceModel(d.relativePath)) {
+                        holdVersion(d.relativePath);
+                        continue;
+                    }
                     // 3D model auto-discovery. The library is the dedupe
                     // gate — if we already have an entry (manual import
                     // got here first), just clear missingOnDisk. Otherwise
@@ -5891,16 +5984,7 @@ void Engine::drainContentScannerDeltas() {
                 const auto* known = m_projectManager->findEntry(d.relativePath);
                 if (hold && (!known || known->missingOnDisk) &&
                     wouldReplacePlayingFile(d.relativePath)) {
-                    if (std::find(m_heldVersions.begin(), m_heldVersions.end(),
-                                  d.relativePath) == m_heldVersions.end()) {
-                        m_heldVersions.push_back(d.relativePath);
-                    }
-                    std::cout << "[ContentScanner] " << d.relativePath
-                              << " waits until playback stops" << std::endl;
-                    m_notices.post(NoticeCenter::Severity::Info, NoticeCenter::Presentation::Toast,
-                                   "New version waiting",
-                                   "\"" + d.relativePath + "\" is used once playback stops.",
-                                   "version-held");
+                    holdVersion(d.relativePath);
                     continue;
                 }
                 // Discovered files are Managed by definition (they live
@@ -5924,6 +6008,7 @@ void Engine::drainContentScannerDeltas() {
                 break;
             }
             case ContentScanner::DeltaKind::Removed: {
+                std::erase(m_heldVersions, d.relativePath);
                 // Soft-mark missing — never erase. Brief unlink-then-rename
                 // windows during external sync would otherwise nuke user
                 // state.
@@ -5935,7 +6020,6 @@ void Engine::drainContentScannerDeltas() {
                     }
                     break;
                 }
-                std::erase(m_heldVersions, d.relativePath);
                 if (auto* e = m_projectManager->findEntry(d.relativePath); e) {
                     e->missingOnDisk = true;
                     std::cout << "[ContentScanner] missing " << d.relativePath << std::endl;
@@ -6052,7 +6136,7 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
     }
 
     auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
-    state.decoder = std::move(decoder);
+    state.open(std::move(decoder));
 
     std::cout << "[Engine] New clip resources created successfully" << std::endl;
 }
@@ -6060,7 +6144,16 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
 std::vector<entt::entity> Engine::closeMediaFile(const std::filesystem::path& absPath) {
     std::vector<entt::entity> clips;
     for (auto [e, clip] : m_registry.view<Clip>().each()) {
-        if (entity::utf8ToPath(resolveMediaPath(clip.filepath)) == absPath) clips.push_back(e);
+        bool uses = entity::utf8ToPath(resolveMediaPath(clip.filepath)) == absPath;
+        // Any picture of a sequence, not only the one the clip is named after.
+        const auto* state = m_registry.try_get<ClipDecodeState>(e);
+        if (!uses && state && state->decoder) {
+            const auto files = state->decoder->files();
+            uses = files.size() > 1 && std::any_of(files.begin(), files.end(), [&](const std::string& file) {
+                return entity::utf8ToPath(file) == absPath;
+            });
+        }
+        if (uses) clips.push_back(e);
     }
     closeClips(clips);
     return clips;

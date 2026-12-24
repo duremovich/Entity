@@ -1,3 +1,5 @@
+#include "entity/components/ClipDecodeState.hpp"
+#include "entity/core/PathUtf8.hpp"
 #include "entity/media/Decoder.hpp"
 #include "entity/media/FFmpegDecoder.hpp"
 #include "entity/media/PNGSequenceDecoder.hpp"
@@ -14,6 +16,12 @@ extern "C" {
 #endif
 
 namespace entity {
+
+void ClipDecodeState::open(std::unique_ptr<Decoder> opened) {
+    decoder = std::move(opened);
+    locks.reset();
+    if (decoder) locks = std::make_unique<FileLockSet>(decoder->files());
+}
 
 std::unique_ptr<Decoder> createDecoder(MediaType mediaType) {
     switch (mediaType) {

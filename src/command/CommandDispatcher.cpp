@@ -521,6 +521,8 @@ void CommandDispatcher::registerBuiltinFactories() {
 
     // Stage 3c: show-thread health gate
     registerFactory("StallEditor", StallEditorCommand::fromJson);
+    registerFactory("HoldTitleBar", TitleBarCommand::fromJson);
+    registerFactory("AssertFramesWhileTitleBarHeld", TitleBarCommand::fromJson);
     registerFactory("StallShow", StallShowCommand::fromJson);
     registerFactory("AssertSignalsSent", AssertSignalsSentCommand::fromJson);
     registerFactory("AssertOutputIndices", AssertOutputIndicesCommand::fromJson);

@@ -1,0 +1,13 @@
+{
+    "version": 1,
+    "description": "The editor goes on while the user holds, drags or resizes its window. Windows runs a message loop of its own for that time, and the editor stood still in it until the user let go.",
+    "commands": [
+        {"type": "WaitFrames", "count": 5},
+        {"type": "AssertFramesWhileTitleBarHeld", "minCount": 0},
+        {"type": "HoldTitleBar", "ms": 1500},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "AssertFramesWhileTitleBarHeld", "minCount": 2},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "Exit"}
+    ]
+}

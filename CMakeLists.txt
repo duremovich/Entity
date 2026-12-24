@@ -241,6 +241,7 @@ target_sources(EntityMediaCore
         src/render/D3D12Device.cpp
         src/render/OutputManager.cpp
         src/render/OutputWindowHost.cpp
+        src/ui/ModalLoopTicker.cpp
         src/render/RuntimeShaderCompiler.cpp
         src/render/Stage3DRenderer.cpp
         src/render/MeshUploader.cpp
@@ -413,7 +414,7 @@ target_link_libraries(EntityMediaCore
 
 # Windows-specific libraries
 if(WIN32)
-    target_link_libraries(EntityMediaCore PRIVATE ${D3D12_LIBRARIES} ws2_32 Ole32 Avrt)
+    target_link_libraries(EntityMediaCore PRIVATE ${D3D12_LIBRARIES} ws2_32 Ole32 Avrt Comctl32)
 endif()
 
 if(ENTITY_ENABLE_TRACY)

@@ -434,7 +434,7 @@ bool ProjectManager::load(const std::filesystem::path& filepath,
 
         // Keep the decoder: it says which file this clip opened.
         auto& state = m_registry->emplace_or_replace<ClipDecodeState>(clipEntity);
-        state.decoder = std::move(decoder);
+        state.open(std::move(decoder));
 
         auto& clip = m_registry->get<Clip>(clipEntity);
         // Mark the clip as loaded so DecodeSystem actually picks it up.

@@ -3292,6 +3292,28 @@ private:
 };
 
 /**
+ * Hold the editor window's title bar for `ms`, as a user would before dragging it. The
+ * script goes on meanwhile; AssertFramesWhileTitleBarHeld counts the editor frames.
+ *
+ * JSON: {"type":"HoldTitleBar","ms":1500}
+ *       {"type":"AssertFramesWhileTitleBarHeld","minCount":10}
+ */
+class TitleBarCommand : public Command {
+public:
+    TitleBarCommand(std::string action, uint32_t value)
+        : m_action(std::move(action)), m_value(value) {}
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return m_action.c_str(); }
+    nlohmann::json toJson() const override;
+    Affinity getAffinity() const override { return Affinity::Editor; }
+    static CommandPtr fromJson(const nlohmann::json& j);
+
+private:
+    std::string m_action;
+    uint32_t    m_value;
+};
+
+/**
  * Assert how many signals timeline layers have sent since launch (cues and streamed
  * values, whether or not an OSC sender is configured).
  *

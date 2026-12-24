@@ -50,6 +50,7 @@ public:
     bool hasAlpha() const override { return m_hasAlpha; }
     bool isOpen() const override { return m_isOpen; }
     const std::string& getFilePath() const override { return m_basePath; }
+    std::vector<std::string> files() const override { return m_fileList; }
 
 private:
     /**

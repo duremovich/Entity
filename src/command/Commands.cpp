@@ -6264,6 +6264,27 @@ CommandPtr RippleDeleteTimeCommand::fromJson(const nlohmann::json& j) {
     return std::make_unique<RippleDeleteTimeCommand>(rangeStart, rangeEnd);
 }
 
+bool TitleBarCommand::execute(Engine& engine) {
+    if (m_action == "HoldTitleBar") {
+        engine.holdTitleBarForTesting(m_value);
+        return true;
+    }
+    const bool ok = engine.framesInsidePoll() >= m_value;
+    (ok ? std::cout : std::cerr) << "[" << m_action << "] " << (ok ? "OK" : "FAIL") << ": "
+                                 << engine.framesInsidePoll() << " frames, wanted " << m_value
+                                 << std::endl;
+    return ok;
+}
+
+nlohmann::json TitleBarCommand::toJson() const {
+    return {{"type", m_action}, {m_action == "HoldTitleBar" ? "ms" : "minCount", m_value}};
+}
+
+CommandPtr TitleBarCommand::fromJson(const nlohmann::json& j) {
+    return std::make_unique<TitleBarCommand>(j.value("type", ""),
+                                             j.value("ms", j.value("minCount", 0u)));
+}
+
 bool StallEditorCommand::execute(Engine& engine) {
     std::cout << "[StallEditor] Blocking editor thread for " << m_ms
               << " ms (heartbeat goes stale; show-thread stall fallback engages)"
@@ -8444,7 +8465,7 @@ bool SetClipMediaCommand::execute(Engine& engine) {
     // safe because the DecodeWorker holds its own decoder, not this one.
     // What is in a precomp doesn't play itself; its copies open the file.
     if (!reg.all_of<PrecompMember>(clipEnt)) {
-        reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
+        reg.emplace_or_replace<ClipDecodeState>(clipEnt).open(std::move(newDecoder));
         // An empty clip gets its texture and sound with its first media.
         if (!reg.all_of<VideoTexture, FrameBuffer, AudioSource>(clipEnt)) {
             engine.reopenClips({clipEnt});
@@ -8530,7 +8551,7 @@ bool SetClipMediaCommand::undo(Engine& engine) {
             if (clip->mediaStartFrame >= clip->totalMediaFrames) clip->mediaStartFrame = 0;
         }
         if (!reg.all_of<PrecompMember>(clipEnt)) {
-            reg.emplace_or_replace<ClipDecodeState>(clipEnt).decoder = std::move(newDecoder);
+            reg.emplace_or_replace<ClipDecodeState>(clipEnt).open(std::move(newDecoder));
         }
         clip->loaded = true;
         if (auto* vt = reg.try_get<VideoTexture>(clipEnt)) {

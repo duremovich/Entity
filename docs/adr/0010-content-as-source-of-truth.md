@@ -183,8 +183,26 @@ library matters: anything that opens a file in the meantime would find the new o
 *Settings > Advanced > Switch to new file versions during playback* (off by default)
 gives the old behaviour, for installations that never stop.
 
+The same goes for 3D models: another version of a model in the project waits, because it
+would change a mapped surface in the middle of a show.
+
 What the operator does by hand (Replace on import, Restore Original, choosing a
 version) still happens at once.
+
+## Amendment (2026-12): files of the open project are locked (#143)
+
+Overwriting a playing file under its own name broke the clip at once: the decoder read
+the new bytes with the old index. While a clip has a file open, and while a model is in
+the project, Entity now holds the file so that others can read but not write, replace,
+rename or delete it (`FileLock`). Whoever tries is told that the file is in use.
+
+This costs the option to replace a file in place from outside while its project is open.
+Deliver a new version (`_vNN`), use Replace on import, or close the project. Entity's own
+swaps (transcode install, Replace, Restore Original) release the lock first. A model's
+lock is taken within a second, a long picture sequence is locked over a few seconds. After Save Project As Bundle, clips hold the files of the
+old folder until the project is loaded again. A file that
+is being written when a clip opens it can't be locked. Effect packs are not locked: they
+are meant to be edited while the project runs.
 
 ## References
 

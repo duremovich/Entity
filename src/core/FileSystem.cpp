@@ -1,5 +1,8 @@
 #include "entity/core/AtomicFile.hpp"
 #include "entity/core/ExecutableDir.hpp"
+#include "entity/core/FileLock.hpp"
+
+#include <iostream>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -39,6 +42,51 @@ bool flushToDisk(const std::filesystem::path& path) {
     close(file);
     return ok;
 #endif
+}
+
+FileLock::FileLock(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) m_file = file;
+#else
+    (void)path;
+#endif
+}
+
+void FileLock::release() {
+#ifdef _WIN32
+    if (m_file) CloseHandle(m_file);
+#endif
+    m_file = nullptr;
+}
+
+FileLockSet::FileLockSet(std::vector<std::string> files) {
+    if (files.size() <= 32) {
+        take(files, {});
+    } else {
+        m_worker = std::jthread([this, files = std::move(files)](std::stop_token stop) {
+            take(files, stop);
+        });
+    }
+}
+
+void FileLockSet::take(const std::vector<std::string>& files, std::stop_token stop) {
+    m_locks.reserve(files.size());
+    std::string failed;
+    for (const auto& file : files) {
+        if (stop.stop_requested()) return;
+        FileLock lock(utf8ToPath(file));
+        if (lock.held()) {
+            m_locks.push_back(std::move(lock));
+        } else {
+            failed = file;
+        }
+    }
+    if (!failed.empty()) {
+        std::cerr << "[Media] could not lock " << files.size() - m_locks.size() << " of "
+                  << files.size() << " files, e.g. " << failed << std::endl;
+    }
 }
 
 std::filesystem::path executableDir() {

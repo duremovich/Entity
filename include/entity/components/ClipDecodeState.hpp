@@ -16,6 +16,7 @@
  *   registry.emplace<ClipDecodeState>(entity)
  */
 
+#include "entity/core/FileLock.hpp"
 #include <memory>
 
 namespace entity {
@@ -27,6 +28,10 @@ struct ClipDecodeState {
     // Opened when the clip gets its file; says which file and type that was.
     // Frames are decoded by DecodeSystem's workers, which open their own.
     std::unique_ptr<Decoder> decoder;
+    // Nobody may overwrite the media while a clip has it open.
+    std::unique_ptr<FileLockSet> locks;
+
+    void open(std::unique_ptr<Decoder> opened);
 
     ClipDecodeState() = default;
     ~ClipDecodeState() = default;
