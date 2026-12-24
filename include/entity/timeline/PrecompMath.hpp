@@ -20,6 +20,7 @@ struct PrecompInstanceParams {
     FrameNumber innerStartFrame{0};      // trim into the definition (definition frames)
     FrameNumber definitionDuration{0};   // definition frames
     double      definitionFrameRate{30.0};
+    FrameNumber leadFrames{0};           // outer frames already played at its start (split)
     double      speed{1.0};              // clamped to [0.01, 100]; negative banned v1
     PlaybackMode playbackMode{PlaybackMode::Freeze};  // instance-level end behavior
 };

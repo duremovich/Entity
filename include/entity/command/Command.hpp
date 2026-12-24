@@ -95,6 +95,14 @@ public:
      * commands whose execute() only uses Timeline's atomics.
      */
     virtual bool executeOnShow(Engine& engine) { return execute(engine); }
+
+    /** The precomp definition whose timeline this works on: id, or name until it
+     *  first ran. Empty = the main timeline. Set by CommandDispatcher. */
+    const std::string& precomp() const { return m_precomp; }
+    void setPrecomp(std::string precomp) { m_precomp = std::move(precomp); }
+
+private:
+    std::string m_precomp;
 };
 
 // Convenience alias

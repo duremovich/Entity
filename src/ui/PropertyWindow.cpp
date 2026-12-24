@@ -20,6 +20,8 @@
 #include "entity/components/Layer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
 #include "entity/components/GenerativeLayer.hpp"
+#include "entity/components/Precomp.hpp"
+#include "entity/precomp/PrecompLibrary.hpp"
 #include "entity/components/MunchersGameState.hpp"
 #include "entity/components/SignalLayer.hpp"
 #include "entity/components/SolidLayerState.hpp"
@@ -107,6 +109,12 @@ bool clipFrameFromPlayhead(Timeline* timeline, entt::entity clipEntity, FrameNum
 PropertyWindow::PropertyWindow(Timeline* timeline)
     : m_timeline(timeline)
 {
+}
+
+void PropertyWindow::setTimeline(Timeline* timeline) {
+    if (timeline == m_timeline) return;
+    commitEdit();  // it belongs to the old one
+    m_timeline = timeline;
 }
 
 void PropertyWindow::render() {
@@ -288,7 +296,9 @@ void PropertyWindow::renderContents() {
     // the combo, optimistic ContentRoutingRef write, kind badge, and
     // Edit... link; the post-change block dispatches SetClipTargetScreenCommand
     // for the legacy alias (undo/scripts, L1 only per ADR-0022).
-    if (ImGui::CollapsingHeader("Content Routing", ImGuiTreeNodeFlags_DefaultOpen)) {
+    const bool inPrecomp = registry.all_of<PrecompMember>(selectedClip);
+    if (!inPrecomp &&
+        ImGui::CollapsingHeader("Content Routing", ImGuiTreeNodeFlags_DefaultOpen)) {
         auto* clipRW = registry.try_get<Clip>(selectedClip);
         if (clipRW) {
             // Of the routing itself: Clip::targetScreen isn't restored by undo.
@@ -363,7 +373,7 @@ void PropertyWindow::renderContents() {
 
     // Remote Control section (ADR-0028). Shows Patch / ID / Armed /
     // live Engaged toggle + value readout for any content layer.
-    if (ImGui::CollapsingHeader("Remote Control")) {
+    if (!inPrecomp && ImGui::CollapsingHeader("Remote Control")) {
         renderRemoteControlSection(selectedClip);
     }
 
@@ -3004,6 +3014,43 @@ void PropertyWindow::renderOALayerProperties(entt::entity entity) {
     ImGui::PopID();
 }
 
+void PropertyWindow::renderPrecompSection(PrecompInstance& pre) {
+    if (!ImGui::CollapsingHeader("Precomp", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    auto* library = m_engine ? m_engine->getPrecompLibrary() : nullptr;
+    const auto* def = library ? library->findDefinition(pre.definitionId) : nullptr;
+    if (!def) {
+        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "This precomp is missing");
+        return;
+    }
+    ImGui::Text("%s", def->name.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Open")) m_engine->openPrecompTab(def->id);
+    ImGui::TextDisabled("%u x %u, %.5g fps, %lld frames", def->canvasWidth, def->canvasHeight,
+                        def->frameRate, static_cast<long long>(def->durationFrames));
+
+    // No commands of their own: render() makes an undo step of an edit.
+    static const char* kModes[] = {"Freeze", "Loop", "Ping-Pong"};
+    static constexpr PlaybackMode kModeOf[] = {PlaybackMode::Freeze, PlaybackMode::Loop,
+                                               PlaybackMode::PingPong};
+    int mode = 0;
+    while (mode < 2 && kModeOf[mode] != pre.playbackMode) ++mode;
+    if (ImGui::Combo("After its end", &mode, kModes, IM_ARRAYSIZE(kModes))) {
+        pre.playbackMode = kModeOf[mode];
+    }
+    float speed = static_cast<float>(pre.speed);
+    if (entity::ui::DragFloat("Speed##precomp", &speed, 0.01f, 0.01f, 100.0f, "%.2fx",
+                              ImGuiSliderFlags_AlwaysClamp)) {
+        pre.speed = speed;
+    }
+    int start = static_cast<int>(pre.innerStartFrame);
+    if (entity::ui::DragInt("Start at##precomp", &start, 1.0f, 0,
+                            std::max(0, static_cast<int>(def->durationFrames) - 1), "frame %d",
+                            ImGuiSliderFlags_AlwaysClamp)) {
+        pre.innerStartFrame = start;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("First frame of the precomp that plays");
+}
+
 void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
     if (!m_timeline) return;
     auto& registry = m_timeline->getRegistry();
@@ -3021,6 +3068,7 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
     if (registry.all_of<MunchersGameState>(entity)) subKind = "Muncher";
     if (registry.all_of<TextLayerState>(entity))    subKind = "Text";
     if (registry.all_of<SolidLayerState>(entity))   subKind = "Solid";
+    if (registry.all_of<PrecompInstance>(entity))   subKind = "Precomp";
     ImGui::Text("%s Layer", subKind);
     ImGui::Separator();
 
@@ -3077,6 +3125,8 @@ void PropertyWindow::renderGenerativeLayerProperties(entt::entity entity) {
             }
         }
     }
+
+    if (auto* pre = registry.try_get<PrecompInstance>(entity)) renderPrecompSection(*pre);
 
     // UV-space Transform — same axes as Clip's transform (position in screen
     // NDC, rotation Z, scale around screen center). Each channel carries the

@@ -62,6 +62,8 @@ class PlaybackPresenter;
 class SeekSyncController;
 namespace effects { class EffectKindRegistry; }
 namespace remote { class RemoteControlStore; }
+class PrecompInstancer;
+struct PrecompDefinition;
 class PrecompLibrary; // ADR-0029 — Engine-owned precomp definition
                       // library. Defined in entity/precomp/.
 class Director;       // Phase D entry — owns Timeline, ProjectManager,
@@ -154,6 +156,25 @@ public:
      * Get the Timeline. Forwards to Director (Phase D entry).
      */
     Timeline* getTimeline() { return m_timeline; }
+
+    /** The timeline a command works on: the main one, or that of the precomp the
+     *  running command is for (CommandDispatcher::runOnItsTimeline). */
+    Timeline* editTimeline();
+    PrecompDefinition* editedPrecomp() { return m_editedPrecomp; }
+    void setEditedPrecomp(PrecompDefinition* definition) { m_editedPrecomp = definition; }
+
+    /** Show a precomp's timeline in the Timeline window; "" = the main one. */
+    void openPrecompTab(const std::string& id);
+    void closePrecompTab(const std::string& id);
+    const std::string& openPrecomp() const { return m_openPrecomp; }
+    const std::vector<std::string>& precompTabs() const { return m_precompTabs; }
+
+    /** The timeline the user is looking at. */
+    Timeline* openTimeline();
+
+    /** A precomp on a track of the main timeline. */
+    entt::entity createPrecompInstance(const std::string& definitionId, int trackIndex,
+                                       FrameNumber startFrame, FrameNumber duration);
 
     /**
      * Get the CommandDispatcher. Forwards to Director (Phase D entry).
@@ -1105,6 +1126,8 @@ private:
     // definition Timelines share m_registry and are never handed to
     // playback systems.
     std::unique_ptr<PrecompLibrary> m_precompLibrary;
+    std::unique_ptr<PrecompInstancer> m_precompInstancer;
+    PrecompDefinition* m_editedPrecomp{nullptr};  // only while a command runs
 
     // Raw shortcuts into m_rendererService. Set during initialize(); valid
     // for the rest of Engine's lifetime. Existing call sites use the member
@@ -1258,7 +1281,18 @@ private:
     // Non-owning ref to the active TimelineWidget. Used by the Edit menu and
     // keyboard handler to read the current range selection. Owned by the
     // WindowManager via TimelineWindow.
-    class TimelineWidget* m_timelineWidget{nullptr};
+    class TimelineWidget* m_timelineWidget{nullptr};  // of the open tab
+
+    // Precomp tabs. Editor thread.
+    void updatePrecompTabs();
+    void closePrecompTabs();  // before their timelines go
+    entt::entity             m_precompSelection{entt::null};
+    std::string              m_openPrecomp;
+    std::vector<std::string> m_precompTabs;
+    std::function<void(TimelineWidget&)> m_setUpTimelineWidget;
+    class TimelineWindow*    m_timelineWindow{nullptr};
+    class PropertyWindow*    m_propertyWindow{nullptr};
+    class EffectGraphWindow* m_effectGraphWindow{nullptr};
 
     // Single-slot in-process clipboard for clip Cut/Copy/Paste. See
     // ClipClipboard.hpp for the snapshot shape. Cleared on closeProject

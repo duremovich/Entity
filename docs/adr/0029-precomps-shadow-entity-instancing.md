@@ -1,6 +1,6 @@
 # ADR-0029: Precomps — nested timeline containers via shadow-entity instancing
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-23), with the amendments at the end
 - **Date:** 2026-07-11
 - **Context source:** Precomp feature planning session (three codebase
   exploration passes + design pass, 2026-07-11). Self-contained — no private
@@ -354,6 +354,34 @@ anyway), a fifth copy of the wrap math (Decision 3 — rejected: the four-copy
 lockstep is existing debt, not a pattern to extend), per-instance render of
 shared entities via multi-target PASS 2 generalization (subsumed by 1B), and
 allowing Text/Muncher/OA/Signal inside v1 definitions (Decision 7).
+
+## Amendments made while building it (2026-12-23)
+
+Where these differ from the text above, these hold.
+
+- **Snapshot (4, 5).** An instance is an ordinary generative layer
+  (`GenerativeLayer` + `PrecompInstance`), so it uses the generative render
+  target path; there is no `PrecompInstanceSnapshot`. A copy's catalogue entry
+  carries a `PrecompClockSnapshot` with everything needed to find its inner frame.
+- **Trimming and splitting (3).** `leadFrames` counts, in main-timeline frames,
+  how far into its playback the instance starts. `innerStartFrame` alone can't say
+  that once the content loops or ping-pongs.
+- **Resync (9).** Copies are updated in place. Only one whose *file* changed is
+  made again, so an edit doesn't reopen decoders. While a definition's tab is open
+  its instances are synced every editor tick, so drags show live.
+- **Commands.** No separate commands for editing inside a precomp: the clip, track
+  and keyframe commands take a `"precomp"` key (name or id). The dispatcher puts the
+  command on that timeline, also for undo.
+- **Persistence (8).** Schema v33. An instance is saved as `"kind": "generative"`,
+  `"sub_kind": "precomp"` with a `precomp_state` object.
+- **Undo (9).** Through the current undo code (`CreateLayersCommand`, `EntityEdit`),
+  not `DeletedLayerKind`.
+- **Tabs.** One `TimelineWidget` per tab, so each keeps its scroll and zoom. A tab
+  has its own edit playhead; Space and K stay on the show's transport.
+- **Preview.** The fallback was taken: the picture is seen through instances on the
+  main timeline, at the main playhead. A precomp without an instance shows nothing.
+- **Snapshot size** was not measured separately. A copy costs one catalogue entry,
+  the same as an ordinary clip.
 
 ## References
 

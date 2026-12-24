@@ -15,6 +15,8 @@
 #include "entity/components/Clip.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/precomp/PrecompLibrary.hpp"
+#include "entity/core/Engine.hpp"
 #include "entity/components/GenerativeLayer.hpp"
 #include "entity/components/SignalLayer.hpp"
 #include "entity/components/AnimatedProperties.hpp"
@@ -766,6 +768,15 @@ void TimelineWidget::renderTrack(entt::entity trackEntity, int trackIndex, ImVec
                 }
             }
 
+            if (type == "PRECOMP" && m_engine) {
+                const auto* def = m_engine->getPrecompLibrary()->findDefinition(
+                    static_cast<const char*>(peek->Data));
+                if (def) {
+                    ghostDur   = static_cast<Timecode>(def->durationFrames / def->frameRate * 1e6);
+                    ghostLabel = def->name;
+                }
+            }
+
             if (ghostDur > 0) {
                 Timecode ghostStart = snapDropPosition(rawDropTime, trackIndex);
                 m_ghost.active     = true;
@@ -787,6 +798,14 @@ void TimelineWidget::renderTrack(entt::entity trackEntity, int trackIndex, ImVec
 
             if (m_mediaDropCallback) {
                 m_mediaDropCallback(filepath, trackIndex, dropTime);
+            }
+            m_ghost.active = false;
+        }
+
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("PRECOMP")) {
+            if (m_precompDropCallback && m_timeline) {
+                m_precompDropCallback(static_cast<const char*>(payload->Data), trackIndex,
+                                      m_timeline->timeToFrame(snapDropPosition(rawDropTime, trackIndex)));
             }
             m_ghost.active = false;
         }

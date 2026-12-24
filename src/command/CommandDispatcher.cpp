@@ -1,10 +1,13 @@
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/command/Commands.hpp"
+#include "entity/command/PrecompCommands.hpp"
 #include "entity/core/Engine.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <filesystem>
+#include <string_view>
+#include <unordered_set>
 
 namespace entity {
 
@@ -22,7 +25,73 @@ CommandDispatcher::CommandDispatcher() {
 
 CommandDispatcher::~CommandDispatcher() = default;
 
+bool CommandDispatcher::worksInPrecomp(const Command& command) {
+    // Not here: sections, cues, layers other than clips, screens, routing and
+    // remote control, which a precomp doesn't have.
+    static const std::unordered_set<std::string_view> kNames{
+        "SelectClip", "DeselectAll", "SplitClip", "DuplicateClip", "DeleteClip", "DeleteClips",
+        "CopyClip", "CutClip", "PasteClip", "SetClipMedia", "ImportVideo", "MoveLayers",
+        "AddTrack", "DeleteTrack", "RenameTrack", "EditProperties", "SetTimelineDuration",
+        "SetClipBlendMode", "SetClipOpacity", "SetClipRotation", "SetClipScale", "SetScaleLock",
+        "SetClipPlaybackMode", "SetClipFramerate", "SetClipDuration", "SetLayerStartFrame",
+        "SetLayerDuration", "SetClipMediaStartFrame", "SetClipMediaOutFrame", "SetClipLeadFrames",
+        "RippleInsertTime", "RippleDeleteTime", "AddKeyframe", "ClearKeyframes", "UpsertKeyframe",
+        "SetKeyframeInterpolation", "ClearPropertyKeyframes", "ClearEffectParamKeyframes",
+        "MoveKeyframes", "SetKeyframesInterpolation", "SetKeyframesValue", "RemoveKeyframes",
+        "MoveKeyframe", "RemoveKeyframe", "UpsertEffectKeyframe", "RemoveEffectKeyframe",
+        "AddEffect", "RemoveEffect", "SetEffectEnabled", "SetEffectFloatParam", "SetEffectParam",
+        "ConnectEffect", "DisconnectEffect", "SetEffectGraphTopology", "ReorderEffect",
+        "AssertLayerPlacement", "AssertTrackLayerCount", "AssertKeyframeCount",
+        "AssertKeyframeInterpolation", "AssertEffectKeyframeCount", "AssertLayerProperties"};
+    return kNames.contains(command.getTypeName());
+}
+
+bool CommandDispatcher::runOnItsTimeline(Engine& engine, Command& command,
+                                         const std::function<bool()>& run) {
+    if (command.precomp().empty()) return run();
+    auto* library = engine.getPrecompLibrary();
+    auto* def = library ? library->find(command.precomp()) : nullptr;
+    if (!def || !worksInPrecomp(command)) {
+        std::cerr << "[Command] " << command.getTypeName()
+                  << (def ? " doesn't work in a precomp" : ": no precomp '" + command.precomp() + "'")
+                  << std::endl;
+        return false;
+    }
+    command.setPrecomp(def->id);  // a rename must not redirect undo
+    struct Scope {
+        Engine& engine;
+        std::string& running;
+        ~Scope() { engine.setEditedPrecomp(nullptr); running.clear(); }
+    } scope{engine, m_runningPrecomp};
+    engine.setEditedPrecomp(def);
+    m_runningPrecomp = def->id;
+    const bool ok = run();
+    // Also after a failure: it may have got halfway.
+    def->durationFrames = def->timeline->timeToFrame(def->timeline->getDuration());
+    library->touch(def->id);
+    return ok;
+}
+
 void CommandDispatcher::enqueue(CommandPtr command) {
+    // Track numbers and frames in these come from the tab the user is looking at.
+    static const std::unordered_set<std::string_view> kMainOnly{
+        "AddSectionBreak", "AddCueAt", "CreateObjectAnimationLayer", "CreateMuncherLayer",
+        "CreateTextLayer", "CreateSolidLayer", "CreateSignalLayer", "CreateClipLayer",
+        "CreatePrecompInstance"};
+    if (!m_openPrecomp.empty() && m_runningPrecomp.empty() &&
+        kMainOnly.contains(command->getTypeName())) {
+        if (m_notInPrecomp) m_notInPrecomp();
+        return;
+    }
+    // A command that a command makes stays on the same timeline.
+    const std::string& precomp = !m_runningPrecomp.empty() ? m_runningPrecomp : m_openPrecomp;
+    if (!precomp.empty() && command->precomp().empty() && worksInPrecomp(*command)) {
+        command->setPrecomp(precomp);
+    }
+    push(std::move(command));
+}
+
+void CommandDispatcher::push(CommandPtr command) {
     std::lock_guard<std::mutex> lock(m_queueMutex);
     if (m_transportBlocks > 0 && command->isTransport()) {
         std::cerr << "[Command] Ignored during project load/close: "
@@ -47,7 +116,7 @@ bool CommandDispatcher::enqueue(const std::string& typeName, const nlohmann::jso
         return false;
     }
 
-    enqueue(std::move(command));
+    push(std::move(command));
     return true;
 }
 
@@ -194,7 +263,7 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
 
         bool success = false;
         try {
-            success = command->execute(engine);
+            success = runOnItsTimeline(engine, *command, [&] { return command->execute(engine); });
         } catch (const std::exception& e) {
             std::cerr << "[Command] Exception in " << typeName << ": " << e.what() << std::endl;
             addErrorToResults(std::string("Exception in ") + typeName + ": " + e.what());
@@ -207,6 +276,9 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
 
         if (m_recording) {
             m_recordedCommands.push_back(command->toJson());
+            if (!command->precomp().empty()) {
+                m_recordedCommands.back()["precomp"] = command->precomp();
+            }
         }
 
         if (success && dynamic_cast<UndoableCommand*>(command.get())) {
@@ -518,9 +590,15 @@ void CommandDispatcher::registerBuiltinFactories() {
     // osc-sender loopback can be exercised from a headless script.
     registerFactory("TestSignalEmit", TestSignalEmitCommand::fromJson);
 
-    // Precomp commands (ADR-0029 Phase A).
+    // Precomp commands (ADR-0029).
     registerFactory("CreatePrecompDefinition",      CreatePrecompDefinitionCommand::fromJson);
+    registerFactory("DeletePrecompDefinition",      DeletePrecompDefinitionCommand::fromJson);
+    registerFactory("SetPrecompDefinition",         SetPrecompDefinitionCommand::fromJson);
+    registerFactory("CreatePrecompInstance",        CreatePrecompInstanceCommand::fromJson);
+    registerFactory("SetPrecompInstance",           SetPrecompInstanceCommand::fromJson);
+    registerFactory("OpenPrecompTab",               OpenPrecompTabCommand::fromJson);
     registerFactory("AssertPrecompDefinitionCount", AssertPrecompDefinitionCountCommand::fromJson);
+    registerFactory("AssertPrecompInstance",        AssertPrecompInstanceCommand::fromJson);
 }
 
 CommandPtr CommandDispatcher::createFromJson(const nlohmann::json& json) {
@@ -536,7 +614,9 @@ CommandPtr CommandDispatcher::createFromJson(const nlohmann::json& json) {
         return nullptr;
     }
 
-    return it->second(json);
+    auto command = it->second(json);
+    if (command && json.contains("precomp")) command->setPrecomp(json.value("precomp", ""));
+    return command;
 }
 
 bool CommandDispatcher::loadScript(const std::string& filepath) {
@@ -665,7 +745,7 @@ bool CommandDispatcher::undo(Engine& engine) {
     std::cout << "[Undo] " << cmd->getDescription() << std::endl;
     bool ok = false;
     try {
-        ok = cmd->undo(engine);
+        ok = runOnItsTimeline(engine, *cmd, [&] { return cmd->undo(engine); });
     } catch (const std::exception& e) {
         std::cerr << "[Undo] Exception: " << e.what() << std::endl;
     }
@@ -690,7 +770,7 @@ bool CommandDispatcher::redo(Engine& engine) {
     std::cout << "[Redo] " << cmd->getDescription() << std::endl;
     bool ok = false;
     try {
-        ok = cmd->redo(engine);
+        ok = runOnItsTimeline(engine, *cmd, [&] { return cmd->redo(engine); });
     } catch (const std::exception& e) {
         std::cerr << "[Redo] Exception: " << e.what() << std::endl;
     }

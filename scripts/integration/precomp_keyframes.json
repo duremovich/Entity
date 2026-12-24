@@ -1,0 +1,23 @@
+{
+    "version": 1,
+    "description": "Keyframes inside a precomp run on its own frames, not on the main playhead (ADR-0029). Golden of precomp_keyframes_reference.",
+    "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 1, "position": 0},
+        {"type": "SetLayerDuration", "trackIndex": 1, "layerIndex": 0, "duration": 100},
+        {"type": "CreatePrecompDefinition", "name": "P", "width": 64, "height": 64, "frameRate": 30, "durationFrames": 100},
+        {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0, "precomp": "P"},
+        {"type": "SetLayerDuration", "trackIndex": 0, "layerIndex": 0, "duration": 100, "precomp": "P"},
+        {"type": "UpsertKeyframe", "trackIndex": 0, "clipIndex": 0, "property": "Opacity", "frame": 0, "value": 0.0, "precomp": "P"},
+        {"type": "UpsertKeyframe", "trackIndex": 0, "clipIndex": 0, "property": "Opacity", "frame": 10, "value": 1.0, "precomp": "P"},
+        {"type": "AddEffect", "trackIndex": 0, "clipIndex": 0, "kindStableId": "core.gaussian_blur", "precomp": "P"},
+        {"type": "UpsertEffectKeyframe", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "radius", "frame": 0, "value": 0.0, "precomp": "P"},
+        {"type": "UpsertEffectKeyframe", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "radius", "frame": 10, "value": 16.0, "precomp": "P"},
+        {"type": "CreatePrecompInstance", "definition": "P", "trackIndex": 0, "startFrame": 40, "duration": 50},
+        {"type": "SeekToFrame", "frame": 45},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_keyframes/keyframes.hash", "goldenFilepath": "tests/goldens/precomp/keyframes.hash", "composeSlot": 1},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Exit"}
+    ]
+}

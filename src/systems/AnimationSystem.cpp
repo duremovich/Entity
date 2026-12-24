@@ -17,6 +17,7 @@
 #include "entity/components/Clip.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/components/Precomp.hpp"
 #include "entity/components/ObjectAnimationOutput.hpp"
 #include "entity/components/Effect.hpp"
 #include "entity/components/EffectParameters.hpp"
@@ -25,6 +26,7 @@
 #include "entity/effects/EffectKind.hpp"
 
 #include <iostream>
+#include <optional>
 
 namespace entity {
 
@@ -39,7 +41,16 @@ void AnimationSystem::update(entt::registry& registry, float deltaTime) {
     }
 
     // Get current timeline frame
-    FrameNumber currentFrame = m_timeline->getCurrentFrame();
+    const FrameNumber mainFrame = m_timeline->getCurrentFrame();
+    // What a layer is to be shown at; nullopt = leave it alone. Copies in precomp
+    // instances are evaluated on the show side.
+    const auto playheadFor = [&](entt::entity layer) -> std::optional<FrameNumber> {
+        if (registry.all_of<PrecompShadow>(layer)) return std::nullopt;
+        const auto* member = registry.try_get<PrecompMember>(layer);
+        if (!member) return mainFrame;
+        if (member->definitionId != m_openPrecomp) return std::nullopt;
+        return m_openPrecompFrame;
+    };
 
     // Query all entities with AnimatedProperties
     auto view = registry.view<AnimatedProperties>();
@@ -54,6 +65,10 @@ void AnimationSystem::update(entt::registry& registry, float deltaTime) {
         if (!animProps.hasAnyKeyframes()) {
             continue;
         }
+
+        const auto playhead = playheadFor(entity);
+        if (!playhead) continue;
+        const FrameNumber currentFrame = *playhead;
 
         // Resolve the clip-local frame origin. Clip-backed entities source it
         // from Clip; Generative content layers (Layer + Transform + MediaLayer,
@@ -191,8 +206,8 @@ void AnimationSystem::update(entt::registry& registry, float deltaTime) {
         //                   keeps overriding the Screen's base position.
         // afterEnd + Reset: today's pre-ADR-0020 behavior — clear so the screen
         //                   snaps back to its Stage-configured base.
-        const bool beforeStart = currentFrame < layer.startFrame;
-        const bool afterEnd    = currentFrame >= layer.startFrame + layer.duration;
+        const bool beforeStart = mainFrame < layer.startFrame;
+        const bool afterEnd    = mainFrame >= layer.startFrame + layer.duration;
         if (beforeStart || afterEnd) {
             const bool resetNow = beforeStart ||
                 (afterEnd && oal.endBehavior == ObjectAnimationLayer::EndBehavior::Reset);
@@ -213,7 +228,7 @@ void AnimationSystem::update(entt::registry& registry, float deltaTime) {
             continue;
         }
 
-        FrameNumber localFrame = currentFrame - layer.startFrame;
+        FrameNumber localFrame = mainFrame - layer.startFrame;
 
         // Reset output every tick so stale values don't linger when keyframes are removed
         auto& out = registry.get_or_emplace<ObjectAnimationOutput>(entity);
@@ -308,6 +323,9 @@ void AnimationSystem::update(entt::registry& registry, float deltaTime) {
             // EffectParameters value should hold (effect is off-screen
             // anyway, but keeping behavior consistent matches "tracks
             // only contribute while the layer is active").
+            const auto playhead = playheadFor(fx.ownerLayer);
+            if (!playhead) continue;
+            const FrameNumber currentFrame = *playhead;
             FrameNumber layerStart = 0;
             FrameNumber layerEnd   = 0;
             if (const auto* clip = registry.try_get<Clip>(fx.ownerLayer)) {

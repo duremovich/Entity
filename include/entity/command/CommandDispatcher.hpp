@@ -60,6 +60,21 @@ public:
     void blockTransport(bool block);
 
     /**
+     * The precomp whose tab is open: layer commands that the UI enqueues from
+     * now on are for its timeline. Empty = the main timeline. Editor thread.
+     */
+    void setOpenPrecomp(std::string id) { m_openPrecomp = std::move(id); }
+
+    /** Called when the UI asks for something in a precomp's tab that only the main
+     *  timeline has (breaks, cues, layers other than clips). */
+    void setNotInPrecompCallback(std::function<void()> callback) {
+        m_notInPrecomp = std::move(callback);
+    }
+
+    /** Commands that can edit a precomp's timeline: a "precomp" key, or its open tab. */
+    static bool worksInPrecomp(const Command& command);
+
+    /**
      * Enqueue a command by type name and JSON parameters.
      * @param typeName Command type (e.g., "ImportVideo")
      * @param params JSON object with command parameters
@@ -312,6 +327,15 @@ private:
     // oldest entry. A new non-undo execute() clears the redo stack (standard
     // editor behaviour — branching timelines aren't worth the complexity).
     static constexpr size_t MAX_UNDO_DEPTH = 200;
+    void push(CommandPtr command);
+    // Calls `run` with engine.editTimeline() set to the command's timeline.
+    bool runOnItsTimeline(Engine& engine, Command& command, const std::function<bool()>& run);
+
+    // Editor thread.
+    std::string m_openPrecomp;
+    std::function<void()> m_notInPrecomp;
+    std::string m_runningPrecomp;  // of the command that is executing
+
     std::deque<std::unique_ptr<UndoableCommand>> m_undoStack;
     std::deque<std::unique_ptr<UndoableCommand>> m_redoStack;
 

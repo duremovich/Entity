@@ -180,6 +180,10 @@ public:
     void setGenerativeLayerDropCallback(GenerativeLayerDropCallback callback) { m_generativeLayerDropCallback = std::move(callback); }
     void setTextLayerDropCallback(TextLayerDropCallback callback) { m_textLayerDropCallback = std::move(callback); }
     void setSolidLayerDropCallback(SolidLayerDropCallback callback) { m_solidLayerDropCallback = std::move(callback); }
+    /** A precomp from the media bin: its id, track and start frame. */
+    void setPrecompDropCallback(std::function<void(const std::string&, int, FrameNumber)> callback) {
+        m_precompDropCallback = std::move(callback);
+    }
     void setSignalLayerDropCallback(SignalLayerDropCallback callback) { m_signalLayerDropCallback = std::move(callback); }
 
     /**
@@ -890,6 +894,9 @@ private:
     TextLayerDropCallback m_textLayerDropCallback;
     SolidLayerDropCallback m_solidLayerDropCallback;
     SignalLayerDropCallback m_signalLayerDropCallback;
+    std::function<void(const std::string&, int, FrameNumber)> m_precompDropCallback;
+    void renderPrecompSettings();  // in a precomp's tab, in place of the transport
+    char m_precompName[128]{};
     MediaDurationLookup m_mediaDurationLookup;
     std::function<bool(const std::string&)> m_mediaMissingLookup;
 

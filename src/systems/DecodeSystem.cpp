@@ -13,6 +13,8 @@
 #include "entity/timeline/SectionFade.hpp"
 #include "entity/timeline/Timeline.hpp"
 #include "entity/components/Clip.hpp"
+#include "entity/components/Precomp.hpp"
+#include "entity/precomp/PrecompClock.hpp"
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
 #include "entity/components/FrameBuffer.hpp"
@@ -82,6 +84,18 @@ void DecodeSystem::initialize(entt::registry& registry) {
     std::cout << "DecodeSystem initialized" << std::endl;
 }
 
+namespace {
+// The media frame a clip starts with the next time it comes on.
+FrameNumber entryMediaFrame(const entt::registry& registry, const Timeline& timeline,
+                            entt::entity entity, const Clip& clip, double fps) {
+    const auto* shadow = registry.try_get<PrecompShadow>(entity);
+    const auto  params = shadow ? precompParams(registry, timeline, shadow->instance) : std::nullopt;
+    if (!params) return firstMediaFrame(clip, fps);
+    return mapClipToMediaFrame(clip, nullptr, clip.startFrame + clip.duration,
+                               precompEntryFrame(*params, timeline.getFrameRate(), clip.startFrame), fps).mediaFrame;
+}
+} // namespace
+
 void DecodeSystem::update(entt::registry& registry, float deltaTime) {
     ZoneScopedN("DecodeSystem::update");
     (void)deltaTime;
@@ -150,7 +164,15 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         std::vector<warmset::ClipSpan> spans;
         spans.reserve(view.size_hint());
         for (auto [entity, clip] : view.each()) {
-            if (clip.loaded) spans.push_back({entity, clip.startFrame, clip.duration});
+            if (!clip.loaded) continue;
+            // A clip in a precomp instance may be needed anywhere in it.
+            if (const auto* shadow = registry.try_get<PrecompShadow>(entity)) {
+                if (const auto p = precompParams(registry, *m_timeline, shadow->instance)) {
+                    spans.push_back({entity, p->instanceStartFrame, p->instanceDuration});
+                }
+                continue;
+            }
+            spans.push_back({entity, clip.startFrame, clip.duration});
         }
         warm = warmset::compute(spans, wp, m_lastWarmNs);
         TracyPlot("Warm decode workers", static_cast<int64_t>(warm.size()));
@@ -179,21 +201,19 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
             // mid-clip cue at the clip's first frame would open the decoder
             // but cache the wrong frames, so the fire still paid the full
             // seek + first-decode under the gate.
-            const double timelineFrameRate = m_timeline->getFrameRate();
-            FrameNumber initialMediaFrame = firstMediaFrame(clip, timelineFrameRate);
-            FrameNumber anchorFrame = -1;
-            if (currentTimelineFrame >= clip.startFrame &&
-                currentTimelineFrame < clip.startFrame + clip.duration) {
-                anchorFrame = currentTimelineFrame;
-            } else if (armedCueFrame >= clip.startFrame &&
-                       armedCueFrame < clip.startFrame + clip.duration) {
-                anchorFrame = armedCueFrame;
-            }
-            if (anchorFrame >= 0) {
+            const LayerClock now = layerClock(registry, *m_timeline, entity, currentTimelineFrame);
+            FrameNumber initialMediaFrame = entryMediaFrame(registry, *m_timeline, entity, clip, now.fps);
+            for (FrameNumber main : {currentTimelineFrame, armedCueFrame}) {
+                if (main < 0) continue;
+                const LayerClock at = layerClock(registry, *m_timeline, entity, main);
+                if (!at.active || at.frame < clip.startFrame ||
+                    at.frame >= clip.startFrame + clip.duration) {
+                    continue;
+                }
                 initialMediaFrame = clip.mediaStartFrame +
                     wrapLocalFrame(clip.playbackMode, effectivePlaybackLength(clip),
-                                   sourceFramesAt(clip, anchorFrame - clip.startFrame,
-                                                  timelineFrameRate)).frame;
+                                   sourceFramesAt(clip, at.frame - clip.startFrame, at.fps)).frame;
+                break;
             }
             createWorker(entity, registry, initialMediaFrame);
             workerPtr = findWorker(entity);
@@ -203,15 +223,14 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
         DecodeWorker* worker = workerPtr.get();
 
         // Steer for as long as the clip shows, so that a held frame stays cached.
-        const double timelineFps = m_timeline->getFrameRate();
-        const timeline::ClipWindow window = timeline::clipWindow(*m_timeline, clip);
+        const LayerClock clock = layerClock(registry, *m_timeline, entity, currentTimelineFrame);
+        const timeline::ClipWindow window = layerWindow(registry, *m_timeline, entity, clip);
         const ClipPlaybackPhase* phase = registry.try_get<ClipPlaybackPhase>(entity);
         if (isInContinuation(clip, phase) ||
-            (currentTimelineFrame >= clip.startFrame &&
-             currentTimelineFrame < window.activeEnd)) {
+            (clock.active && clock.frame >= clip.startFrame && clock.frame < window.activeEnd)) {
             steered.insert(entity);
             const MappedMediaFrame m = mapClipToMediaFrame(
-                clip, phase, window.realEnd, currentTimelineFrame, timelineFps);
+                clip, phase, window.realEnd, clock.frame, clock.fps);
             // Rate-limited (1 line/sec/entity). Pairs with PlaybackPresenter's
             // [PRESENT EMPTY]: a line here means the worker is slow or idle, no
             // line means DecodeSystem isn't steering the clip.
@@ -234,15 +253,18 @@ void DecodeSystem::update(entt::registry& registry, float deltaTime) {
                               << std::endl;
                 }
             }
-            if (steerWorker(entity, *worker, m.mediaFrame, m.pingPongReverse, m.inTailHold,
-                            effectivePlaybackLength(clip), clip.mediaStartFrame,
-                            clip.playbackMode, scrubbingJustEnded)) {
+            if (steerWorker(entity, *worker, m.mediaFrame, m.pingPongReverse != clock.reverse,
+                            m.inTailHold, effectivePlaybackLength(clip), clip.mediaStartFrame,
+                            clock.reverse ? PlaybackMode::PingPong : clip.playbackMode,
+                            scrubbingJustEnded)) {
                 ++cacheMissRecoveryCount;
             }
-        } else if (currentTimelineFrame < clip.startFrame) {
-            // Timeline before clip start - prep for re-entry to avoid stale-frame flash
+        } else if (clock.frame < clip.startFrame || registry.all_of<PrecompShadow>(entity)) {
+            // Timeline before clip start - prep for re-entry to avoid stale-frame flash.
+            // In a precomp the next entry can also come after its end, when it loops.
             FrameNumber lastRequested = worker->lastRequestedFrame.load();
-            const FrameNumber first = firstMediaFrame(clip, timelineFps);
+            const FrameNumber first =
+                entryMediaFrame(registry, *m_timeline, entity, clip, clock.fps);
             if (lastRequested != DecodeWorker::INVALID_FRAME &&
                 lastRequested != first &&
                 !worker->seekPending.load()) {
@@ -477,6 +499,7 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         if (!worker->running.load(std::memory_order_relaxed)) continue;
 
         const Clip clip = clipFromCatalog(ce);
+        const LayerClock clock = catalogClock(ce, currentTimelineFrame, timelineFps);
 
         // Continuation steering is included explicitly (a parked-at-break
         // Loop/PingPong clip must keep cycling through the stall, NEW-08);
@@ -485,15 +508,16 @@ void DecodeSystem::tickFromSnapshot(const bus::SceneSnapshot& scene,
         const bool inContinuation = ce.hasPhase && ce.phase_inContinuation
             && clip.sectionBehavior == SectionBehavior::Normal;
 
-        if (inContinuation || (currentTimelineFrame >= clip.startFrame &&
-                               currentTimelineFrame < ce.activeEndFrame)) {
+        if (inContinuation || (clock.active && clock.frame >= clip.startFrame &&
+                               clock.frame < ce.activeEndFrame)) {
             const MappedMediaFrame m = mapToMediaFrameFromCatalogEx(
-                ce, currentTimelineFrame, timelineFps, rateNowNs);
+                ce, clock.frame, clock.fps, rateNowNs);
             const FrameNumber sourceLength = effectivePlaybackLength(clip);
-            steerWorker(entity, *worker, m.mediaFrame, m.pingPongReverse,
+            steerWorker(entity, *worker, m.mediaFrame, m.pingPongReverse != clock.reverse,
                         m.inTailHold, sourceLength, clip.mediaStartFrame,
-                        clip.playbackMode, /*forceSeek*/ false);
-        } else if (currentTimelineFrame < clip.startFrame) {
+                        clock.reverse ? PlaybackMode::PingPong : clip.playbackMode,
+                        /*forceSeek*/ false);
+        } else if (clock.frame < clip.startFrame && !ce.precomp.inUse()) {
             // Timeline before clip start — prep for re-entry to avoid a
             // stale-frame flash (mirror of update()'s pre-start re-arm;
             // atomics only).

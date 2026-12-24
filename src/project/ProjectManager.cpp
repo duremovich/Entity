@@ -3,6 +3,7 @@
  */
 
 #include "entity/project/ProjectManager.hpp"
+#include "entity/precomp/PrecompLibrary.hpp"
 #include "entity/core/PathUtf8.hpp"
 #include "entity/project/MediaVersioning.hpp"
 #include "entity/project/ProjectSerializer.hpp"
@@ -117,6 +118,8 @@ bool ProjectManager::createNew(const std::filesystem::path& parentDir,
     // from a prior project so the empty save reflects "new project."
     m_loadedMediaFiles.clear();
     m_projectPath.clear();
+
+    if (m_precompLibrary) m_precompLibrary->clear();
 
     entt::registry tmpRegistry;
     Timeline tmpTimeline(tmpRegistry);

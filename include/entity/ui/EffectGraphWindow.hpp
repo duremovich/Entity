@@ -53,6 +53,9 @@ public:
     }
 
     void render() override;
+
+    /** The timeline whose selection is shown: the main one, or an open precomp's. */
+    void setTimeline(Timeline* timeline) { m_timeline = timeline; }
     const char* getName() const override { return "Effect Graph"; }
 
     // imgui-node-editor needs the mouse wheel; without these flags the

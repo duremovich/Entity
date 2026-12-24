@@ -9,6 +9,7 @@
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -78,6 +79,11 @@ public:
                        float drawOpacity);
 
 private:
+    void runEffectChain(bus::ContentLayerSnapshot& cl);
+    void drawPrecomps(bus::RenderFrame& rf);
+    void drawLayer(const bus::ContentLayerSnapshot& cl, std::span<const glm::vec4> crops,
+                   QuadSource::Target target);
+
     // Should the editor be told about this slot now? Also reports an empty pool.
     bool needsAck(std::uint64_t entity, std::uint32_t slot);
 

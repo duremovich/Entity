@@ -1,0 +1,21 @@
+{
+    "version": 1,
+    "description": "The picture that precomp_keyframes must match, made with an ordinary clip: opacity and blur radius halfway between two keyframes.",
+    "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/blend_bg/frame_000.png", "trackIndex": 1, "position": 0},
+        {"type": "SetLayerDuration", "trackIndex": 1, "layerIndex": 0, "duration": 100},
+        {"type": "ImportVideo", "filepath": "test_media/quadrants/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "SetLayerDuration", "trackIndex": 0, "layerIndex": 0, "duration": 100},
+        {"type": "UpsertKeyframe", "trackIndex": 0, "clipIndex": 0, "property": "Opacity", "frame": 0, "value": 0.0},
+        {"type": "UpsertKeyframe", "trackIndex": 0, "clipIndex": 0, "property": "Opacity", "frame": 10, "value": 1.0},
+        {"type": "AddEffect", "trackIndex": 0, "clipIndex": 0, "kindStableId": "core.gaussian_blur"},
+        {"type": "UpsertEffectKeyframe", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "radius", "frame": 0, "value": 0.0},
+        {"type": "UpsertEffectKeyframe", "trackIndex": 0, "clipIndex": 0, "effectIndex": 0, "paramName": "radius", "frame": 10, "value": 16.0},
+        {"type": "SeekToFrame", "frame": 5},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_keyframes_reference/keyframes.hash", "goldenFilepath": "tests/goldens/precomp/keyframes.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Exit"}
+    ]
+}

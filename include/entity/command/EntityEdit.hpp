@@ -7,6 +7,7 @@
 #include "entity/components/Layer.hpp"
 #include "entity/components/MediaLayer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/components/Precomp.hpp"
 #include "entity/components/Projector.hpp"
 #include "entity/components/Prop.hpp"
 #include "entity/components/Screen.hpp"
@@ -44,6 +45,10 @@ template <> struct EditableFields<ContentRoutingRef> {
 };
 template <> struct EditableFields<GenerativeLayer> {
     static constexpr std::tuple list{&GenerativeLayer::targetScreen};
+};
+template <> struct EditableFields<PrecompInstance> {
+    static constexpr std::tuple list{&PrecompInstance::innerStartFrame, &PrecompInstance::speed,
+                                     &PrecompInstance::playbackMode, &PrecompInstance::leadFrames};
 };
 template <> struct EditableFields<ObjectAnimationLayer> {
     static constexpr std::tuple list{&ObjectAnimationLayer::target,
@@ -102,7 +107,7 @@ public:
         std::optional<GenerativeLayer>, std::optional<ObjectAnimationLayer>,
         std::optional<SignalLayer>, std::optional<TextLayerState>,
         std::optional<Screen>, std::optional<Prop>,
-        std::optional<Projector>>;
+        std::optional<Projector>, std::optional<PrecompInstance>>;
 
     enum class Side { Before, After };
 
@@ -188,7 +193,8 @@ private:
     std::tuple<Change<Layer>, Change<Transform>, Change<MediaLayer>, Change<AnimatedProperties>,
                Change<ContentRoutingRef>, Change<GenerativeLayer>, Change<ObjectAnimationLayer>,
                Change<SignalLayer>, Change<TextLayerState>,
-               Change<Screen>, Change<Prop>, Change<Projector>>
+               Change<Screen>, Change<Prop>, Change<Projector>,
+               Change<PrecompInstance>>
         m_changes;
 };
 

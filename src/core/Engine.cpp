@@ -10,6 +10,8 @@
 #include "entity/director/CaptureBroker.hpp"
 #include "entity/director/Director.hpp"
 #include "entity/effects/EffectKindRegistry.hpp"
+#include "entity/components/Precomp.hpp"
+#include "entity/precomp/PrecompInstancer.hpp"
 #include "entity/precomp/PrecompLibrary.hpp"
 #include "entity/remote/RemoteControlStore.hpp"
 #include "entity/components/RemotePatch.hpp"
@@ -57,6 +59,7 @@
 #include "entity/media/MediaProbeWorker.hpp"
 #include "entity/command/CommandDispatcher.hpp"
 #include "entity/command/Commands.hpp"
+#include "entity/command/PrecompCommands.hpp"
 #include "entity/render/OutputManager.hpp"
 #include <imgui.h>
 #include "entity/components/Transform.hpp"
@@ -301,6 +304,16 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // Precomp definition library (ADR-0029). Definition Timelines share
     // m_registry and are never handed to playback systems.
     m_precompLibrary = std::make_unique<PrecompLibrary>(m_registry);
+    m_commandDispatcher->setNotInPrecompCallback([this] {
+        m_notices.post(NoticeCenter::Severity::Info, NoticeCenter::Presentation::Toast,
+                       "Not in a precomp",
+                       "A precomp holds clips. Section breaks, cues and other kinds of layers go on "
+                       "the main timeline.",
+                       "precomp-main-only");
+    });
+    m_precompInstancer = std::make_unique<PrecompInstancer>(
+        m_registry, *m_precompLibrary,
+        [this](entt::entity copy, const std::string& filepath) { onClipCreated(copy, filepath); });
 
     // Per-layer effects registry (issue #54). Built once at startup with
     // the engine-shipped effect catalog; pointers propagated to both the
@@ -325,6 +338,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         // v29 serialization writes stable kind IDs + param names through
         // the registry (ProjectSerializer reads it off ProjectManager).
         m_projectManager->setEffectKindRegistry(m_effectKindRegistry.get());
+        m_projectManager->setPrecompLibrary(m_precompLibrary.get());
     }
 
     // Cross-system input channel bus. Constructed here (before any plugin
@@ -386,6 +400,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
     // Runtime resources for layers that appear by split / duplicate / paste /
     // undo / redo.
     m_timeline->setClipCreatedCallback([this](entt::entity layer, const std::string& filepath) {
+        m_registry.remove<PrecompMember>(layer);  // copied out of a precomp
         if (!filepath.empty()) onClipCreated(layer, filepath);
         if (m_registry.all_of<RemotePatch>(layer)) {
             bindRemotePatch(layer);
@@ -522,9 +537,11 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
 
     // Create and configure TimelineWindow
     auto timelineWindow = std::make_unique<TimelineWindow>(m_timeline);
-    m_timelineWidget = timelineWindow->getWidget();
-    TimelineWidget* timelineWidget = m_timelineWidget;
-    if (timelineWidget) {
+    m_timelineWindow = timelineWindow.get();
+    m_timelineWindow->setEngine(this);
+    // For the main timeline and for every precomp tab.
+    m_setUpTimelineWidget = [this](TimelineWidget& widget) {
+        TimelineWidget* timelineWidget = &widget;
         // Set up callback for media dropped onto timeline tracks
         // Drops are commands, so that undo takes the new layer off again.
         const auto create = [this]<class C>(std::unique_ptr<C> command) {
@@ -555,6 +572,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         });
         timelineWidget->setSolidLayerDropCallback([create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
             create(std::make_unique<CreateSolidLayerCommand>(trackIndex, startFrame, duration));
+        });
+        timelineWidget->setPrecompDropCallback([create](const std::string& id, int trackIndex, FrameNumber startFrame) {
+            create(std::make_unique<CreatePrecompInstanceCommand>(id, trackIndex, startFrame));
         });
         timelineWidget->setSignalLayerDropCallback([create](int trackIndex, FrameNumber startFrame, FrameNumber duration) {
             create(std::make_unique<CreateSignalLayerCommand>(trackIndex, startFrame, duration));
@@ -612,31 +632,33 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             }
             return it->second;
         });
-    }
+    };
+    m_timelineWidget = timelineWindow->getWidget();
+    m_setUpTimelineWidget(*m_timelineWidget);
     m_windowManager->registerWindow(std::move(timelineWindow));
 
     // Edit menu wiring — undo/redo + ripple ops bridged through CommandDispatcher.
     // TimelineWidget owns the range selection; CommandDispatcher owns the undo
     // stack. Engine just routes between them.
-    m_windowManager->setHasRangeSelectionCallback([timelineWidget]() {
-        return timelineWidget && timelineWidget->hasRangeSelection();
+    m_windowManager->setHasRangeSelectionCallback([this]() {
+        return m_timelineWidget && m_timelineWidget->hasRangeSelection();
     });
-    m_windowManager->setRippleInsertCallback([this, timelineWidget]() {
-        if (!timelineWidget || !timelineWidget->hasRangeSelection()) return;
-        FrameNumber startF = m_timeline->timeToFrame(timelineWidget->getRangeStart());
-        FrameNumber endF   = m_timeline->timeToFrame(timelineWidget->getRangeEnd());
+    m_windowManager->setRippleInsertCallback([this]() {
+        if (!m_timelineWidget || !m_timelineWidget->hasRangeSelection()) return;
+        FrameNumber startF = openTimeline()->timeToFrame(m_timelineWidget->getRangeStart());
+        FrameNumber endF   = openTimeline()->timeToFrame(m_timelineWidget->getRangeEnd());
         FrameNumber dur = endF - startF;
         if (dur <= 0) return;
         m_commandDispatcher->enqueue(std::make_unique<RippleInsertTimeCommand>(startF, dur));
-        timelineWidget->clearRangeSelection();
+        m_timelineWidget->clearRangeSelection();
     });
-    m_windowManager->setRippleDeleteCallback([this, timelineWidget]() {
-        if (!timelineWidget || !timelineWidget->hasRangeSelection()) return;
-        FrameNumber startF = m_timeline->timeToFrame(timelineWidget->getRangeStart());
-        FrameNumber endF   = m_timeline->timeToFrame(timelineWidget->getRangeEnd());
+    m_windowManager->setRippleDeleteCallback([this]() {
+        if (!m_timelineWidget || !m_timelineWidget->hasRangeSelection()) return;
+        FrameNumber startF = openTimeline()->timeToFrame(m_timelineWidget->getRangeStart());
+        FrameNumber endF   = openTimeline()->timeToFrame(m_timelineWidget->getRangeEnd());
         if (endF <= startF) return;
         m_commandDispatcher->enqueue(std::make_unique<RippleDeleteTimeCommand>(startF, endF));
-        timelineWidget->clearRangeSelection();
+        m_timelineWidget->clearRangeSelection();
     });
     m_windowManager->setUndoCallback([this]() { m_commandDispatcher->undo(*this); });
     m_windowManager->setRedoCallback([this]() { m_commandDispatcher->redo(*this); });
@@ -678,6 +700,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         if (m_remoteControlStore) {
             propertyWindow->setRemoteControlStore(m_remoteControlStore.get());
         }
+        m_propertyWindow = propertyWindow.get();
         m_windowManager->registerWindow(std::move(propertyWindow));
     }
     {
@@ -689,6 +712,7 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
         if (m_effectKindRegistry) {
             graphWindow->setEffectKindRegistry(m_effectKindRegistry.get());
         }
+        m_effectGraphWindow = graphWindow.get();
         m_windowManager->registerWindow(std::move(graphWindow));
     }
     m_windowManager->registerWindow(std::make_unique<OutputsWindow>(this));
@@ -788,9 +812,9 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             auto view = reg->view<Clip, FrameBuffer>();
             for (auto [entity, clip] : view.each()) {
                 if (!clip.loaded) continue;
-                if (!timeAuthority->isClipActiveAtFrame(clip, currentFrame)) continue;
-                const FrameNumber mediaFrame =
-                    timeAuthority->mapToMediaFrame(entity, clip, currentFrame);
+                const auto showing = timeAuthority->mediaFrameAt(entity, clip, currentFrame);
+                if (!showing) continue;
+                const FrameNumber mediaFrame = *showing;
                 if (!decodeSystem->isClipReadyAt(entity, mediaFrame)) {
                     // Diagnostic: rate-limited (one line per second per entity)
                     // so we can see WHICH clip is holding the gate without
@@ -868,9 +892,10 @@ Result Engine::initialize(uint32_t windowWidth, uint32_t windowHeight, const cha
             const double fps = m_timeline->getFrameRate();
             const auto nowNs = static_cast<std::int64_t>(m_timeAuthority->rateNow() * 1e9);
             for (const auto& ce : m_cachedSceneSnapshot.clipCatalog) {
-                if (!m_timeAuthority->isClipActiveAtFrame(clipFromCatalog(ce), frame)) continue;
+                const LayerClock clock = catalogClock(ce, frame, fps);
+                if (!isShowing(ce, clock)) continue;
                 const auto e = static_cast<entt::entity>(static_cast<std::uint32_t>(ce.entity));
-                if (!ready(e, mapToMediaFrameFromCatalog(ce, frame, fps, nowNs))) return false;
+                if (!ready(e, mapToMediaFrameFromCatalog(ce, clock.frame, clock.fps, nowNs))) return false;
             }
             return true;
         };
@@ -1392,6 +1417,8 @@ void Engine::run() {
         if (m_commandDispatcher) {
             m_commandDispatcher->processQueue(*this, Affinity::Editor);
         }
+        updatePrecompTabs();
+        if (m_precompInstancer) m_precompInstancer->update(m_openPrecomp);
         // Re-stamp the heartbeat right before the editor's own system tick.
         // The iteration-top stamp ages through processEvents + processQueue,
         // so on a slow-but-healthy iteration (>50 ms of events/commands) the
@@ -2413,6 +2440,7 @@ void Engine::update() {
     // Renderer-side second" to match the eventual director.tick() ->
     // renderer.tick() split (subtask 8).
     if (m_animationSystem) {
+        m_animationSystem->setOpenPrecomp(m_openPrecomp, openTimeline()->getCurrentFrame());
         m_animationSystem->update(m_registry, static_cast<float>(deltaTime));
     }
     // Reconcile the ContentRouting library (auto-direct per-Screen,
@@ -2893,7 +2921,10 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
             case GLFW_KEY_J:
                 // J = Step backward one frame at the timeline's frame rate.
                 // StepBackwardCommand handles the pause-then-step semantics.
-                if (m_commandDispatcher) {
+                if (!m_openPrecomp.empty()) {
+                    Timeline* inner = openTimeline();
+                    inner->seekToFrame(std::max<FrameNumber>(inner->getCurrentFrame() - 1, 0));
+                } else if (m_commandDispatcher) {
                     m_commandDispatcher->enqueue(std::make_unique<StepBackwardCommand>(1));
                 }
                 if (m_timelineWidget) m_timelineWidget->ensurePlayheadVisible();
@@ -2901,7 +2932,9 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
 
             case GLFW_KEY_L:
                 // L = Step forward one frame at the timeline's frame rate.
-                if (m_commandDispatcher) {
+                if (!m_openPrecomp.empty()) {
+                    openTimeline()->seekToFrame(openTimeline()->getCurrentFrame() + 1);
+                } else if (m_commandDispatcher) {
                     m_commandDispatcher->enqueue(std::make_unique<StepForwardCommand>(1));
                 }
                 if (m_timelineWidget) m_timelineWidget->ensurePlayheadVisible();
@@ -2914,13 +2947,13 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // arrow scrubs continuously by tick increments.
                 {
                     FrameNumber step = m_timelineWidget ? m_timelineWidget->framesPerTick() : 1;
-                    FrameNumber cur = m_timeline->getCurrentFrame();
+                    FrameNumber cur = openTimeline()->getCurrentFrame();
                     FrameNumber target = cur > step ? cur - step : 0;
                     // Snap target to the tick grid so repeated presses don't
                     // drift off-grid when the playhead started between ticks
                     // (e.g. landed mid-tick from playback then user hit Left).
                     target = (target / step) * step;
-                    m_timeline->seekToFrame(target);
+                    openTimeline()->seekToFrame(target);
                 }
                 if (m_timelineWidget) m_timelineWidget->ensurePlayheadVisible();
                 break;
@@ -2930,15 +2963,15 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // Holding repeats (allowlisted for REPEAT events).
                 {
                     FrameNumber step = m_timelineWidget ? m_timelineWidget->framesPerTick() : 1;
-                    FrameNumber cur = m_timeline->getCurrentFrame();
+                    FrameNumber cur = openTimeline()->getCurrentFrame();
                     // Snap cur up to the next tick boundary, then add step.
                     // Without the snap, repeated presses from a mid-tick start
                     // would forever-step from a non-aligned position.
                     FrameNumber aligned = ((cur + step - 1) / step) * step;
                     FrameNumber target = (aligned == cur) ? cur + step : aligned;
-                    Timecode targetTime = m_timeline->frameToTime(target);
-                    if (targetTime < m_timeline->getDuration()) {
-                        m_timeline->seekToFrame(target);
+                    Timecode targetTime = openTimeline()->frameToTime(target);
+                    if (targetTime < openTimeline()->getDuration()) {
+                        openTimeline()->seekToFrame(target);
                     }
                 }
                 if (m_timelineWidget) m_timelineWidget->ensurePlayheadVisible();
@@ -2946,13 +2979,13 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
 
             case GLFW_KEY_HOME:
                 // Home = Go to start
-                m_timeline->seek(0);
+                openTimeline()->seek(0);
                 if (m_timelineWidget) m_timelineWidget->ensurePlayheadVisible();
                 break;
 
             case GLFW_KEY_END:
                 // End = Go to end of timeline duration
-                m_timeline->seek(m_timeline->getDuration());
+                openTimeline()->seek(openTimeline()->getDuration());
                 if (m_timelineWidget) m_timelineWidget->ensurePlayheadVisible();
                 break;
 
@@ -2961,10 +2994,10 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // / Ctrl+Shift+S fall through to the global Save shortcut
                 // instead of splitting AND saving on the same keypress.
                 if (!ctrlPressed && !shiftPressed) {
-                    const entt::entity selectedClip = m_timeline->getSelectedClip();
+                    const entt::entity selectedClip = openTimeline()->getSelectedClip();
                     if (selectedClip != entt::null && m_commandDispatcher) {
                         m_commandDispatcher->enqueue(std::make_unique<SplitClipCommand>(
-                            static_cast<uint32_t>(selectedClip), m_timeline->getCurrentFrame()));
+                            static_cast<uint32_t>(selectedClip), openTimeline()->getCurrentFrame()));
                     }
                 }
                 break;
@@ -2972,7 +3005,7 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
             case GLFW_KEY_D:
                 // Ctrl+D = Duplicate selected clip (undoable via DuplicateClipCommand)
                 if (ctrlPressed && !shiftPressed) {
-                    entt::entity selectedClip = m_timeline->getSelectedClip();
+                    entt::entity selectedClip = openTimeline()->getSelectedClip();
                     if (selectedClip != entt::null && m_commandDispatcher) {
                         m_commandDispatcher->enqueue(std::make_unique<DuplicateClipCommand>(
                             static_cast<uint32_t>(selectedClip)));
@@ -2986,10 +3019,10 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                 // default ctor so CopyClipCommand reads getSelectedClips();
                 // a single clip keeps the explicit-entity path.
                 if (ctrlPressed && !shiftPressed && m_commandDispatcher) {
-                    if (m_timeline->getSelectedClips().size() > 1) {
+                    if (openTimeline()->getSelectedClips().size() > 1) {
                         m_commandDispatcher->enqueue(std::make_unique<CopyClipCommand>());
                     } else {
-                        entt::entity selectedClip = m_timeline->getSelectedClip();
+                        entt::entity selectedClip = openTimeline()->getSelectedClip();
                         if (selectedClip != entt::null) {
                             m_commandDispatcher->enqueue(std::make_unique<CopyClipCommand>(
                                 static_cast<uint32_t>(selectedClip)));
@@ -3008,10 +3041,10 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
             case GLFW_KEY_X:
                 // Ctrl+X = Cut selected clip (Copy + Delete).
                 if (ctrlPressed && !shiftPressed) {
-                    entt::entity selectedClip = m_timeline->getSelectedClip();
+                    entt::entity selectedClip = openTimeline()->getSelectedClip();
                     if (selectedClip != entt::null && m_commandDispatcher) {
                         m_commandDispatcher->enqueue(
-                            m_timeline->getSelectedClips().size() > 1
+                            openTimeline()->getSelectedClips().size() > 1
                                 ? std::make_unique<CutClipCommand>()
                                 : std::make_unique<CutClipCommand>(
                                       static_cast<uint32_t>(selectedClip)));
@@ -3038,7 +3071,7 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                         m_timelineWidget->deleteSelectedKeyframes();
                         break;
                     }
-                    const auto& sel = m_timeline->getSelectedClips();
+                    const auto& sel = openTimeline()->getSelectedClips();
                     if (m_commandDispatcher && sel.size() > 1) {
                         // Fix A: capture the (track,layer) targets NOW, at
                         // enqueue, instead of letting the command read the live
@@ -3047,13 +3080,13 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
                         // the post-select set (script-interleaving data loss).
                         std::vector<DeleteClipsCommand::TrackClip> targets;
                         for (entt::entity e : sel) {
-                            auto tc = m_timeline->clipIndices(e);
+                            auto tc = openTimeline()->clipIndices(e);
                             if (tc.first >= 0) targets.emplace_back(tc.first, tc.second);
                         }
                         m_commandDispatcher->enqueue(
                             std::make_unique<DeleteClipsCommand>(std::move(targets)));
                     } else {
-                        entt::entity selectedClip = m_timeline->getSelectedClip();
+                        entt::entity selectedClip = openTimeline()->getSelectedClip();
                         if (selectedClip != entt::null && m_commandDispatcher) {
                             m_commandDispatcher->enqueue(std::make_unique<DeleteClipCommand>(
                                 static_cast<uint32_t>(selectedClip)));
@@ -3119,8 +3152,8 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
             // so it's undoable + recordable.
             if (ctrlPressed && shiftPressed && m_timelineWidget && m_commandDispatcher
                 && m_timelineWidget->hasRangeSelection()) {
-                FrameNumber startF = m_timeline->timeToFrame(m_timelineWidget->getRangeStart());
-                FrameNumber endF   = m_timeline->timeToFrame(m_timelineWidget->getRangeEnd());
+                FrameNumber startF = openTimeline()->timeToFrame(m_timelineWidget->getRangeStart());
+                FrameNumber endF   = openTimeline()->timeToFrame(m_timelineWidget->getRangeEnd());
                 FrameNumber dur = endF - startF;
                 if (dur > 0) {
                     m_commandDispatcher->enqueue(std::make_unique<RippleInsertTimeCommand>(startF, dur));
@@ -3134,8 +3167,8 @@ void Engine::onKeyEvent(int key, int scancode, int action, int mods) {
             // alone — that's the existing clip-delete shortcut.)
             if (ctrlPressed && shiftPressed && m_timelineWidget && m_commandDispatcher
                 && m_timelineWidget->hasRangeSelection()) {
-                FrameNumber startF = m_timeline->timeToFrame(m_timelineWidget->getRangeStart());
-                FrameNumber endF   = m_timeline->timeToFrame(m_timelineWidget->getRangeEnd());
+                FrameNumber startF = openTimeline()->timeToFrame(m_timelineWidget->getRangeStart());
+                FrameNumber endF   = openTimeline()->timeToFrame(m_timelineWidget->getRangeEnd());
                 if (endF > startF) {
                     m_commandDispatcher->enqueue(std::make_unique<RippleDeleteTimeCommand>(startF, endF));
                     m_timelineWidget->clearRangeSelection();
@@ -4593,7 +4626,120 @@ entt::entity Engine::createSolidLayer(entt::entity targetScreen,
     return layerEntity;
 }
 
+Timeline* Engine::editTimeline() {
+    return m_editedPrecomp ? m_editedPrecomp->timeline.get() : m_timeline;
+}
+
+Timeline* Engine::openTimeline() {
+    auto* def = m_openPrecomp.empty() ? nullptr : m_precompLibrary->findDefinition(m_openPrecomp);
+    return def ? def->timeline.get() : m_timeline;
+}
+
+void Engine::openPrecompTab(const std::string& id) {
+    if (id == m_openPrecomp) return;
+    auto* def = id.empty() ? nullptr : m_precompLibrary->findDefinition(id);
+    if (!id.empty() && !def) return;
+    if (!m_timelineWindow) return;
+
+    // A pending edit is enqueued for the timeline it was made on.
+    Timeline* const timeline = def ? def->timeline.get() : m_timeline;
+    if (m_propertyWindow) m_propertyWindow->setTimeline(timeline);
+    if (m_effectGraphWindow) m_effectGraphWindow->setTimeline(timeline);
+    m_openPrecomp = id;
+    m_commandDispatcher->setOpenPrecomp(id);
+    if (def) {
+        const bool isNew = std::find(m_precompTabs.begin(), m_precompTabs.end(), id) ==
+                           m_precompTabs.end();
+        m_timelineWidget = m_timelineWindow->precompWidget(id, timeline);
+        if (isNew) {
+            m_precompTabs.push_back(id);
+            m_setUpTimelineWidget(*m_timelineWidget);
+        }
+        // The Properties window prefers what is selected on the stage.
+        m_timeline->setSelectedScreen(entt::null);
+    } else {
+        m_timelineWidget = m_timelineWindow->getWidget();
+    }
+}
+
+void Engine::closePrecompTab(const std::string& id) {
+    if (id == m_openPrecomp) openPrecompTab({});
+    std::erase(m_precompTabs, id);
+    if (m_timelineWindow) m_timelineWindow->dropPrecompWidget(id);
+}
+
+void Engine::closePrecompTabs() {
+    while (!m_precompTabs.empty()) closePrecompTab(m_precompTabs.back());
+}
+
+void Engine::updatePrecompTabs() {
+    for (const std::string& id : std::vector<std::string>(m_precompTabs)) {
+        const auto* def = m_precompLibrary->findDefinition(id);
+        if (!def) closePrecompTab(id);  // deleted, or creating it was undone
+    }
+    if (m_openPrecomp.empty() || !m_propertyWindow) return;
+    // Screens, props and projectors are selected on the main timeline.
+    Timeline* const inner = openTimeline();
+    if (inner->getSelectedClip() != m_precompSelection) {
+        m_precompSelection = inner->getSelectedClip();
+        if (m_precompSelection != entt::null) m_timeline->setSelectedScreen(entt::null);
+    }
+    const auto valid = [this](entt::entity e) { return m_registry.valid(e); };
+    const bool stage = valid(m_timeline->getSelectedScreen()) ||
+                       valid(m_timeline->getSelectedProp()) ||
+                       valid(m_timeline->getSelectedProjector());
+    m_propertyWindow->setTimeline(stage ? m_timeline : inner);
+}
+
+entt::entity Engine::createPrecompInstance(const std::string& definitionId, int trackIndex,
+                                           FrameNumber startFrame, FrameNumber duration) {
+    const auto* def = m_precompLibrary ? m_precompLibrary->findDefinition(definitionId) : nullptr;
+    if (!def || !m_timeline || trackIndex < 0 || startFrame < 0 || duration <= 0 ||
+        static_cast<size_t>(trackIndex) >= m_timeline->getTracks().size()) {
+        return entt::null;
+    }
+    auto* track = m_registry.try_get<TimelineTrack>(m_timeline->getTracks()[trackIndex]);
+    if (!track) return entt::null;
+
+    const entt::entity e = m_registry.create();
+    auto& lay = m_registry.emplace<Layer>(e);
+    lay.kind       = Layer::Kind::Precomp;
+    lay.startFrame = startFrame;
+    lay.duration   = duration;
+    lay.trackIndex = static_cast<uint32_t>(trackIndex);
+    lay.color      = {0.85f, 0.45f, 0.25f, 1.0f};
+    lay.name       = def->name;
+
+    m_registry.emplace<GenerativeLayer>(e);  // PrecompInstancer sets the size
+    m_registry.emplace<PrecompInstance>(e).definitionId = def->id;
+    m_registry.emplace<MediaLayer>(e).zOrder =
+        Timeline::zOrderForTrack(static_cast<uint32_t>(trackIndex));
+    m_registry.emplace<Transform>(e);
+
+    track->addLayer(e);
+    track->sortLayers(m_registry);
+    std::cout << "[Engine] Created precomp instance entity=" << static_cast<uint32_t>(e)
+              << " of '" << def->name << "' track=" << trackIndex << " start=" << startFrame
+              << " duration=" << duration << std::endl;
+
+    // Every screen and generative layer can need a render target of its own.
+    const std::size_t targets =
+        m_registry.view<Screen>().size() + m_registry.view<GenerativeLayer>().size();
+    if (targets >= IRenderer::MAX_COMPOSE_TARGETS * 3 / 4) {
+        m_notices.post(NoticeCenter::Severity::Warning, NoticeCenter::Presentation::Toast,
+                       "Many render targets in use",
+                       "This project can need " + std::to_string(targets) + " of the " +
+                           std::to_string(IRenderer::MAX_COMPOSE_TARGETS) +
+                           " there are. Layers beyond that stay black.",
+                       "compose-target-budget");
+    }
+    return e;
+}
+
 entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int trackIndex, Timecode position) {
+    Timeline* timeline = editTimeline();
+    if (!timeline) return entt::null;
+
     std::cout << "\n========================================" << std::endl;
     std::cout << "Media Dropped on Timeline" << std::endl;
     std::cout << "========================================" << std::endl;
@@ -4658,7 +4804,7 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
 
     // Calculate start frame from drop position using TIMELINE frame rate
     double sourceFrameRate = decoder->getFrameRate();
-    double timelineFrameRate = m_timeline ? m_timeline->getFrameRate() : 30.0;
+    double timelineFrameRate = timeline->getFrameRate();
     float positionSeconds = position / 1000000.0f;
     FrameNumber startFrame = static_cast<FrameNumber>(positionSeconds * timelineFrameRate);
 
@@ -4699,7 +4845,7 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
 
     // Find a track where the new clip won't overlap with existing clips
     // Start from the requested track and search for a non-overlapping track
-    const auto& tracks = m_timeline->getTracks();
+    const auto& tracks = timeline->getTracks();
     int finalTrackIndex = -1;
     FrameNumber newClipStart = startFrame;
     FrameNumber newClipEnd = startFrame + clip.duration;
@@ -4744,9 +4890,9 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
 
     // If all existing tracks have overlap, create a new track
     if (finalTrackIndex < 0) {
-        std::string newTrackName = "Video Track " + std::to_string(m_timeline->getTracks().size() + 1);
-        m_timeline->createTrack(newTrackName);
-        finalTrackIndex = static_cast<int>(m_timeline->getTracks().size()) - 1;
+        std::string newTrackName = "Video Track " + std::to_string(timeline->getTracks().size() + 1);
+        timeline->createTrack(newTrackName);
+        finalTrackIndex = static_cast<int>(timeline->getTracks().size()) - 1;
         std::cout << "Created new track " << (finalTrackIndex + 1) << " to avoid overlap" << std::endl;
     }
 
@@ -4758,43 +4904,47 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
     // Track 0 (top of timeline UI) should render on top = highest z-order
     layer.zOrder = Timeline::zOrderForTrack(static_cast<uint32_t>(finalTrackIndex));
 
-    // Add VideoTexture component; slot allocation flows through the bus
-    // (subtask 7). UINT32_MAX for one tick is fine -- isAllocated()
-    // guards downstream.
-    auto& videoTex = m_registry.emplace<VideoTexture>(clipEntity);
-    (void)videoTex;
-    publishProvisionClipResources(bus::ProvisionClipResources{
-        static_cast<std::uint64_t>(clipEntity),
-        AssetId{filePath},
-        mediaType,
-        clip.framerate,
-        clip.totalMediaFrames});
+    if (m_editedPrecomp) {
+        adoptPrecompMember(m_registry, clipEntity, m_editedPrecomp->id);  // its copies play
+    } else {
+        // Add VideoTexture component; slot allocation flows through the bus
+        // (subtask 7). UINT32_MAX for one tick is fine -- isAllocated()
+        // guards downstream.
+        auto& videoTex = m_registry.emplace<VideoTexture>(clipEntity);
+        (void)videoTex;
+        publishProvisionClipResources(bus::ProvisionClipResources{
+            static_cast<std::uint64_t>(clipEntity),
+            AssetId{filePath},
+            mediaType,
+            clip.framerate,
+            clip.totalMediaFrames});
 
-    // Marker tag for DecodeSystem (decoded frames live in the engine cache).
-    m_registry.emplace<FrameBuffer>(clipEntity);
+        // Marker tag for DecodeSystem (decoded frames live in the engine cache).
+        m_registry.emplace<FrameBuffer>(clipEntity);
 
-    // Attach AudioSource if the probe (which may already be done for MediaBin
-    // files) reported an audio stream. If not yet probed, emplace with defaults;
-    // AudioSystem's worker will confirm hasAudioStream on open.
-    {
-        bool hasAudio = false;
-        int  audioRate = 0, audioCh = 0;
-        if (m_probeWorker) {
-            if (auto probe = m_probeWorker->tryGet(filePath)) {
-                hasAudio  = probe->hasAudio;
-                audioRate = probe->audioSampleRate;
-                audioCh   = probe->audioChannels;
+        // Attach AudioSource if the probe (which may already be done for MediaBin
+        // files) reported an audio stream. If not yet probed, emplace with defaults;
+        // AudioSystem's worker will confirm hasAudioStream on open.
+        {
+            bool hasAudio = false;
+            int  audioRate = 0, audioCh = 0;
+            if (m_probeWorker) {
+                if (auto probe = m_probeWorker->tryGet(filePath)) {
+                    hasAudio  = probe->hasAudio;
+                    audioRate = probe->audioSampleRate;
+                    audioCh   = probe->audioChannels;
+                }
             }
+            auto& as = m_registry.emplace<AudioSource>(clipEntity);
+            as.hasAudioStream   = hasAudio;
+            as.sourceSampleRate = audioRate;
+            as.sourceChannels   = audioCh;
         }
-        auto& as = m_registry.emplace<AudioSource>(clipEntity);
-        as.hasAudioStream   = hasAudio;
-        as.sourceSampleRate = audioRate;
-        as.sourceChannels   = audioCh;
-    }
 
-    // Keep the decoder: it says which file this clip opened.
-    auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
-    state.decoder = std::move(decoder);
+        // Keep the decoder: it says which file this clip opened.
+        auto& state = m_registry.emplace_or_replace<ClipDecodeState>(clipEntity);
+        state.decoder = std::move(decoder);
+    }
 
     // Add clip to the selected track
     {
@@ -4804,7 +4954,7 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
         lay.duration   = clip.duration;
         lay.trackIndex = static_cast<uint32_t>(finalTrackIndex);
     }
-    auto& finalTrack = m_registry.get<TimelineTrack>(m_timeline->getTracks()[finalTrackIndex]);
+    auto& finalTrack = m_registry.get<TimelineTrack>(timeline->getTracks()[finalTrackIndex]);
     finalTrack.addLayer(clipEntity);
     finalTrack.sortLayers(m_registry); // Maintain sorted order by start frame
     std::cout << "Added clip to track " << (finalTrackIndex + 1) << " at frame " << startFrame << std::endl;
@@ -4812,8 +4962,8 @@ entt::entity Engine::onMediaDroppedOnTimeline(const std::string& filePath, int t
     // Extend timeline duration if needed
     float clipEndSeconds = (startFrame + clip.duration) / clip.framerate;
     Timecode clipEndTimecode = static_cast<Timecode>(clipEndSeconds * 1000000.0);
-    if (clipEndTimecode > m_timeline->getDuration()) {
-        m_timeline->setDuration(clipEndTimecode);
+    if (!m_editedPrecomp && clipEndTimecode > timeline->getDuration()) {
+        timeline->setDuration(clipEndTimecode);
         std::cout << "Extended timeline duration to " << clipEndSeconds << " seconds" << std::endl;
     }
 
@@ -4980,6 +5130,7 @@ bool Engine::loadProject(const std::filesystem::path& filepath) {
     // vanish from the post-load snapshot and renderOutputs' reconciliation
     // sweep destroys their windows on the show thread a frame later.
 
+    closePrecompTabs();
     bool ok = m_projectManager->load(filepath);
     if (!ok) {
         const std::string fileName = entity::pathToUtf8(filepath.filename());
@@ -5317,6 +5468,11 @@ void Engine::closeProject() {
     if (m_timeline) {
         m_timeline->clear();
     }
+    if (m_precompLibrary) {
+        closePrecompTabs();
+        m_precompLibrary->clear();
+        m_precompInstancer->update();  // the instances' copies are on no track
+    }
 
     // 3b. Reset the remote-control store (ADR-0028). All slot allocations
     //     and live values belong to the closed project's RemotePatch set.
@@ -5641,9 +5797,14 @@ void Engine::onClipCreated(entt::entity clipEntity, const std::string& filepath)
         clip->mediaOutFrame = clip->totalMediaFrames - 1;
     }
 
+    if (m_registry.all_of<PrecompMember>(clipEntity)) return;  // its copies play
+
     // As on project load: always there, and AudioSystem finds out whether the
     // file has sound. The probe may have finished since the clip was made.
-    auto& audio = m_registry.get_or_emplace<AudioSource>(clipEntity);
+    // Precomps are silent (ADR-0029).
+    AudioSource silent;
+    const bool isCopy = m_registry.all_of<PrecompShadow>(clipEntity);
+    auto& audio = isCopy ? silent : m_registry.get_or_emplace<AudioSource>(clipEntity);
     if (m_probeWorker) {
         if (auto probe = m_probeWorker->tryGet(filepath)) {
             audio.hasAudioStream   = probe->hasAudio;
@@ -5762,7 +5923,7 @@ entt::entity Engine::importVideo(const std::string& filepath, int trackIndex, Ti
     }
 
     // Validate track index
-    const auto& tracks = m_timeline->getTracks();
+    const auto& tracks = editTimeline()->getTracks();
     if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) {
         std::cerr << "[Engine] Import failed: invalid track index: " << trackIndex << std::endl;
         return entt::null;

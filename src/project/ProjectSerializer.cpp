@@ -9,6 +9,9 @@
 #include "entity/project/ProjectSerializer.hpp"
 #include "entity/core/AtomicFile.hpp"
 #include "entity/project/ProjectManager.hpp"
+#include "entity/components/Precomp.hpp"
+#include "entity/precomp/PrecompInstancer.hpp"
+#include "entity/precomp/PrecompLibrary.hpp"
 #include "entity/components/AnimatedProperties.hpp"
 #include "entity/components/ScaleLock.hpp"
 #include "entity/components/Clip.hpp"
@@ -46,6 +49,7 @@
 #include "entity/media/ObjLoader.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
+#include <optional>
 #include <iostream>
 #include <unordered_map>
 #include <unordered_set>
@@ -647,28 +651,9 @@ static std::vector<entt::entity> matchEntitiesByName(entt::registry& registry,
 }
 
 // The whole project as JSON. Throws on data that can't be represented.
-static json buildProjectJson(const Timeline& timeline, const ProjectManager* projectMgr) {
-    json project;
-
-    // v29 — effect kind catalog for stableId writing + param-name
-    // resolution. Null when saving without a ProjectManager (tests);
-    // the serializer degrades to hash-keyed, nameless entries.
-    const effects::EffectKindRegistry* kindReg =
-        projectMgr ? projectMgr->getEffectKindRegistry() : nullptr;
-
-    // Project metadata
-    project["version"] = ProjectSerializer::PROJECT_VERSION;
-    project["format"] = "entity_project";
-
-    // Timeline settings
-    project["timeline"]["duration"] = timeline.getDuration();
-    project["timeline"]["framerate"] = timeline.getFrameRate();
-    project["timeline"]["currentTime"] = timeline.getCurrentTime();
-    // v28: global "hide shy tracks" editor view-state (Phase 9). Additive —
-    // legacy files lack the key and load as false.
-    project["timeline"]["hideShyTracks"] = timeline.getHideShyTracks();
-
-    // Tracks
+// The tracks of a timeline with their layers.
+static json tracksToJson(const Timeline& timeline,
+                         const effects::EffectKindRegistry* kindReg) {
     json tracksJson = json::array();
     const auto& registry = timeline.getRegistry();
 
@@ -961,6 +946,17 @@ static json buildProjectJson(const Timeline& timeline, const ProjectManager* pro
                         {"color", { sls.color[0], sls.color[1],
                                     sls.color[2], sls.color[3] }}
                     };
+                } else if (const auto* pre = registry.try_get<PrecompInstance>(layerEntity)) {
+                    // v33. What it shows is in "precompDefinitions".
+                    genJson["sub_kind"] = "precomp";
+                    genJson.erase("renderWidth");  // the definition's
+                    genJson.erase("renderHeight");
+                    genJson["precomp_state"] = {
+                        {"definition", pre->definitionId},
+                        {"innerStartFrame", pre->innerStartFrame},
+                        {"leadFrames", pre->leadFrames},
+                        {"speed", pre->speed},
+                        {"playbackMode", static_cast<int>(pre->playbackMode)}};
                 } else {
                     genJson["sub_kind"] = "muncher";
                     // MunchersGameState resets each session — no persistent fields.
@@ -1043,8 +1039,45 @@ static json buildProjectJson(const Timeline& timeline, const ProjectManager* pro
         trackJson["layers"] = layersJson;
         tracksJson.push_back(trackJson);
     }
+    return tracksJson;
+}
 
-    project["tracks"] = tracksJson;
+static json buildProjectJson(const Timeline& timeline, const ProjectManager* projectMgr) {
+    json project;
+
+    // v29 — effect kind catalog for stableId writing + param-name
+    // resolution. Null when saving without a ProjectManager (tests);
+    // the serializer degrades to hash-keyed, nameless entries.
+    const effects::EffectKindRegistry* kindReg =
+        projectMgr ? projectMgr->getEffectKindRegistry() : nullptr;
+
+    // Project metadata
+    project["version"] = ProjectSerializer::PROJECT_VERSION;
+    project["format"] = "entity_project";
+
+    // Timeline settings
+    project["timeline"]["duration"] = timeline.getDuration();
+    project["timeline"]["framerate"] = timeline.getFrameRate();
+    project["timeline"]["currentTime"] = timeline.getCurrentTime();
+    // v28: global "hide shy tracks" editor view-state (Phase 9). Additive —
+    // legacy files lack the key and load as false.
+    project["timeline"]["hideShyTracks"] = timeline.getHideShyTracks();
+
+    const auto& registry = timeline.getRegistry();
+    project["tracks"] = tracksToJson(timeline, kindReg);
+
+    // Before the tracks in the loader: instances refer to them (v33).
+    if (const auto* precomps = projectMgr ? projectMgr->getPrecompLibrary() : nullptr) {
+        json defs = json::array();
+        for (const auto& def : precomps->definitions()) {
+            defs.push_back({{"id", def->id}, {"name", def->name},
+                            {"width", def->canvasWidth}, {"height", def->canvasHeight},
+                            {"frameRate", def->frameRate},
+                            {"durationFrames", def->durationFrames},
+                            {"tracks", tracksToJson(*def->timeline, kindReg)}});
+        }
+        project["precompDefinitions"] = std::move(defs);
+    }
 
     // Project-wide media library + import prefs (v4+). Optional —
     // callers that only care about timeline content can pass nullptr.
@@ -1517,6 +1550,648 @@ static void dropAnimatedValues(json& layer) {
     }
 }
 
+// Adds the saved tracks to `timeline`. `mediaLoadCallback` opens the clips' files.
+static void loadTracks(const json& tracksJson, Timeline& timeline,
+                       const effects::EffectKindRegistry* kindReg,
+                       const ProjectSerializer::MediaLoadCallback& mediaLoadCallback) {
+    auto& registry = timeline.getRegistry();
+    for (const auto& trackJson : tracksJson) {
+        // Create track
+        std::string trackName = "Track " + std::to_string(trackJson.value("index", 0));
+        entt::entity trackEntity = timeline.createTrack(trackName);
+        auto* track = registry.try_get<TimelineTrack>(trackEntity);
+        if (!track) continue;
+
+        // v28: restore TrackUiState (name + shy). Legacy files won't
+        // have these keys — absence means name="" (falls back to
+        // "Track N" in the renderer) and shy=false.
+        if (trackJson.contains("name") || trackJson.contains("shy")) {
+            TrackUiState uiState;
+            uiState.name = trackJson.value("name", std::string{});
+            uiState.shy  = trackJson.value("shy", false);
+            registry.emplace_or_replace<TrackUiState>(trackEntity, std::move(uiState));
+        }
+
+        // Accept "layers" (v15) or "clips" (legacy v14). When reading
+        // legacy "clips", every entry is treated as kind="clip".
+        bool isLegacyClipsKey = false;
+        const json* entriesPtr = nullptr;
+        if (trackJson.contains("layers")) {
+            entriesPtr = &trackJson["layers"];
+        } else if (trackJson.contains("clips")) {
+            entriesPtr = &trackJson["clips"];
+            isLegacyClipsKey = true;
+        }
+
+        if (entriesPtr) {
+            for (const auto& entryJson : *entriesPtr) {
+                // Determine kind. Legacy "clips[]" entries are always Clip.
+                const std::string kind = isLegacyClipsKey
+                    ? "clip"
+                    : entryJson.value("kind", "clip");
+
+                if (kind == "object_animation") {
+                    // --- ObjectAnimationLayer ---
+                    entt::entity layerEntity = registry.create();
+
+                    auto& lay = registry.emplace<Layer>(layerEntity);
+                    lay.kind       = Layer::Kind::ObjectAnimation;
+                    lay.startFrame = entryJson.value("startFrame", static_cast<FrameNumber>(0));
+                    lay.duration   = entryJson.value("duration",   static_cast<FrameNumber>(0));
+                    lay.name       = entryJson.value("name", std::string{});
+                    if (auto* tt = registry.try_get<TimelineTrack>(trackEntity)) {
+                        lay.trackIndex = tt->trackIndex;
+                    }
+                    if (entryJson.contains("color") && entryJson["color"].is_array()
+                        && entryJson["color"].size() >= 4) {
+                        lay.color = { entryJson["color"][0].get<float>(),
+                                      entryJson["color"][1].get<float>(),
+                                      entryJson["color"][2].get<float>(),
+                                      entryJson["color"][3].get<float>() };
+                    }
+
+                    auto& oal = registry.emplace<ObjectAnimationLayer>(layerEntity);
+                    {
+                        const auto sb = entryJson.value("sectionBehavior",
+                                                        std::string{"Normal"});
+                        oal.sectionBehavior = (sb == "Locked")
+                            ? SectionBehavior::Locked : SectionBehavior::Normal;
+                    }
+                    {
+                        // ADR-0020 / v17. Pre-v17 projects without the
+                        // key load with the new Hold default — the
+                        // explicit choice for older projects is the
+                        // show-friendly behavior, not legacy snap-back.
+                        const auto eb = entryJson.value("endBehavior",
+                                                        std::string{"Hold"});
+                        oal.endBehavior = (eb == "Reset")
+                            ? ObjectAnimationLayer::EndBehavior::Reset
+                            : ObjectAnimationLayer::EndBehavior::Hold;
+                    }
+
+                    // Resolve target by name. Try Screen first, then
+                    // Prop. Missing / stale name leaves target null —
+                    // the user can re-assign in the Properties panel.
+                    const std::string targetName = entryJson.value("targetName", "");
+                    oal.target = entt::null;
+                    if (!targetName.empty()) {
+                        for (auto [se, s] : registry.view<Screen>().each()) {
+                            if (s.name == targetName) { oal.target = se; break; }
+                        }
+                        if (oal.target == entt::null) {
+                            for (auto [pe, p] : registry.view<Prop>().each()) {
+                                if (p.name == targetName) { oal.target = pe; break; }
+                            }
+                        }
+                    }
+
+                    // AnimatedProperties (absent = no keyframes yet)
+                    if (entryJson.contains("animatedProperties")
+                        && entryJson["animatedProperties"].is_array()
+                        && !entryJson["animatedProperties"].empty()) {
+                        auto& ap = registry.emplace<AnimatedProperties>(layerEntity);
+                        deserializeAnimatedProperties(entryJson, ap);
+                    }
+
+                    // v25 — twirl-down collapsed group paths.
+                    applyCollapsedGroupsJson(registry, layerEntity, entryJson);
+
+                    track->layers.push_back(layerEntity);
+                    std::cout << "[ProjectSerializer] Loaded OA layer: "
+                              << lay.name << std::endl;
+                    continue;
+                }
+
+                // --- kind: "generative" (v21+) ---
+                if (kind == "generative") {
+                    entt::entity layerEntity = registry.create();
+
+                    auto& lay = registry.emplace<Layer>(layerEntity);
+                    lay.kind       = Layer::Kind::Generative;
+                    lay.startFrame = entryJson.value("startFrame", static_cast<FrameNumber>(0));
+                    lay.duration   = entryJson.value("duration",   static_cast<FrameNumber>(0));
+                    lay.name       = entryJson.value("name", std::string{});
+                    if (track) lay.trackIndex = track->trackIndex;
+                    if (entryJson.contains("color") && entryJson["color"].is_array()
+                        && entryJson["color"].size() >= 4) {
+                        lay.color = { entryJson["color"][0].get<float>(),
+                                      entryJson["color"][1].get<float>(),
+                                      entryJson["color"][2].get<float>(),
+                                      entryJson["color"][3].get<float>() };
+                    }
+
+                    auto& gen = registry.emplace<GenerativeLayer>(layerEntity);
+                    gen.renderWidth  = entryJson.value("renderWidth",  static_cast<uint32_t>(1920));
+                    gen.renderHeight = entryJson.value("renderHeight", static_cast<uint32_t>(1080));
+
+                    const std::string tgtName = entryJson.value("targetScreenName", "");
+                    gen.targetScreen = entt::null;
+                    if (!tgtName.empty()) {
+                        for (auto [se, s] : registry.view<Screen>().each()) {
+                            if (s.name == tgtName) { gen.targetScreen = se; break; }
+                        }
+                    }
+
+                    // ContentRoutingRef (v20+). Same fall-through as the
+                    // clip path: a named lookup that fails (e.g. a
+                    // pristine auto-direct asset whose name diverged from
+                    // its Screen) must not silently leave the layer
+                    // unrouted — bind it to the target Screen's
+                    // auto-direct asset so the operator's pick survives
+                    // reload instead of reverting to "All Visible".
+                    bool routingRefBound = false;
+                    if (entryJson.contains("contentRoutingAssetName")) {
+                        const std::string assetName =
+                            entryJson.value("contentRoutingAssetName", "");
+                        if (!assetName.empty()) {
+                            for (auto [ae, a] : registry.view<ContentRoutingAsset>().each()) {
+                                if (a.name == assetName) {
+                                    registry.emplace<ContentRoutingRef>(layerEntity).asset = ae;
+                                    routingRefBound = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!routingRefBound && gen.targetScreen != entt::null) {
+                        routing::setLayerTargetScreen(registry, layerEntity,
+                                                      gen.targetScreen);
+                    }
+
+                    registry.emplace<Transform>(layerEntity);
+                    if (entryJson.contains("transform")) {
+                        auto& t = registry.get<Transform>(layerEntity);
+                        const auto& tj = entryJson["transform"];
+                        if (tj.contains("position") && tj["position"].size() >= 3)
+                            t.setPosition({ tj["position"][0], tj["position"][1], tj["position"][2] });
+                        if (tj.contains("rotation") && tj["rotation"].size() >= 3)
+                            t.setRotation({ tj["rotation"][0], tj["rotation"][1], tj["rotation"][2] });
+                        if (tj.contains("scale") && tj["scale"].size() >= 3)
+                            t.setScale({ tj["scale"][0], tj["scale"][1], tj["scale"][2] });
+                        // Absent == locked (the pre-component default).
+                        registry.emplace_or_replace<ScaleLock>(
+                            layerEntity, ScaleLock{tj.value("scaleLock", true)});
+                    }
+
+                    auto& ml = registry.emplace<MediaLayer>(layerEntity);
+                    if (entryJson.contains("layer")) {
+                        const auto& lj = entryJson["layer"];
+                        ml.zOrder    = lj.value("zOrder",    static_cast<uint32_t>(0));
+                        ml.opacity   = lj.value("opacity",   1.0f);
+                        ml.blendMode = jsonToBlendMode(lj.value("blendMode", std::string{"Normal"}));
+                        ml.visible   = lj.value("visible",   true);
+                    }
+                    // Generative layers used to be created with no
+                    // zOrder and saved as 0, behind every clip.
+                    if (ml.zOrder == 0 && track)
+                        ml.zOrder = Timeline::zOrderForTrack(track->trackIndex);
+
+                    const std::string subKind = entryJson.value("sub_kind", "muncher");
+                    if (subKind == "text") {
+                        auto& tls = registry.emplace<TextLayerState>(layerEntity);
+                        if (entryJson.contains("text_state")) {
+                            const auto& ts = entryJson["text_state"];
+                            tls.text       = ts.value("text",       std::string{"Text"});
+                            tls.fontFamily = ts.value("fontFamily", std::string{"Segoe UI"});
+                            tls.fontSize   = ts.value("fontSize",   96.0f);
+                            if (ts.contains("color") && ts["color"].is_array()
+                                && ts["color"].size() >= 4) {
+                                tls.color = { ts["color"][0].get<float>(),
+                                              ts["color"][1].get<float>(),
+                                              ts["color"][2].get<float>(),
+                                              ts["color"][3].get<float>() };
+                            }
+                            tls.alignment = static_cast<TextAlignment>(ts.value("alignment", 1));
+                            tls.bold      = ts.value("bold",   false);
+                            tls.italic    = ts.value("italic", false);
+                        }
+                        tls.dirty = true;  // force re-bake on first tick
+                    } else if (subKind == "solid") {
+                        // v29 — Solid sub-kind.
+                        auto& sls = registry.emplace<SolidLayerState>(layerEntity);
+                        if (entryJson.contains("solid_state")) {
+                            const auto& ss = entryJson["solid_state"];
+                            if (ss.contains("color") && ss["color"].is_array()
+                                && ss["color"].size() >= 4) {
+                                sls.color = { ss["color"][0].get<float>(),
+                                              ss["color"][1].get<float>(),
+                                              ss["color"][2].get<float>(),
+                                              ss["color"][3].get<float>() };
+                            }
+                        }
+                    } else if (subKind == "precomp") {
+                        lay.kind  = Layer::Kind::Precomp;
+                        auto& pre = registry.emplace<PrecompInstance>(layerEntity);
+                        if (entryJson.contains("precomp_state")) {
+                            const auto& ps      = entryJson["precomp_state"];
+                            pre.definitionId    = ps.value("definition", std::string{});
+                            pre.innerStartFrame = std::max(ps.value("innerStartFrame", FrameNumber{0}),
+                                                           FrameNumber{0});
+                            pre.leadFrames = std::max(ps.value("leadFrames", FrameNumber{0}),
+                                                      FrameNumber{0});
+                            pre.speed        = ps.value("speed", 1.0);
+                            pre.playbackMode = static_cast<PlaybackMode>(ps.value("playbackMode", 0));
+                        }
+                    } else {
+                        // Muncher or unrecognised sub-kind — emplace Muncher state
+                        // (game state resets each session; no persistent fields)
+                        registry.emplace<MunchersGameState>(layerEntity);
+                    }
+
+                    // AnimatedProperties keyframes (absent = no keyframes).
+                    if (entryJson.contains("animatedProperties")
+                        && entryJson["animatedProperties"].is_array()
+                        && !entryJson["animatedProperties"].empty()) {
+                        auto& ap = registry.emplace<AnimatedProperties>(layerEntity);
+                        deserializeAnimatedProperties(entryJson, ap);
+                    }
+
+                    // v29 — effect chain (generative layers persist
+                    // chains from v29; pre-v29 files lack the key).
+                    deserializeEffectChain(entryJson, registry, layerEntity, kindReg);
+
+                    // v25 — twirl-down collapsed group paths.
+                    applyCollapsedGroupsJson(registry, layerEntity, entryJson);
+
+                    // v27 — RemotePatch. storeSlot stays -1 here;
+                    // Engine::bindRemotePatchesAfterLoad() rebinds.
+                    if (entryJson.contains("remotePatch") &&
+                        entryJson["remotePatch"].is_object()) {
+                        const auto& rj = entryJson["remotePatch"];
+                        auto& rp = registry.emplace_or_replace<RemotePatch>(layerEntity);
+                        rp.patchId        = rj.value("id", std::string{});
+                        rp.armedByDefault = rj.value("armed", false);
+                        rp.storeSlot      = -1;
+                    }
+
+                    track->layers.push_back(layerEntity);
+                    std::cout << "[ProjectSerializer] Loaded generative layer ("
+                              << subKind << "): " << lay.name << std::endl;
+                    continue;
+                }
+
+                // --- kind: "signal" (v26+) ---
+                if (kind == "signal") {
+                    entt::entity layerEntity = registry.create();
+
+                    auto& lay = registry.emplace<Layer>(layerEntity);
+                    lay.kind       = Layer::Kind::Signal;
+                    lay.startFrame = entryJson.value("startFrame", static_cast<FrameNumber>(0));
+                    lay.duration   = entryJson.value("duration",   static_cast<FrameNumber>(1));
+                    lay.name       = entryJson.value("name", std::string{});
+                    if (auto* tt = registry.try_get<TimelineTrack>(trackEntity))
+                        lay.trackIndex = tt->trackIndex;
+                    if (entryJson.contains("color") && entryJson["color"].is_array()
+                        && entryJson["color"].size() >= 4) {
+                        lay.color = { entryJson["color"][0].get<float>(),
+                                      entryJson["color"][1].get<float>(),
+                                      entryJson["color"][2].get<float>(),
+                                      entryJson["color"][3].get<float>() };
+                    }
+
+                    auto& sig = registry.emplace<SignalLayer>(layerEntity);
+                    sig.mode        = static_cast<SignalLayer::Mode>(
+                        entryJson.value("mode", 0));
+                    sig.transport   = static_cast<SignalLayer::Transport>(
+                        entryJson.value("transport", 0));
+                    sig.valueSource = static_cast<SignalLayer::ValueSource>(
+                        entryJson.value("valueSource", 0));
+                    sig.address     = entryJson.value("address", std::string{"/entity/signal"});
+                    sig.srcMin      = entryJson.value("srcMin", 0.0f);
+                    sig.srcMax      = entryJson.value("srcMax", 1.0f);
+                    sig.outMin      = entryJson.value("outMin", 0.0f);
+                    sig.outMax      = entryJson.value("outMax", 1.0f);
+                    sig.outType     = static_cast<SignalLayer::Arg::Type>(
+                        entryJson.value("outType", 0));
+
+                    if (entryJson.contains("args") && entryJson["args"].is_array()) {
+                        for (const auto& aj : entryJson["args"]) {
+                            SignalLayer::Arg a;
+                            a.type = static_cast<SignalLayer::Arg::Type>(
+                                aj.value("type", 0));
+                            a.i    = aj.value("i", std::int32_t{0});
+                            a.f    = aj.value("f", 0.0f);
+                            a.s    = aj.value("s", std::string{});
+                            a.isValueBound = aj.value("isValueBound", false);
+                            sig.args.push_back(a);
+                        }
+                    }
+
+                    // AnimatedProperties (Keyframe value source).
+                    if (entryJson.contains("animatedProperties")
+                        && entryJson["animatedProperties"].is_array()
+                        && !entryJson["animatedProperties"].empty()) {
+                        auto& ap = registry.emplace<AnimatedProperties>(layerEntity);
+                        deserializeAnimatedProperties(entryJson, ap);
+                    } else {
+                        registry.emplace<AnimatedProperties>(layerEntity);
+                    }
+
+                    track->layers.push_back(layerEntity);
+                    std::cout << "[ProjectSerializer] Loaded signal layer: "
+                              << lay.name << std::endl;
+                    continue;
+                }
+
+                // --- kind: "clip" ---
+                if (kind != "clip") {
+                    std::cerr << "[ProjectSerializer] Unknown layer kind '"
+                              << kind << "' — skipping" << std::endl;
+                    continue;
+                }
+                // Alias entryJson as clipJson for readability.
+                const json& clipJson = entryJson;
+
+                // Create clip entity
+                entt::entity clipEntity = registry.create();
+
+                // Create Clip component
+                auto& clip = registry.emplace<Clip>(clipEntity);
+                clip.filepath = clipJson.value("filepath", "");
+                clip.mediaType = jsonToMediaType(clipJson.value("mediaType", "unknown"));
+                clip.startFrame = clipJson.value("startFrame", 0);
+                clip.mediaStartFrame = clipJson.value("mediaStartFrame", 0);
+                clip.leadFrames = std::max<FrameNumber>(clipJson.value("leadFrames", 0), 0);
+                clip.playbackMode = static_cast<PlaybackMode>(clipJson.value("playbackMode", 0));  // Default to Freeze
+                {
+                    const auto sb = clipJson.value("sectionBehavior", std::string{"Normal"});
+                    clip.sectionBehavior = (sb == "Locked") ? SectionBehavior::Locked : SectionBehavior::Normal;
+                }
+                clip.framerate = clipJson.value("framerate", 30.0);
+                clip.width = clipJson.value("width", 0);
+                clip.height = clipJson.value("height", 0);
+                clip.hasAlpha = clipJson.value("hasAlpha", false);
+                clip.frameBlending = clipJson.value("frameBlending", false);
+                clip.loaded = false;
+                clip.decoding = false;
+
+                // Resolve targetScreen by name. Empty/missing = null
+                // (renders to all screens). Legacy alias kept in sync
+                // with the new ContentRouting component for one
+                // project-format version (ADR-0021 § Backward
+                // compatibility).
+                std::string targetScreenName = clipJson.value("targetScreenName", "");
+                clip.targetScreen = entt::null;
+                if (!targetScreenName.empty()) {
+                    auto screenView = registry.view<Screen>();
+                    for (auto [se, s] : screenView.each()) {
+                        if (s.name == targetScreenName) {
+                            clip.targetScreen = se;
+                            break;
+                        }
+                    }
+                }
+
+                // Plane A content routing (ADR-0021). Prefer the new
+                // `contentRouting` JSON object when present; fall back
+                // to migrating from the legacy `targetScreenName`
+                // alias otherwise. Mode names that aren't recognized
+                // (e.g. a future Cylindrical from a forward-rolled
+                // project) clamp to Direct.
+                auto& cr = registry.emplace<ContentRouting>(clipEntity);
+                cr.mode = RouteMode::Direct;
+                if (clipJson.contains("contentRouting")
+                    && clipJson["contentRouting"].is_object()) {
+                    const auto& crJson = clipJson["contentRouting"];
+                    const std::string modeStr = crJson.value("mode", std::string{"Direct"});
+                    cr.mode = (modeStr == "Tiled") ? RouteMode::Tiled : RouteMode::Direct;
+                    if (crJson.contains("targets") && crJson["targets"].is_array()) {
+                        auto screenView = registry.view<Screen>();
+                        for (const auto& tJson : crJson["targets"]) {
+                            RouteTarget t;
+                            const std::string screenName = tJson.value("screenName", std::string{});
+                            if (!screenName.empty()) {
+                                for (auto [se, s] : screenView.each()) {
+                                    if (s.name == screenName) {
+                                        t.screen = se;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (tJson.contains("uvRect") && tJson["uvRect"].is_array()) {
+                                const auto& uv = tJson["uvRect"];
+                                for (std::size_t i = 0; i < t.uvRect.size() && i < uv.size(); ++i)
+                                    t.uvRect[i] = uv[i].get<float>();
+                            }
+                            cr.targets.push_back(t);
+                        }
+                    }
+                    // Keep the legacy alias in sync so any code that
+                    // hasn't yet migrated reads a coherent value.
+                    clip.targetScreen = (cr.targets.size() == 1)
+                        ? cr.targets[0].screen
+                        : entt::null;
+                } else if (clip.targetScreen != entt::null) {
+                    // Legacy migration: derive ContentRouting from
+                    // the single-screen alias.
+                    RouteTarget t;
+                    t.screen = clip.targetScreen;
+                    cr.targets.push_back(t);
+                }
+
+                // Plane A library reference (ADR-0022, v20+). v20
+                // saves point at a named ContentRoutingAsset; older
+                // files migrate from the inline `cr` populated
+                // above. The library was loaded earlier in this
+                // function so name lookups resolve now.
+                bool routingRefBound = false;
+                if (clipJson.contains("contentRoutingAssetName")) {
+                    const std::string assetName = clipJson.value(
+                        "contentRoutingAssetName", std::string{});
+                    entt::entity foundAsset = entt::null;
+                    for (auto [ae, a] :
+                         registry.view<ContentRoutingAsset>().each()) {
+                        if (a.name == assetName) { foundAsset = ae; break; }
+                    }
+                    if (foundAsset != entt::null) {
+                        auto& ref = registry.emplace<ContentRoutingRef>(clipEntity);
+                        ref.asset = foundAsset;
+                        routingRefBound = true;
+                    }
+                    // else: asset genuinely missing (renamed Screen,
+                    // hand-edited file) — fall through to the inline
+                    // contentRouting migration below.
+                }
+                if (!routingRefBound) {
+                    if (cr.mode == RouteMode::Direct &&
+                        cr.targets.size() == 1 &&
+                        cr.targets[0].screen != entt::null) {
+                        routing::setLayerTargetScreen(registry, clipEntity,
+                                                        cr.targets[0].screen);
+                    } else if (!cr.targets.empty()) {
+                        std::vector<RouteTarget> copy = cr.targets;
+                        routing::setLayerCustomRouting(registry, clipEntity,
+                                                        cr.mode, std::move(copy));
+                    } else {
+                        auto& ref = registry.emplace<ContentRoutingRef>(clipEntity);
+                        ref.asset = entt::null;
+                    }
+                }
+
+                // Load totalMediaFrames and duration
+                // totalMediaFrames is always in source frames
+                FrameNumber jsonDuration = clipJson.value("duration", 0);
+                clip.totalMediaFrames = clipJson.value("totalMediaFrames", jsonDuration);
+
+                // mediaOutFrame migration. When the JSON key exists
+                // (post-decoupling saves), trust it. When it's
+                // missing (legacy projects), derive an INCLUSIVE
+                // out-point (last frame played) so playback matches
+                // the old implicit boundary exactly:
+                //   mediaOutFrame = mediaStartFrame + duration * (sourceFps / timelineFps) - 1
+                // clamped to [mediaStartFrame, totalMediaFrames - 1].
+                // The -1 makes the result inclusive; the old
+                // wrap-math boundary `sourceLength = totalMediaFrames`
+                // exactly equals `mediaOutFrame - mediaStartFrame + 1`
+                // when mediaOutFrame = totalMediaFrames - 1 and
+                // mediaStartFrame = 0, so unmodified imports load
+                // identically.
+                if (clipJson.contains("mediaOutFrame")) {
+                    clip.mediaOutFrame = clipJson.value("mediaOutFrame", static_cast<FrameNumber>(-1));
+                } else if (clip.totalMediaFrames > 0 && clip.framerate > 0) {
+                    const double timelineFrameRate = timeline.getFrameRate() > 0.0
+                        ? timeline.getFrameRate() : 30.0;
+                    const double frameRateRatio = clip.framerate / timelineFrameRate;
+                    const FrameNumber derived = clip.mediaStartFrame +
+                        static_cast<FrameNumber>(std::floor(jsonDuration * frameRateRatio)) - 1;
+                    clip.mediaOutFrame = std::min(derived, clip.totalMediaFrames - 1);
+                    if (clip.mediaOutFrame < clip.mediaStartFrame) {
+                        clip.mediaOutFrame = clip.totalMediaFrames - 1;
+                    }
+                } else {
+                    clip.mediaOutFrame = clip.totalMediaFrames > 0
+                        ? clip.totalMediaFrames - 1 : -1;
+                }
+
+                // Trust the persisted duration (timeline frames).
+                // The previous unconditional recalc-from-totalMediaFrames
+                // was a one-time migration for projects saved before the
+                // mixed-frame-rate fix; in practice it has been silently
+                // destroying user-edited durations on every save/load
+                // cycle (worst case: stills, which always reverted to 1
+                // timeline frame). Very old source-frame durations may
+                // now load slightly short — acceptable trade vs.
+                // breaking every user trim.
+                if (jsonDuration > 0) {
+                    clip.duration = jsonDuration;
+                } else if (clip.totalMediaFrames > 0 && clip.framerate > 0) {
+                    double timelineFrameRate = timeline.getFrameRate();
+                    clip.duration = static_cast<FrameNumber>(std::ceil(
+                        clip.totalMediaFrames * (timelineFrameRate / clip.framerate)));
+                } else {
+                    clip.duration = jsonDuration;  // 0 — malformed clip.
+                }
+
+                // Load Transform if present
+                if (clipJson.contains("transform")) {
+                    const auto& transformJson = clipJson["transform"];
+                    auto& transform = registry.emplace<Transform>(clipEntity);
+
+                    if (transformJson.contains("position") && transformJson["position"].is_array()) {
+                        transform.position = glm::vec3(
+                            transformJson["position"][0].get<float>(),
+                            transformJson["position"][1].get<float>(),
+                            transformJson["position"][2].get<float>()
+                        );
+                    }
+                    if (transformJson.contains("rotation") && transformJson["rotation"].is_array()) {
+                        transform.rotation = glm::vec3(
+                            transformJson["rotation"][0].get<float>(),
+                            transformJson["rotation"][1].get<float>(),
+                            transformJson["rotation"][2].get<float>()
+                        );
+                    }
+                    if (transformJson.contains("scale") && transformJson["scale"].is_array()) {
+                        transform.scale = glm::vec3(
+                            transformJson["scale"][0].get<float>(),
+                            transformJson["scale"][1].get<float>(),
+                            transformJson["scale"][2].get<float>()
+                        );
+                    }
+                    transform.dirty = true;
+                    // Absent == locked (the pre-component default).
+                    registry.emplace_or_replace<ScaleLock>(
+                        clipEntity, ScaleLock{transformJson.value("scaleLock", true)});
+                }
+
+                // Load MediaLayer if present
+                if (clipJson.contains("layer")) {
+                    const auto& layerJson = clipJson["layer"];
+                    auto& layer = registry.emplace<MediaLayer>(clipEntity);
+                    layer.zOrder = layerJson.value("zOrder", 0);
+                    layer.opacity = layerJson.value("opacity", 1.0f);
+                    layer.blendMode = jsonToBlendMode(layerJson.value("blendMode", "normal"));
+                    layer.visible = layerJson.value("visible", true);
+                }
+
+                // Attach Layer component. v14 legacy "clips[]" entries
+                // default to Kind::Clip. v15 "layers[]" always emits
+                // "kind"; we still read it tolerantly for forward compat.
+                {
+                    auto& lay = registry.emplace<Layer>(clipEntity);
+                    lay.kind       = Layer::Kind::Clip;
+                    lay.startFrame = clip.startFrame;
+                    lay.duration   = clip.duration;
+                    if (auto* tt = registry.try_get<TimelineTrack>(trackEntity)) {
+                        lay.trackIndex = tt->trackIndex;
+                    }
+                    // only 'clip' entries reach this branch — OA, generative,
+                    // and future kinds are all caught above.
+                }
+
+                // Restore AnimatedProperties keyframes (v15+). Pre-v15
+                // clip entries have an empty array; pre-v14 entries
+                // lack the key entirely — both are no-ops here.
+                if (clipJson.contains("animatedProperties")
+                    && clipJson["animatedProperties"].is_array()
+                    && !clipJson["animatedProperties"].empty()) {
+                    auto& ap = registry.emplace_or_replace<AnimatedProperties>(clipEntity);
+                    deserializeAnimatedProperties(clipJson, ap);
+                }
+
+                // Restore effect chain (v16+, issue #54; v29 adds
+                // animated tracks + topology). Pre-v16 clips have
+                // no "effects" key — no-op.
+                deserializeEffectChain(clipJson, registry, clipEntity, kindReg);
+
+                // v23 — AudioSource gain/mute/solo. Only user-authored
+                // fields; hasAudioStream and source* are re-derived when
+                // the decode worker opens the file.
+                if (clipJson.contains("audio") && clipJson["audio"].is_object()) {
+                    const auto& aj = clipJson["audio"];
+                    auto& as = registry.emplace_or_replace<AudioSource>(clipEntity);
+                    as.gain = aj.value("gain", 1.0f);
+                    as.mute = aj.value("mute", false);
+                    as.solo = aj.value("solo", false);
+                }
+
+                // v27 — RemotePatch. storeSlot stays -1 here;
+                // Engine::bindRemotePatchesAfterLoad() rebinds all
+                // patches against the RemoteControlStore after load.
+                if (clipJson.contains("remotePatch") &&
+                    clipJson["remotePatch"].is_object()) {
+                    const auto& rj = clipJson["remotePatch"];
+                    auto& rp = registry.emplace_or_replace<RemotePatch>(clipEntity);
+                    rp.patchId        = rj.value("id", std::string{});
+                    rp.armedByDefault = rj.value("armed", false);
+                    rp.storeSlot      = -1;
+                }
+
+                // v25 — twirl-down collapsed group paths.
+                applyCollapsedGroupsJson(registry, clipEntity, clipJson);
+
+                // Add layer to track
+                track->layers.push_back(clipEntity);
+
+                // Trigger media load callback if provided
+                if (mediaLoadCallback && !clip.filepath.empty()) {
+                    mediaLoadCallback(clipEntity, clip.filepath);
+                }
+            }
+        }
+    }
+}
+
 std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
                                                   const ProjectManager* projectMgr) {
     try {
@@ -1533,6 +2208,13 @@ std::string ProjectSerializer::contentFingerprint(const Timeline& timeline,
                 entry.erase("lastProbeSizeBytes");
                 entry.erase("lastProbeMtimeUnix");
                 entry.erase("probe");
+            }
+        }
+        if (project.contains("precompDefinitions")) {
+            for (auto& def : project["precompDefinitions"]) {
+                for (auto& track : def["tracks"]) {
+                    for (auto& layer : track["layers"]) dropAnimatedValues(layer);
+                }
             }
         }
         for (auto& track : project["tracks"]) {
@@ -2138,630 +2820,29 @@ bool ProjectSerializer::loadImpl(Timeline& timeline, const std::filesystem::path
             }
         }
 
-        // Load tracks
-        if (project.contains("tracks")) {
-            for (const auto& trackJson : project["tracks"]) {
-                // Create track
-                std::string trackName = "Track " + std::to_string(trackJson.value("index", 0));
-                entt::entity trackEntity = timeline.createTrack(trackName);
-                auto* track = registry.try_get<TimelineTrack>(trackEntity);
-                if (!track) continue;
-
-                // v28: restore TrackUiState (name + shy). Legacy files won't
-                // have these keys — absence means name="" (falls back to
-                // "Track N" in the renderer) and shy=false.
-                if (trackJson.contains("name") || trackJson.contains("shy")) {
-                    TrackUiState uiState;
-                    uiState.name = trackJson.value("name", std::string{});
-                    uiState.shy  = trackJson.value("shy", false);
-                    registry.emplace_or_replace<TrackUiState>(trackEntity, std::move(uiState));
-                }
-
-                // Accept "layers" (v15) or "clips" (legacy v14). When reading
-                // legacy "clips", every entry is treated as kind="clip".
-                bool isLegacyClipsKey = false;
-                const json* entriesPtr = nullptr;
-                if (trackJson.contains("layers")) {
-                    entriesPtr = &trackJson["layers"];
-                } else if (trackJson.contains("clips")) {
-                    entriesPtr = &trackJson["clips"];
-                    isLegacyClipsKey = true;
-                }
-
-                if (entriesPtr) {
-                    for (const auto& entryJson : *entriesPtr) {
-                        // Determine kind. Legacy "clips[]" entries are always Clip.
-                        const std::string kind = isLegacyClipsKey
-                            ? "clip"
-                            : entryJson.value("kind", "clip");
-
-                        if (kind == "object_animation") {
-                            // --- ObjectAnimationLayer ---
-                            entt::entity layerEntity = registry.create();
-
-                            auto& lay = registry.emplace<Layer>(layerEntity);
-                            lay.kind       = Layer::Kind::ObjectAnimation;
-                            lay.startFrame = entryJson.value("startFrame", static_cast<FrameNumber>(0));
-                            lay.duration   = entryJson.value("duration",   static_cast<FrameNumber>(0));
-                            lay.name       = entryJson.value("name", std::string{});
-                            if (auto* tt = registry.try_get<TimelineTrack>(trackEntity)) {
-                                lay.trackIndex = tt->trackIndex;
-                            }
-                            if (entryJson.contains("color") && entryJson["color"].is_array()
-                                && entryJson["color"].size() >= 4) {
-                                lay.color = { entryJson["color"][0].get<float>(),
-                                              entryJson["color"][1].get<float>(),
-                                              entryJson["color"][2].get<float>(),
-                                              entryJson["color"][3].get<float>() };
-                            }
-
-                            auto& oal = registry.emplace<ObjectAnimationLayer>(layerEntity);
-                            {
-                                const auto sb = entryJson.value("sectionBehavior",
-                                                                std::string{"Normal"});
-                                oal.sectionBehavior = (sb == "Locked")
-                                    ? SectionBehavior::Locked : SectionBehavior::Normal;
-                            }
-                            {
-                                // ADR-0020 / v17. Pre-v17 projects without the
-                                // key load with the new Hold default — the
-                                // explicit choice for older projects is the
-                                // show-friendly behavior, not legacy snap-back.
-                                const auto eb = entryJson.value("endBehavior",
-                                                                std::string{"Hold"});
-                                oal.endBehavior = (eb == "Reset")
-                                    ? ObjectAnimationLayer::EndBehavior::Reset
-                                    : ObjectAnimationLayer::EndBehavior::Hold;
-                            }
-
-                            // Resolve target by name. Try Screen first, then
-                            // Prop. Missing / stale name leaves target null —
-                            // the user can re-assign in the Properties panel.
-                            const std::string targetName = entryJson.value("targetName", "");
-                            oal.target = entt::null;
-                            if (!targetName.empty()) {
-                                for (auto [se, s] : registry.view<Screen>().each()) {
-                                    if (s.name == targetName) { oal.target = se; break; }
-                                }
-                                if (oal.target == entt::null) {
-                                    for (auto [pe, p] : registry.view<Prop>().each()) {
-                                        if (p.name == targetName) { oal.target = pe; break; }
-                                    }
-                                }
-                            }
-
-                            // AnimatedProperties (absent = no keyframes yet)
-                            if (entryJson.contains("animatedProperties")
-                                && entryJson["animatedProperties"].is_array()
-                                && !entryJson["animatedProperties"].empty()) {
-                                auto& ap = registry.emplace<AnimatedProperties>(layerEntity);
-                                deserializeAnimatedProperties(entryJson, ap);
-                            }
-
-                            // v25 — twirl-down collapsed group paths.
-                            applyCollapsedGroupsJson(registry, layerEntity, entryJson);
-
-                            track->layers.push_back(layerEntity);
-                            std::cout << "[ProjectSerializer] Loaded OA layer: "
-                                      << lay.name << std::endl;
-                            continue;
-                        }
-
-                        // --- kind: "generative" (v21+) ---
-                        if (kind == "generative") {
-                            entt::entity layerEntity = registry.create();
-
-                            auto& lay = registry.emplace<Layer>(layerEntity);
-                            lay.kind       = Layer::Kind::Generative;
-                            lay.startFrame = entryJson.value("startFrame", static_cast<FrameNumber>(0));
-                            lay.duration   = entryJson.value("duration",   static_cast<FrameNumber>(0));
-                            lay.name       = entryJson.value("name", std::string{});
-                            if (track) lay.trackIndex = track->trackIndex;
-                            if (entryJson.contains("color") && entryJson["color"].is_array()
-                                && entryJson["color"].size() >= 4) {
-                                lay.color = { entryJson["color"][0].get<float>(),
-                                              entryJson["color"][1].get<float>(),
-                                              entryJson["color"][2].get<float>(),
-                                              entryJson["color"][3].get<float>() };
-                            }
-
-                            auto& gen = registry.emplace<GenerativeLayer>(layerEntity);
-                            gen.renderWidth  = entryJson.value("renderWidth",  static_cast<uint32_t>(1920));
-                            gen.renderHeight = entryJson.value("renderHeight", static_cast<uint32_t>(1080));
-
-                            const std::string tgtName = entryJson.value("targetScreenName", "");
-                            gen.targetScreen = entt::null;
-                            if (!tgtName.empty()) {
-                                for (auto [se, s] : registry.view<Screen>().each()) {
-                                    if (s.name == tgtName) { gen.targetScreen = se; break; }
-                                }
-                            }
-
-                            // ContentRoutingRef (v20+). Same fall-through as the
-                            // clip path: a named lookup that fails (e.g. a
-                            // pristine auto-direct asset whose name diverged from
-                            // its Screen) must not silently leave the layer
-                            // unrouted — bind it to the target Screen's
-                            // auto-direct asset so the operator's pick survives
-                            // reload instead of reverting to "All Visible".
-                            bool routingRefBound = false;
-                            if (entryJson.contains("contentRoutingAssetName")) {
-                                const std::string assetName =
-                                    entryJson.value("contentRoutingAssetName", "");
-                                if (!assetName.empty()) {
-                                    for (auto [ae, a] : registry.view<ContentRoutingAsset>().each()) {
-                                        if (a.name == assetName) {
-                                            registry.emplace<ContentRoutingRef>(layerEntity).asset = ae;
-                                            routingRefBound = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if (!routingRefBound && gen.targetScreen != entt::null) {
-                                routing::setLayerTargetScreen(registry, layerEntity,
-                                                              gen.targetScreen);
-                            }
-
-                            registry.emplace<Transform>(layerEntity);
-                            if (entryJson.contains("transform")) {
-                                auto& t = registry.get<Transform>(layerEntity);
-                                const auto& tj = entryJson["transform"];
-                                if (tj.contains("position") && tj["position"].size() >= 3)
-                                    t.setPosition({ tj["position"][0], tj["position"][1], tj["position"][2] });
-                                if (tj.contains("rotation") && tj["rotation"].size() >= 3)
-                                    t.setRotation({ tj["rotation"][0], tj["rotation"][1], tj["rotation"][2] });
-                                if (tj.contains("scale") && tj["scale"].size() >= 3)
-                                    t.setScale({ tj["scale"][0], tj["scale"][1], tj["scale"][2] });
-                                // Absent == locked (the pre-component default).
-                                registry.emplace_or_replace<ScaleLock>(
-                                    layerEntity, ScaleLock{tj.value("scaleLock", true)});
-                            }
-
-                            auto& ml = registry.emplace<MediaLayer>(layerEntity);
-                            if (entryJson.contains("layer")) {
-                                const auto& lj = entryJson["layer"];
-                                ml.zOrder    = lj.value("zOrder",    static_cast<uint32_t>(0));
-                                ml.opacity   = lj.value("opacity",   1.0f);
-                                ml.blendMode = jsonToBlendMode(lj.value("blendMode", std::string{"Normal"}));
-                                ml.visible   = lj.value("visible",   true);
-                            }
-                            // Generative layers used to be created with no
-                            // zOrder and saved as 0, behind every clip.
-                            if (ml.zOrder == 0 && track)
-                                ml.zOrder = Timeline::zOrderForTrack(track->trackIndex);
-
-                            const std::string subKind = entryJson.value("sub_kind", "muncher");
-                            if (subKind == "text") {
-                                auto& tls = registry.emplace<TextLayerState>(layerEntity);
-                                if (entryJson.contains("text_state")) {
-                                    const auto& ts = entryJson["text_state"];
-                                    tls.text       = ts.value("text",       std::string{"Text"});
-                                    tls.fontFamily = ts.value("fontFamily", std::string{"Segoe UI"});
-                                    tls.fontSize   = ts.value("fontSize",   96.0f);
-                                    if (ts.contains("color") && ts["color"].is_array()
-                                        && ts["color"].size() >= 4) {
-                                        tls.color = { ts["color"][0].get<float>(),
-                                                      ts["color"][1].get<float>(),
-                                                      ts["color"][2].get<float>(),
-                                                      ts["color"][3].get<float>() };
-                                    }
-                                    tls.alignment = static_cast<TextAlignment>(ts.value("alignment", 1));
-                                    tls.bold      = ts.value("bold",   false);
-                                    tls.italic    = ts.value("italic", false);
-                                }
-                                tls.dirty = true;  // force re-bake on first tick
-                            } else if (subKind == "solid") {
-                                // v29 — Solid sub-kind.
-                                auto& sls = registry.emplace<SolidLayerState>(layerEntity);
-                                if (entryJson.contains("solid_state")) {
-                                    const auto& ss = entryJson["solid_state"];
-                                    if (ss.contains("color") && ss["color"].is_array()
-                                        && ss["color"].size() >= 4) {
-                                        sls.color = { ss["color"][0].get<float>(),
-                                                      ss["color"][1].get<float>(),
-                                                      ss["color"][2].get<float>(),
-                                                      ss["color"][3].get<float>() };
-                                    }
-                                }
-                            } else {
-                                // Muncher or unrecognised sub-kind — emplace Muncher state
-                                // (game state resets each session; no persistent fields)
-                                registry.emplace<MunchersGameState>(layerEntity);
-                            }
-
-                            // AnimatedProperties keyframes (absent = no keyframes).
-                            if (entryJson.contains("animatedProperties")
-                                && entryJson["animatedProperties"].is_array()
-                                && !entryJson["animatedProperties"].empty()) {
-                                auto& ap = registry.emplace<AnimatedProperties>(layerEntity);
-                                deserializeAnimatedProperties(entryJson, ap);
-                            }
-
-                            // v29 — effect chain (generative layers persist
-                            // chains from v29; pre-v29 files lack the key).
-                            deserializeEffectChain(entryJson, registry, layerEntity, kindReg);
-
-                            // v25 — twirl-down collapsed group paths.
-                            applyCollapsedGroupsJson(registry, layerEntity, entryJson);
-
-                            // v27 — RemotePatch. storeSlot stays -1 here;
-                            // Engine::bindRemotePatchesAfterLoad() rebinds.
-                            if (entryJson.contains("remotePatch") &&
-                                entryJson["remotePatch"].is_object()) {
-                                const auto& rj = entryJson["remotePatch"];
-                                auto& rp = registry.emplace_or_replace<RemotePatch>(layerEntity);
-                                rp.patchId        = rj.value("id", std::string{});
-                                rp.armedByDefault = rj.value("armed", false);
-                                rp.storeSlot      = -1;
-                            }
-
-                            track->layers.push_back(layerEntity);
-                            std::cout << "[ProjectSerializer] Loaded generative layer ("
-                                      << subKind << "): " << lay.name << std::endl;
-                            continue;
-                        }
-
-                        // --- kind: "signal" (v26+) ---
-                        if (kind == "signal") {
-                            entt::entity layerEntity = registry.create();
-
-                            auto& lay = registry.emplace<Layer>(layerEntity);
-                            lay.kind       = Layer::Kind::Signal;
-                            lay.startFrame = entryJson.value("startFrame", static_cast<FrameNumber>(0));
-                            lay.duration   = entryJson.value("duration",   static_cast<FrameNumber>(1));
-                            lay.name       = entryJson.value("name", std::string{});
-                            if (auto* tt = registry.try_get<TimelineTrack>(trackEntity))
-                                lay.trackIndex = tt->trackIndex;
-                            if (entryJson.contains("color") && entryJson["color"].is_array()
-                                && entryJson["color"].size() >= 4) {
-                                lay.color = { entryJson["color"][0].get<float>(),
-                                              entryJson["color"][1].get<float>(),
-                                              entryJson["color"][2].get<float>(),
-                                              entryJson["color"][3].get<float>() };
-                            }
-
-                            auto& sig = registry.emplace<SignalLayer>(layerEntity);
-                            sig.mode        = static_cast<SignalLayer::Mode>(
-                                entryJson.value("mode", 0));
-                            sig.transport   = static_cast<SignalLayer::Transport>(
-                                entryJson.value("transport", 0));
-                            sig.valueSource = static_cast<SignalLayer::ValueSource>(
-                                entryJson.value("valueSource", 0));
-                            sig.address     = entryJson.value("address", std::string{"/entity/signal"});
-                            sig.srcMin      = entryJson.value("srcMin", 0.0f);
-                            sig.srcMax      = entryJson.value("srcMax", 1.0f);
-                            sig.outMin      = entryJson.value("outMin", 0.0f);
-                            sig.outMax      = entryJson.value("outMax", 1.0f);
-                            sig.outType     = static_cast<SignalLayer::Arg::Type>(
-                                entryJson.value("outType", 0));
-
-                            if (entryJson.contains("args") && entryJson["args"].is_array()) {
-                                for (const auto& aj : entryJson["args"]) {
-                                    SignalLayer::Arg a;
-                                    a.type = static_cast<SignalLayer::Arg::Type>(
-                                        aj.value("type", 0));
-                                    a.i    = aj.value("i", std::int32_t{0});
-                                    a.f    = aj.value("f", 0.0f);
-                                    a.s    = aj.value("s", std::string{});
-                                    a.isValueBound = aj.value("isValueBound", false);
-                                    sig.args.push_back(a);
-                                }
-                            }
-
-                            // AnimatedProperties (Keyframe value source).
-                            if (entryJson.contains("animatedProperties")
-                                && entryJson["animatedProperties"].is_array()
-                                && !entryJson["animatedProperties"].empty()) {
-                                auto& ap = registry.emplace<AnimatedProperties>(layerEntity);
-                                deserializeAnimatedProperties(entryJson, ap);
-                            } else {
-                                registry.emplace<AnimatedProperties>(layerEntity);
-                            }
-
-                            track->layers.push_back(layerEntity);
-                            std::cout << "[ProjectSerializer] Loaded signal layer: "
-                                      << lay.name << std::endl;
-                            continue;
-                        }
-
-                        // --- kind: "clip" ---
-                        if (kind != "clip") {
-                            std::cerr << "[ProjectSerializer] Unknown layer kind '"
-                                      << kind << "' — skipping" << std::endl;
-                            continue;
-                        }
-                        // Alias entryJson as clipJson for readability.
-                        const json& clipJson = entryJson;
-
-                        // Create clip entity
-                        entt::entity clipEntity = registry.create();
-
-                        // Create Clip component
-                        auto& clip = registry.emplace<Clip>(clipEntity);
-                        clip.filepath = clipJson.value("filepath", "");
-                        clip.mediaType = jsonToMediaType(clipJson.value("mediaType", "unknown"));
-                        clip.startFrame = clipJson.value("startFrame", 0);
-                        clip.mediaStartFrame = clipJson.value("mediaStartFrame", 0);
-                        clip.leadFrames = std::max<FrameNumber>(clipJson.value("leadFrames", 0), 0);
-                        clip.playbackMode = static_cast<PlaybackMode>(clipJson.value("playbackMode", 0));  // Default to Freeze
-                        {
-                            const auto sb = clipJson.value("sectionBehavior", std::string{"Normal"});
-                            clip.sectionBehavior = (sb == "Locked") ? SectionBehavior::Locked : SectionBehavior::Normal;
-                        }
-                        clip.framerate = clipJson.value("framerate", 30.0);
-                        clip.width = clipJson.value("width", 0);
-                        clip.height = clipJson.value("height", 0);
-                        clip.hasAlpha = clipJson.value("hasAlpha", false);
-                        clip.frameBlending = clipJson.value("frameBlending", false);
-                        clip.loaded = false;
-                        clip.decoding = false;
-
-                        // Resolve targetScreen by name. Empty/missing = null
-                        // (renders to all screens). Legacy alias kept in sync
-                        // with the new ContentRouting component for one
-                        // project-format version (ADR-0021 § Backward
-                        // compatibility).
-                        std::string targetScreenName = clipJson.value("targetScreenName", "");
-                        clip.targetScreen = entt::null;
-                        if (!targetScreenName.empty()) {
-                            auto screenView = registry.view<Screen>();
-                            for (auto [se, s] : screenView.each()) {
-                                if (s.name == targetScreenName) {
-                                    clip.targetScreen = se;
-                                    break;
-                                }
-                            }
-                        }
-
-                        // Plane A content routing (ADR-0021). Prefer the new
-                        // `contentRouting` JSON object when present; fall back
-                        // to migrating from the legacy `targetScreenName`
-                        // alias otherwise. Mode names that aren't recognized
-                        // (e.g. a future Cylindrical from a forward-rolled
-                        // project) clamp to Direct.
-                        auto& cr = registry.emplace<ContentRouting>(clipEntity);
-                        cr.mode = RouteMode::Direct;
-                        if (clipJson.contains("contentRouting")
-                            && clipJson["contentRouting"].is_object()) {
-                            const auto& crJson = clipJson["contentRouting"];
-                            const std::string modeStr = crJson.value("mode", std::string{"Direct"});
-                            cr.mode = (modeStr == "Tiled") ? RouteMode::Tiled : RouteMode::Direct;
-                            if (crJson.contains("targets") && crJson["targets"].is_array()) {
-                                auto screenView = registry.view<Screen>();
-                                for (const auto& tJson : crJson["targets"]) {
-                                    RouteTarget t;
-                                    const std::string screenName = tJson.value("screenName", std::string{});
-                                    if (!screenName.empty()) {
-                                        for (auto [se, s] : screenView.each()) {
-                                            if (s.name == screenName) {
-                                                t.screen = se;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if (tJson.contains("uvRect") && tJson["uvRect"].is_array()) {
-                                        const auto& uv = tJson["uvRect"];
-                                        for (std::size_t i = 0; i < t.uvRect.size() && i < uv.size(); ++i)
-                                            t.uvRect[i] = uv[i].get<float>();
-                                    }
-                                    cr.targets.push_back(t);
-                                }
-                            }
-                            // Keep the legacy alias in sync so any code that
-                            // hasn't yet migrated reads a coherent value.
-                            clip.targetScreen = (cr.targets.size() == 1)
-                                ? cr.targets[0].screen
-                                : entt::null;
-                        } else if (clip.targetScreen != entt::null) {
-                            // Legacy migration: derive ContentRouting from
-                            // the single-screen alias.
-                            RouteTarget t;
-                            t.screen = clip.targetScreen;
-                            cr.targets.push_back(t);
-                        }
-
-                        // Plane A library reference (ADR-0022, v20+). v20
-                        // saves point at a named ContentRoutingAsset; older
-                        // files migrate from the inline `cr` populated
-                        // above. The library was loaded earlier in this
-                        // function so name lookups resolve now.
-                        bool routingRefBound = false;
-                        if (clipJson.contains("contentRoutingAssetName")) {
-                            const std::string assetName = clipJson.value(
-                                "contentRoutingAssetName", std::string{});
-                            entt::entity foundAsset = entt::null;
-                            for (auto [ae, a] :
-                                 registry.view<ContentRoutingAsset>().each()) {
-                                if (a.name == assetName) { foundAsset = ae; break; }
-                            }
-                            if (foundAsset != entt::null) {
-                                auto& ref = registry.emplace<ContentRoutingRef>(clipEntity);
-                                ref.asset = foundAsset;
-                                routingRefBound = true;
-                            }
-                            // else: asset genuinely missing (renamed Screen,
-                            // hand-edited file) — fall through to the inline
-                            // contentRouting migration below.
-                        }
-                        if (!routingRefBound) {
-                            if (cr.mode == RouteMode::Direct &&
-                                cr.targets.size() == 1 &&
-                                cr.targets[0].screen != entt::null) {
-                                routing::setLayerTargetScreen(registry, clipEntity,
-                                                                cr.targets[0].screen);
-                            } else if (!cr.targets.empty()) {
-                                std::vector<RouteTarget> copy = cr.targets;
-                                routing::setLayerCustomRouting(registry, clipEntity,
-                                                                cr.mode, std::move(copy));
-                            } else {
-                                auto& ref = registry.emplace<ContentRoutingRef>(clipEntity);
-                                ref.asset = entt::null;
-                            }
-                        }
-
-                        // Load totalMediaFrames and duration
-                        // totalMediaFrames is always in source frames
-                        FrameNumber jsonDuration = clipJson.value("duration", 0);
-                        clip.totalMediaFrames = clipJson.value("totalMediaFrames", jsonDuration);
-
-                        // mediaOutFrame migration. When the JSON key exists
-                        // (post-decoupling saves), trust it. When it's
-                        // missing (legacy projects), derive an INCLUSIVE
-                        // out-point (last frame played) so playback matches
-                        // the old implicit boundary exactly:
-                        //   mediaOutFrame = mediaStartFrame + duration * (sourceFps / timelineFps) - 1
-                        // clamped to [mediaStartFrame, totalMediaFrames - 1].
-                        // The -1 makes the result inclusive; the old
-                        // wrap-math boundary `sourceLength = totalMediaFrames`
-                        // exactly equals `mediaOutFrame - mediaStartFrame + 1`
-                        // when mediaOutFrame = totalMediaFrames - 1 and
-                        // mediaStartFrame = 0, so unmodified imports load
-                        // identically.
-                        if (clipJson.contains("mediaOutFrame")) {
-                            clip.mediaOutFrame = clipJson.value("mediaOutFrame", static_cast<FrameNumber>(-1));
-                        } else if (clip.totalMediaFrames > 0 && clip.framerate > 0) {
-                            const double timelineFrameRate = timeline.getFrameRate() > 0.0
-                                ? timeline.getFrameRate() : 30.0;
-                            const double frameRateRatio = clip.framerate / timelineFrameRate;
-                            const FrameNumber derived = clip.mediaStartFrame +
-                                static_cast<FrameNumber>(std::floor(jsonDuration * frameRateRatio)) - 1;
-                            clip.mediaOutFrame = std::min(derived, clip.totalMediaFrames - 1);
-                            if (clip.mediaOutFrame < clip.mediaStartFrame) {
-                                clip.mediaOutFrame = clip.totalMediaFrames - 1;
-                            }
-                        } else {
-                            clip.mediaOutFrame = clip.totalMediaFrames > 0
-                                ? clip.totalMediaFrames - 1 : -1;
-                        }
-
-                        // Trust the persisted duration (timeline frames).
-                        // The previous unconditional recalc-from-totalMediaFrames
-                        // was a one-time migration for projects saved before the
-                        // mixed-frame-rate fix; in practice it has been silently
-                        // destroying user-edited durations on every save/load
-                        // cycle (worst case: stills, which always reverted to 1
-                        // timeline frame). Very old source-frame durations may
-                        // now load slightly short — acceptable trade vs.
-                        // breaking every user trim.
-                        if (jsonDuration > 0) {
-                            clip.duration = jsonDuration;
-                        } else if (clip.totalMediaFrames > 0 && clip.framerate > 0) {
-                            double timelineFrameRate = timeline.getFrameRate();
-                            clip.duration = static_cast<FrameNumber>(std::ceil(
-                                clip.totalMediaFrames * (timelineFrameRate / clip.framerate)));
-                        } else {
-                            clip.duration = jsonDuration;  // 0 — malformed clip.
-                        }
-
-                        // Load Transform if present
-                        if (clipJson.contains("transform")) {
-                            const auto& transformJson = clipJson["transform"];
-                            auto& transform = registry.emplace<Transform>(clipEntity);
-
-                            if (transformJson.contains("position") && transformJson["position"].is_array()) {
-                                transform.position = glm::vec3(
-                                    transformJson["position"][0].get<float>(),
-                                    transformJson["position"][1].get<float>(),
-                                    transformJson["position"][2].get<float>()
-                                );
-                            }
-                            if (transformJson.contains("rotation") && transformJson["rotation"].is_array()) {
-                                transform.rotation = glm::vec3(
-                                    transformJson["rotation"][0].get<float>(),
-                                    transformJson["rotation"][1].get<float>(),
-                                    transformJson["rotation"][2].get<float>()
-                                );
-                            }
-                            if (transformJson.contains("scale") && transformJson["scale"].is_array()) {
-                                transform.scale = glm::vec3(
-                                    transformJson["scale"][0].get<float>(),
-                                    transformJson["scale"][1].get<float>(),
-                                    transformJson["scale"][2].get<float>()
-                                );
-                            }
-                            transform.dirty = true;
-                            // Absent == locked (the pre-component default).
-                            registry.emplace_or_replace<ScaleLock>(
-                                clipEntity, ScaleLock{transformJson.value("scaleLock", true)});
-                        }
-
-                        // Load MediaLayer if present
-                        if (clipJson.contains("layer")) {
-                            const auto& layerJson = clipJson["layer"];
-                            auto& layer = registry.emplace<MediaLayer>(clipEntity);
-                            layer.zOrder = layerJson.value("zOrder", 0);
-                            layer.opacity = layerJson.value("opacity", 1.0f);
-                            layer.blendMode = jsonToBlendMode(layerJson.value("blendMode", "normal"));
-                            layer.visible = layerJson.value("visible", true);
-                        }
-
-                        // Attach Layer component. v14 legacy "clips[]" entries
-                        // default to Kind::Clip. v15 "layers[]" always emits
-                        // "kind"; we still read it tolerantly for forward compat.
-                        {
-                            auto& lay = registry.emplace<Layer>(clipEntity);
-                            lay.kind       = Layer::Kind::Clip;
-                            lay.startFrame = clip.startFrame;
-                            lay.duration   = clip.duration;
-                            if (auto* tt = registry.try_get<TimelineTrack>(trackEntity)) {
-                                lay.trackIndex = tt->trackIndex;
-                            }
-                            // only 'clip' entries reach this branch — OA, generative,
-                            // and future kinds are all caught above.
-                        }
-
-                        // Restore AnimatedProperties keyframes (v15+). Pre-v15
-                        // clip entries have an empty array; pre-v14 entries
-                        // lack the key entirely — both are no-ops here.
-                        if (clipJson.contains("animatedProperties")
-                            && clipJson["animatedProperties"].is_array()
-                            && !clipJson["animatedProperties"].empty()) {
-                            auto& ap = registry.emplace_or_replace<AnimatedProperties>(clipEntity);
-                            deserializeAnimatedProperties(clipJson, ap);
-                        }
-
-                        // Restore effect chain (v16+, issue #54; v29 adds
-                        // animated tracks + topology). Pre-v16 clips have
-                        // no "effects" key — no-op.
-                        deserializeEffectChain(clipJson, registry, clipEntity, kindReg);
-
-                        // v23 — AudioSource gain/mute/solo. Only user-authored
-                        // fields; hasAudioStream and source* are re-derived when
-                        // the decode worker opens the file.
-                        if (clipJson.contains("audio") && clipJson["audio"].is_object()) {
-                            const auto& aj = clipJson["audio"];
-                            auto& as = registry.emplace_or_replace<AudioSource>(clipEntity);
-                            as.gain = aj.value("gain", 1.0f);
-                            as.mute = aj.value("mute", false);
-                            as.solo = aj.value("solo", false);
-                        }
-
-                        // v27 — RemotePatch. storeSlot stays -1 here;
-                        // Engine::bindRemotePatchesAfterLoad() rebinds all
-                        // patches against the RemoteControlStore after load.
-                        if (clipJson.contains("remotePatch") &&
-                            clipJson["remotePatch"].is_object()) {
-                            const auto& rj = clipJson["remotePatch"];
-                            auto& rp = registry.emplace_or_replace<RemotePatch>(clipEntity);
-                            rp.patchId        = rj.value("id", std::string{});
-                            rp.armedByDefault = rj.value("armed", false);
-                            rp.storeSlot      = -1;
-                        }
-
-                        // v25 — twirl-down collapsed group paths.
-                        applyCollapsedGroupsJson(registry, clipEntity, clipJson);
-
-                        // Add layer to track
-                        track->layers.push_back(clipEntity);
-
-                        // Trigger media load callback if provided
-                        if (mediaLoadCallback && !clip.filepath.empty()) {
-                            mediaLoadCallback(clipEntity, clip.filepath);
-                        }
+        // Precomps (v33). Their layers only get edited: no media to open.
+        std::optional<PrecompLibrary> scratch;  // validate() has to read them too
+        auto* precomps = projectMgr ? projectMgr->getPrecompLibrary() : nullptr;
+        if (!precomps && dryRun) precomps = &scratch.emplace(registry);
+        if (precomps) {
+            precomps->clear();
+            for (const auto& dj : project.value("precompDefinitions", json::array())) {
+                auto* def = precomps->createDefinition(
+                    dj.value("name", std::string{"Precomp"}), dj.value("width", 1920u),
+                    dj.value("height", 1080u), dj.value("frameRate", 30.0),
+                    dj.value("durationFrames", FrameNumber{1}), dj.value("id", std::string{}));
+                loadTracks(dj.value("tracks", json::array()), *def->timeline, kindReg, nullptr);
+                for (const entt::entity track : def->timeline->getTracks()) {
+                    for (const entt::entity layer : registry.get<TimelineTrack>(track).layers) {
+                        adoptPrecompMember(registry, layer, def->id);
                     }
                 }
             }
+        }
+
+        // Load tracks
+        if (project.contains("tracks")) {
+            loadTracks(project["tracks"], timeline, kindReg, mediaLoadCallback);
         }
 
         // Load mapping surfaces

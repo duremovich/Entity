@@ -1,11 +1,20 @@
 #include "entity/precomp/PrecompLibrary.hpp"
 
+#include "entity/components/Precomp.hpp"
+#include "entity/precomp/PrecompInstancer.hpp"
 #include "entity/timeline/Timeline.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <random>
 
 namespace entity {
+
+PrecompDefinition::PrecompDefinition() = default;
+
+PrecompDefinition::~PrecompDefinition() {
+    if (timeline) timeline->clear();
+}
 
 PrecompLibrary::PrecompLibrary(entt::registry& registry)
     : m_registry(registry) {}
@@ -16,7 +25,8 @@ PrecompDefinition* PrecompLibrary::createDefinition(const std::string& name,
                                                     std::uint32_t canvasWidth,
                                                     std::uint32_t canvasHeight,
                                                     double frameRate,
-                                                    FrameNumber durationFrames) {
+                                                    FrameNumber durationFrames,
+                                                    std::string id) {
     auto def = std::make_unique<PrecompDefinition>();
     def->name         = name;
     def->canvasWidth  = canvasWidth;
@@ -24,13 +34,18 @@ PrecompDefinition* PrecompLibrary::createDefinition(const std::string& name,
     def->frameRate    = (frameRate > 0.0) ? frameRate : 30.0;
     def->durationFrames = (durationFrames >= 0) ? durationFrames : 0;
 
-    do {
-        def->id = generateId();
-    } while (findDefinition(def->id) != nullptr);
+    while (id.empty() || findDefinition(id) != nullptr) id = generateId();
+    def->id = std::move(id);
 
     def->timeline = std::make_unique<Timeline>(m_registry);
     def->timeline->setFrameRate(def->frameRate);
     def->timeline->setDuration(def->timeline->frameToTime(def->durationFrames));
+
+    // Copies, pastes and undone deletes on this timeline.
+    def->timeline->setClipCreatedCallback(
+        [&registry = m_registry, id = def->id](entt::entity layer, const std::string&) {
+            adoptPrecompMember(registry, layer, id);
+        });
 
     m_definitions.push_back(std::move(def));
     PrecompDefinition* created = m_definitions.back().get();
@@ -63,10 +78,39 @@ bool PrecompLibrary::touch(const std::string& id) {
     return true;
 }
 
+PrecompDefinition* PrecompLibrary::find(const std::string& idOrName) {
+    if (auto* def = findDefinition(idOrName)) return def;
+    for (auto& def : m_definitions) {
+        if (def->name == idOrName) return def.get();
+    }
+    return nullptr;
+}
+
+std::unique_ptr<PrecompDefinition> PrecompLibrary::take(const std::string& id) {
+    const auto it = std::find_if(m_definitions.begin(), m_definitions.end(),
+                                 [&](const auto& def) { return def->id == id; });
+    if (it == m_definitions.end()) return nullptr;
+    auto def = std::move(*it);
+    m_definitions.erase(it);
+    return def;
+}
+
+void PrecompLibrary::put(std::unique_ptr<PrecompDefinition> definition) {
+    if (definition) m_definitions.push_back(std::move(definition));
+}
+
+std::size_t PrecompLibrary::instanceCount(const std::string& id) const {
+    std::size_t n = 0;
+    for (auto [e, pre] : m_registry.view<PrecompInstance>().each()) n += pre.definitionId == id;
+    return n;
+}
+
 bool PrecompLibrary::canDelete(const std::string& id) const {
-    // Phase C: replace with an instance-refcount check (v1 rule — a
-    // definition cannot be deleted while instances reference it).
-    return findDefinition(id) != nullptr;
+    return findDefinition(id) != nullptr && instanceCount(id) == 0;
+}
+
+void PrecompLibrary::clear() {
+    m_definitions.clear();
 }
 
 std::string PrecompLibrary::generateId() const {

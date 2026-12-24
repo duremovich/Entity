@@ -259,6 +259,8 @@ target_sources(EntityMediaCore
         # src/timeline/TimeMapping.cpp (to be implemented later)
 
         # Precomp (ADR-0029)
+        src/precomp/PrecompClock.cpp
+        src/precomp/PrecompInstancer.cpp
         src/precomp/PrecompLibrary.cpp
 
         # UI
@@ -336,6 +338,7 @@ target_sources(EntityMediaCore
         # Command System
         src/command/CommandDispatcher.cpp
         src/command/Commands.cpp
+        src/command/PrecompCommands.cpp
 
         # Director (Phase D entry — owns Timeline, ProjectManager,
         # TranscodeManager, CommandDispatcher, AnimationSystem,

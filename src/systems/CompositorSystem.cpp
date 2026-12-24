@@ -92,6 +92,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
             const std::uint32_t slot = ensureGenerativeRenderTarget(gl);
             setLayerSource(gl.entity, slot);
             if (slot == UINT32_MAX) continue;
+            if (gl.kind == bus::GenerativeLayerSnapshot::Kind::Precomp) continue;  // PASS 1.6
 
             m_renderer->beginComposeTarget(slot, /*transparent=*/true);
             // Caller draws into the layer's RT in layer-local NDC; the
@@ -103,6 +104,8 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                     break;
                 case bus::GenerativeLayerSnapshot::Kind::Text:
                     drawTextLayer(gl, 1.0f);
+                    break;
+                case bus::GenerativeLayerSnapshot::Kind::Precomp:
                     break;
                 case bus::GenerativeLayerSnapshot::Kind::Solid:
                     // Flat fill: one fullscreen quad in the layer's own RT.
@@ -133,228 +136,16 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     {
         ZoneScopedN("Compositor::pass1_5_effects");
 
+        // Clips inside precomps first: PASS 1.6 needs them for its picture.
         for (auto& cl : rf.contentLayers) {
-            if (cl.effects.empty()) continue;
+            if (cl.precompTarget != UINT64_MAX) runEffectChain(cl);
+        }
 
-            // Enabled steps in emitted order. New bakes emit enabled-only;
-            // legacy payloads may interleave disabled entries — drop them
-            // and remap effectsOutputIndex accordingly.
-            std::vector<const bus::EffectSnapshot*> steps;
-            std::vector<int> emittedToStep(cl.effects.size(), -1);
-            for (std::size_t i = 0; i < cl.effects.size(); ++i) {
-                if (!cl.effects[i].enabled) continue;
-                emittedToStep[i] = static_cast<int>(steps.size());
-                steps.push_back(&cl.effects[i]);
-            }
-            if (steps.empty()) continue;
+        // PASS 1.6 — draw each precomp instance from its clips.
+        drawPrecomps(rf);
 
-            // Input-not-ready gate: if ANY step consumes the layer source
-            // (input -1 — not just the first; a DAG can route the source
-            // into a later combiner socket) while the source texture
-            // doesn't exist yet, skip the whole chain this frame. Running
-            // it would substitute the black fallback for the source and
-            // flash wrong content on clip start/seek; skipping lets PASS 2
-            // fall back exactly like the no-effects path. Legacy payloads
-            // (empty inputs) imply the first step reads the source.
-            if (cl.sourceSlot < 0) {
-                bool consumesSource = false;
-                for (const auto* fx : steps) {
-                    if (fx->inputs.empty()) {
-                        if (fx->inputCount > 0 && fx == steps.front()) {
-                            consumesSource = true;  // legacy linear head
-                            break;
-                        }
-                        continue;
-                    }
-                    for (std::int32_t in : fx->inputs) {
-                        if (in == -1) { consumesSource = true; break; }
-                    }
-                    if (consumesSource) break;
-                }
-                if (consumesSource) continue;
-            }
-
-            // Size effect RTs from the layer's source content dims (clip
-            // media size / generative render size) so effects run in
-            // content space before the UV transform. 0 = unknown →
-            // 1920x1080 fallback; 4096 ceiling bounds pool pressure.
-            const std::uint32_t rtW =
-                std::clamp(cl.sourceWidth  ? cl.sourceWidth  : 1920u, 16u, 4096u);
-            const std::uint32_t rtH =
-                std::clamp(cl.sourceHeight ? cl.sourceHeight : 1080u, 16u, 4096u);
-
-            const int stepCount = static_cast<int>(steps.size());
-
-            // Output step: remap the emitted-index outputIndex; -1 or
-            // unmapped (legacy / disabled output node) = last step.
-            int outputStep = stepCount - 1;
-            if (cl.effectsOutputIndex >= 0 &&
-                cl.effectsOutputIndex < static_cast<int>(emittedToStep.size()) &&
-                emittedToStep[static_cast<std::size_t>(cl.effectsOutputIndex)] >= 0) {
-                outputStep = emittedToStep[static_cast<std::size_t>(cl.effectsOutputIndex)];
-            }
-
-            // Per-step resolved inputs (every texture socket, up to 4).
-            // Legacy payloads (empty inputs) = linear prev-feeds-next.
-            constexpr int kMaxEffectInputs = 4;
-            auto inputsOf = [&](int stepIdx, int (&out)[kMaxEffectInputs]) -> int {
-                const auto& fx = *steps[static_cast<std::size_t>(stepIdx)];
-                const int nIn = std::min<int>(fx.inputCount, kMaxEffectInputs);
-                for (int s = 0; s < nIn; ++s) {
-                    int resolved = -2;
-                    if (s < static_cast<int>(fx.inputs.size())) {
-                        // Wire indices address the emitted vector — remap.
-                        const std::int32_t in = fx.inputs[static_cast<std::size_t>(s)];
-                        if (in < 0) {
-                            resolved = static_cast<int>(in);
-                        } else if (in < static_cast<std::int32_t>(emittedToStep.size())) {
-                            resolved = emittedToStep[static_cast<std::size_t>(in)];
-                        }
-                    } else if (s == 0 && fx.inputs.empty()) {
-                        resolved = stepIdx == 0 ? -1 : stepIdx - 1;  // legacy linear
-                    }
-                    out[s] = resolved;
-                }
-                return nIn;
-            };
-
-            // Liveness: last step index that reads each step's output —
-            // across every input socket, not just the first.
-            std::vector<int> lastUse(static_cast<std::size_t>(stepCount), -1);
-            for (int i = 0; i < stepCount; ++i) {
-                int ins[kMaxEffectInputs];
-                const int n = inputsOf(i, ins);
-                for (int s = 0; s < n; ++s) {
-                    if (ins[s] >= 0) lastUse[static_cast<std::size_t>(ins[s])] = i;
-                }
-            }
-            lastUse[static_cast<std::size_t>(outputStep)] = stepCount;  // held past the loop
-
-            // Compose sources (generative/solid RTs) were written by PASS 1
-            // THIS frame — sample the write sub, not the one-frame-old
-            // stable sub.
-            TextureRef sourceRef =
-                (cl.sourceSlot < 0) ? TextureRef::invalid()
-                : (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video)
-                    ? TextureRef::video(static_cast<std::uint32_t>(cl.sourceSlot),
-                                        cl.sourceGeneration)  // #90 draw guard
-                    : TextureRef::composeWrite(static_cast<std::uint32_t>(cl.sourceSlot));
-
-            // Effects expect premultiplied kLayerColorSpace input. Generative
-            // targets already are; a video texture may be YCoCg (HAP Q),
-            // display-encoded (PNG) or straight-alpha (HAP Alpha), so decode
-            // it into a scratch target first. Plain video skips this pass.
-            std::uint32_t decodedSource = UINT32_MAX;
-            if (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video &&
-                cl.sourceSlot >= 0 && m_playbackPresenter) {
-                bool readsSource = false;
-                for (int i = 0; i < stepCount && !readsSource; ++i) {
-                    int ins[kMaxEffectInputs];
-                    const int n = inputsOf(i, ins);
-                    for (int s = 0; s < n; ++s) readsSource |= (ins[s] == -1);
-                }
-                const auto& d = m_playbackPresenter->displayState(
-                    static_cast<entt::entity>(cl.entity));
-                const bool needsDecode =
-                    d.colorSpace != TextureColorSpace::Linear || !d.premultiplied ||
-                    (!d.ocioColorSpace.empty() && d.ocioColorSpace != kLayerColorSpace);
-                if (readsSource && needsDecode) {
-                    decodedSource = m_targets.acquireScratch(rtW, rtH);
-                    if (decodedSource == UINT32_MAX) continue;  // PASS 2 draws the raw source
-                    QuadSource src;
-                    src.colorSpace     = d.colorSpace;
-                    src.ocioColorSpace = d.ocioColorSpace;
-                    src.premultiplied  = d.premultiplied;
-                    src.target         = QuadSource::Target::Layer;
-                    m_renderer->beginComposeTarget(decodedSource, /*transparent=*/true);
-                    const bool drew = m_renderer->drawTexturedQuad(
-                        sourceRef, glm::mat4(1.0f), 1.0f, BlendMode::Normal, src);
-                    m_renderer->endComposeTarget();
-                    if (!drew) {
-                        m_targets.releaseScratch(decodedSource);
-                        continue;
-                    }
-                    sourceRef = TextureRef::composeWrite(decodedSource);
-                }
-            }
-
-            std::vector<std::uint32_t> results(
-                static_cast<std::size_t>(stepCount), UINT32_MAX);
-            bool aborted = false;
-            for (int i = 0; i < stepCount && !aborted; ++i) {
-                const auto& fx = *steps[static_cast<std::size_t>(i)];
-
-                int ins[kMaxEffectInputs];
-                const int nIn = inputsOf(i, ins);
-                TextureRef inputRefs[kMaxEffectInputs] = {
-                    TextureRef::invalid(), TextureRef::invalid(),
-                    TextureRef::invalid(), TextureRef::invalid()};
-                for (int s = 0; s < nIn; ++s) {
-                    if (ins[s] == -1) {
-                        inputRefs[s] = sourceRef;
-                    } else if (ins[s] >= 0 &&
-                               results[static_cast<std::size_t>(ins[s])] != UINT32_MAX) {
-                        // Intra-frame chain read — MUST be the write sub.
-                        // The stable sub is last frame's content, and a
-                        // scratch slot reused within this frame would hand
-                        // us a different node's output entirely.
-                        inputRefs[s] = TextureRef::composeWrite(
-                            results[static_cast<std::size_t>(ins[s])]);
-                    }
-                    // -2 (generator / unconnected) stays invalid — the
-                    // renderer binds the black fallback.
-                }
-
-                const std::uint32_t out = m_targets.acquireScratch(rtW, rtH);
-                if (out == UINT32_MAX) {
-                    // Pool exhausted — abandon this layer's chain; PASS 2
-                    // falls back to the raw source.
-                    aborted = true;
-                    break;
-                }
-                results[static_cast<std::size_t>(i)] = out;
-
-                m_renderer->beginComposeTarget(out, /*transparent=*/true);
-                const bool drew = m_renderer->drawEffectPass(
-                    inputRefs,
-                    static_cast<std::size_t>(std::max(nIn, 1)),
-                    fx.kindIdHash,
-                    fx.paramBlob.data(),
-                    fx.paramBlob.size(),
-                    rtW, rtH);
-                m_renderer->endComposeTarget();
-                if (!drew) {
-                    // The pass skipped (input mid-recreate under the #90
-                    // generation guard, PSO missing/failed) and the
-                    // scratch RT holds only its clear. Publishing it
-                    // would hard-cut the layer to black — abort instead
-                    // so PASS 2 falls back to the raw source this frame.
-                    aborted = true;
-                    break;
-                }
-
-                // Recycle intermediates whose last consumer just ran (the
-                // output step's lastUse is past the loop, so it survives).
-                for (int j = 0; j <= i; ++j) {
-                    if (lastUse[static_cast<std::size_t>(j)] == i &&
-                        results[static_cast<std::size_t>(j)] != UINT32_MAX) {
-                        m_targets.releaseScratch(results[static_cast<std::size_t>(j)]);
-                    }
-                }
-            }
-
-            if (decodedSource != UINT32_MAX) m_targets.releaseScratch(decodedSource);
-
-            if (!aborted &&
-                results[static_cast<std::size_t>(outputStep)] != UINT32_MAX) {
-                cl.postEffectsSlot = static_cast<std::int32_t>(
-                    results[static_cast<std::size_t>(outputStep)]);
-            } else {
-                // Free anything acquired before the abort.
-                for (std::uint32_t slot : results) {
-                    if (slot != UINT32_MAX) m_targets.releaseScratch(slot);
-                }
-            }
+        for (auto& cl : rf.contentLayers) {
+            if (cl.precompTarget == UINT64_MAX) runEffectChain(cl);
         }
 
         [[maybe_unused]] const auto poolSize =
@@ -394,6 +185,7 @@ void CompositorSystem::update(bus::RenderFrame& rf,
             // alias) is honored as a one-route fallback for any payload
             // that predates ADR-0021's route list.
             for (const auto& cl : rf.contentLayers) {
+                if (cl.precompTarget != UINT64_MAX) continue;  // drawn in PASS 1.6
                 static constexpr bus::ContentLayerRoute kAliasRoute{
                     UINT64_MAX, {0.0f, 0.0f, 1.0f, 1.0f}};
                 std::array<const bus::ContentLayerRoute*, 8> matchedRoutes{};
@@ -411,101 +203,357 @@ void CompositorSystem::update(bus::RenderFrame& rf,
                 }
                 if (matchedCount == 0) continue;
 
-                const float drawOpacity = cl.opacity * cl.sectionFadeMultiplier;
-                if (drawOpacity <= 0.0f) continue;
-
-                glm::mat4 transformMatrix;
-                std::memcpy(glm::value_ptr(transformMatrix),
-                            cl.transformMatrix.data(),
-                            sizeof(float) * 16);
-
-                // Bind the right texture pool by source kind. Bad / unready
-                // slots produce TextureRef::invalid() → drawTexturedQuad
-                // drops the call silently. Fall back to a tinted colored
-                // quad only for the Video kind (clip-decode underrun feedback);
-                // an unallocated Compose slot just means PASS 1 hasn't
-                // produced output yet for that layer, so we skip rather
-                // than flash a debug color over the screen.
-                TextureRef tex = TextureRef::invalid();
-                QuadSource source;  // defaults fit every compose-target source
-                // If PASS 1.5 produced a post-effects RT, PASS 2 reads
-                // from it (always Compose, linear) — via the write sub,
-                // since the chain rendered it THIS frame and scratch slots
-                // recycle across frames. Otherwise fall back to the
-                // layer's source slot resolved by sourceKind.
-                if (cl.postEffectsSlot >= 0) {
-                    tex = TextureRef::composeWrite(
-                        static_cast<uint32_t>(cl.postEffectsSlot));
-                } else if (cl.sourceSlot >= 0) {
-                    switch (cl.sourceKind) {
-                        case bus::ContentLayerSnapshot::SourceKind::Video:
-                            tex = m_renderer->getVideoTexture(
-                                static_cast<uint32_t>(cl.sourceSlot));
-                            // #90 F1: getVideoTexture returns a skip-generation
-                            // ref; stamp the snapshot's captured generation so
-                            // resolveTextureHandle rejects the draw if the slot
-                            // was freed + reassigned since the bake (the common
-                            // no-effects clip path — without this, only the
-                            // effect-chain input at PASS 1.5 was guarded).
-                            tex.generation = cl.sourceGeneration;
-                            if (m_playbackPresenter) {
-                                const auto& d = m_playbackPresenter->displayState(
-                                    static_cast<entt::entity>(cl.entity));
-                                source.colorSpace     = d.colorSpace;
-                                source.ocioColorSpace = d.ocioColorSpace;
-                                source.premultiplied  = d.premultiplied;
-                            }
-                            break;
-                        case bus::ContentLayerSnapshot::SourceKind::Compose:
-                            // Drawn in PASS 1 of this tick.
-                            if (cl.sourceSlot >= 0) {
-                                tex = TextureRef::composeWrite(
-                                    static_cast<uint32_t>(cl.sourceSlot));
-                            }
-                            // Generative RT is written in linear-light, no OCIO.
-                            break;
-                    }
+                std::array<glm::vec4, 8> crops{};
+                for (size_t mi = 0; mi < matchedCount; ++mi) {
+                    const auto& uv = matchedRoutes[mi]->uvRect;
+                    crops[mi] = {uv[0], uv[1], uv[2], uv[3]};
                 }
-
-                if (tex.valid()) {
-                    // ADR-0021 M3: emit one draw per matched route. The
-                    // texture, transform, opacity, blend, and OCIO are
-                    // layer-wide; only `uvRect` differs per route. For
-                    // Direct mode there's exactly one matched route with
-                    // identity uvRect — pixel-identical to pre-M3 behavior.
-                    // For Tiled, each route's uvRect crops the source to a
-                    // different sub-region of the same screen.
-                    for (size_t mi = 0; mi < matchedCount; ++mi) {
-                        const auto* r = matchedRoutes[mi];
-                        const glm::vec4 uvRect{r->uvRect[0], r->uvRect[1],
-                                                r->uvRect[2], r->uvRect[3]};
-                        m_renderer->drawTexturedQuad(tex, transformMatrix, drawOpacity,
-                                                     static_cast<BlendMode>(cl.blendMode),
-                                                     source, uvRect);
-                    }
-                    continue;
-                }
-
-                if (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video) {
-                    // Fallback colored quad for video slots not yet uploaded —
-                    // gives the user *something* to see while the decoder warms.
-                    // Fallback ignores uvRect — it's a debug-color placeholder.
-                    const uint32_t entityId = static_cast<uint32_t>(cl.entity);
-                    glm::vec4 color(
-                        ((entityId * 137) % 256) / 255.0f,
-                        ((entityId * 211) % 256) / 255.0f,
-                        ((entityId * 97)  % 256) / 255.0f,
-                        1.0f
-                    );
-                    m_renderer->drawColoredQuad(transformMatrix, color, drawOpacity);
-                }
-                // Compose-source with no texture = PASS 1 hasn't rendered
-                // this frame yet (RT allocation pending the R2D ack). Skip.
+                drawLayer(cl, {crops.data(), matchedCount}, QuadSource::Target::Screen);
             }
 
             m_renderer->endComposeTarget();
         }
     }
+}
+
+// Runs a layer's effects and leaves the result in cl.postEffectsSlot.
+void CompositorSystem::runEffectChain(bus::ContentLayerSnapshot& cl) {
+    if (cl.effects.empty()) return;
+
+    // Enabled steps in emitted order. New bakes emit enabled-only;
+    // legacy payloads may interleave disabled entries — drop them
+    // and remap effectsOutputIndex accordingly.
+    std::vector<const bus::EffectSnapshot*> steps;
+    std::vector<int> emittedToStep(cl.effects.size(), -1);
+    for (std::size_t i = 0; i < cl.effects.size(); ++i) {
+        if (!cl.effects[i].enabled) continue;
+        emittedToStep[i] = static_cast<int>(steps.size());
+        steps.push_back(&cl.effects[i]);
+    }
+    if (steps.empty()) return;
+
+    // Input-not-ready gate: if ANY step consumes the layer source
+    // (input -1 — not just the first; a DAG can route the source
+    // into a later combiner socket) while the source texture
+    // doesn't exist yet, skip the whole chain this frame. Running
+    // it would substitute the black fallback for the source and
+    // flash wrong content on clip start/seek; skipping lets PASS 2
+    // fall back exactly like the no-effects path. Legacy payloads
+    // (empty inputs) imply the first step reads the source.
+    if (cl.sourceSlot < 0) {
+        bool consumesSource = false;
+        for (const auto* fx : steps) {
+            if (fx->inputs.empty()) {
+                if (fx->inputCount > 0 && fx == steps.front()) {
+                    consumesSource = true;  // legacy linear head
+                    break;
+                }
+                continue;
+            }
+            for (std::int32_t in : fx->inputs) {
+                if (in == -1) { consumesSource = true; break; }
+            }
+            if (consumesSource) break;
+        }
+        if (consumesSource) return;
+    }
+
+    // Size effect RTs from the layer's source content dims (clip
+    // media size / generative render size) so effects run in
+    // content space before the UV transform. 0 = unknown →
+    // 1920x1080 fallback; 4096 ceiling bounds pool pressure.
+    const std::uint32_t rtW =
+        std::clamp(cl.sourceWidth  ? cl.sourceWidth  : 1920u, 16u, 4096u);
+    const std::uint32_t rtH =
+        std::clamp(cl.sourceHeight ? cl.sourceHeight : 1080u, 16u, 4096u);
+
+    const int stepCount = static_cast<int>(steps.size());
+
+    // Output step: remap the emitted-index outputIndex; -1 or
+    // unmapped (legacy / disabled output node) = last step.
+    int outputStep = stepCount - 1;
+    if (cl.effectsOutputIndex >= 0 &&
+        cl.effectsOutputIndex < static_cast<int>(emittedToStep.size()) &&
+        emittedToStep[static_cast<std::size_t>(cl.effectsOutputIndex)] >= 0) {
+        outputStep = emittedToStep[static_cast<std::size_t>(cl.effectsOutputIndex)];
+    }
+
+    // Per-step resolved inputs (every texture socket, up to 4).
+    // Legacy payloads (empty inputs) = linear prev-feeds-next.
+    constexpr int kMaxEffectInputs = 4;
+    auto inputsOf = [&](int stepIdx, int (&out)[kMaxEffectInputs]) -> int {
+        const auto& fx = *steps[static_cast<std::size_t>(stepIdx)];
+        const int nIn = std::min<int>(fx.inputCount, kMaxEffectInputs);
+        for (int s = 0; s < nIn; ++s) {
+            int resolved = -2;
+            if (s < static_cast<int>(fx.inputs.size())) {
+                // Wire indices address the emitted vector — remap.
+                const std::int32_t in = fx.inputs[static_cast<std::size_t>(s)];
+                if (in < 0) {
+                    resolved = static_cast<int>(in);
+                } else if (in < static_cast<std::int32_t>(emittedToStep.size())) {
+                    resolved = emittedToStep[static_cast<std::size_t>(in)];
+                }
+            } else if (s == 0 && fx.inputs.empty()) {
+                resolved = stepIdx == 0 ? -1 : stepIdx - 1;  // legacy linear
+            }
+            out[s] = resolved;
+        }
+        return nIn;
+    };
+
+    // Liveness: last step index that reads each step's output —
+    // across every input socket, not just the first.
+    std::vector<int> lastUse(static_cast<std::size_t>(stepCount), -1);
+    for (int i = 0; i < stepCount; ++i) {
+        int ins[kMaxEffectInputs];
+        const int n = inputsOf(i, ins);
+        for (int s = 0; s < n; ++s) {
+            if (ins[s] >= 0) lastUse[static_cast<std::size_t>(ins[s])] = i;
+        }
+    }
+    lastUse[static_cast<std::size_t>(outputStep)] = stepCount;  // held past the loop
+
+    // Compose sources (generative/solid RTs) were written by PASS 1
+    // THIS frame — sample the write sub, not the one-frame-old
+    // stable sub.
+    TextureRef sourceRef =
+        (cl.sourceSlot < 0) ? TextureRef::invalid()
+        : (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video)
+            ? TextureRef::video(static_cast<std::uint32_t>(cl.sourceSlot),
+                                cl.sourceGeneration)  // #90 draw guard
+            : TextureRef::composeWrite(static_cast<std::uint32_t>(cl.sourceSlot));
+
+    // Effects expect premultiplied kLayerColorSpace input. Generative
+    // targets already are; a video texture may be YCoCg (HAP Q),
+    // display-encoded (PNG) or straight-alpha (HAP Alpha), so decode
+    // it into a scratch target first. Plain video skips this pass.
+    std::uint32_t decodedSource = UINT32_MAX;
+    if (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video &&
+        cl.sourceSlot >= 0 && m_playbackPresenter) {
+        bool readsSource = false;
+        for (int i = 0; i < stepCount && !readsSource; ++i) {
+            int ins[kMaxEffectInputs];
+            const int n = inputsOf(i, ins);
+            for (int s = 0; s < n; ++s) readsSource |= (ins[s] == -1);
+        }
+        const auto& d = m_playbackPresenter->displayState(
+            static_cast<entt::entity>(cl.entity));
+        const bool needsDecode =
+            d.colorSpace != TextureColorSpace::Linear || !d.premultiplied ||
+            (!d.ocioColorSpace.empty() && d.ocioColorSpace != kLayerColorSpace);
+        if (readsSource && needsDecode) {
+            decodedSource = m_targets.acquireScratch(rtW, rtH);
+            if (decodedSource == UINT32_MAX) return;  // PASS 2 draws the raw source
+            QuadSource src;
+            src.colorSpace     = d.colorSpace;
+            src.ocioColorSpace = d.ocioColorSpace;
+            src.premultiplied  = d.premultiplied;
+            src.target         = QuadSource::Target::Layer;
+            m_renderer->beginComposeTarget(decodedSource, /*transparent=*/true);
+            const bool drew = m_renderer->drawTexturedQuad(
+                sourceRef, glm::mat4(1.0f), 1.0f, BlendMode::Normal, src);
+            m_renderer->endComposeTarget();
+            if (!drew) {
+                m_targets.releaseScratch(decodedSource);
+                return;
+            }
+            sourceRef = TextureRef::composeWrite(decodedSource);
+        }
+    }
+
+    std::vector<std::uint32_t> results(
+        static_cast<std::size_t>(stepCount), UINT32_MAX);
+    bool aborted = false;
+    for (int i = 0; i < stepCount && !aborted; ++i) {
+        const auto& fx = *steps[static_cast<std::size_t>(i)];
+
+        int ins[kMaxEffectInputs];
+        const int nIn = inputsOf(i, ins);
+        TextureRef inputRefs[kMaxEffectInputs] = {
+            TextureRef::invalid(), TextureRef::invalid(),
+            TextureRef::invalid(), TextureRef::invalid()};
+        for (int s = 0; s < nIn; ++s) {
+            if (ins[s] == -1) {
+                inputRefs[s] = sourceRef;
+            } else if (ins[s] >= 0 &&
+                       results[static_cast<std::size_t>(ins[s])] != UINT32_MAX) {
+                // Intra-frame chain read — MUST be the write sub.
+                // The stable sub is last frame's content, and a
+                // scratch slot reused within this frame would hand
+                // us a different node's output entirely.
+                inputRefs[s] = TextureRef::composeWrite(
+                    results[static_cast<std::size_t>(ins[s])]);
+            }
+            // -2 (generator / unconnected) stays invalid — the
+            // renderer binds the black fallback.
+        }
+
+        const std::uint32_t out = m_targets.acquireScratch(rtW, rtH);
+        if (out == UINT32_MAX) {
+            // Pool exhausted — abandon this layer's chain; PASS 2
+            // falls back to the raw source.
+            aborted = true;
+            break;
+        }
+        results[static_cast<std::size_t>(i)] = out;
+
+        m_renderer->beginComposeTarget(out, /*transparent=*/true);
+        const bool drew = m_renderer->drawEffectPass(
+            inputRefs,
+            static_cast<std::size_t>(std::max(nIn, 1)),
+            fx.kindIdHash,
+            fx.paramBlob.data(),
+            fx.paramBlob.size(),
+            rtW, rtH);
+        m_renderer->endComposeTarget();
+        if (!drew) {
+            // The pass skipped (input mid-recreate under the #90
+            // generation guard, PSO missing/failed) and the
+            // scratch RT holds only its clear. Publishing it
+            // would hard-cut the layer to black — abort instead
+            // so PASS 2 falls back to the raw source this frame.
+            aborted = true;
+            break;
+        }
+
+        // Recycle intermediates whose last consumer just ran (the
+        // output step's lastUse is past the loop, so it survives).
+        for (int j = 0; j <= i; ++j) {
+            if (lastUse[static_cast<std::size_t>(j)] == i &&
+                results[static_cast<std::size_t>(j)] != UINT32_MAX) {
+                m_targets.releaseScratch(results[static_cast<std::size_t>(j)]);
+            }
+        }
+    }
+
+    if (decodedSource != UINT32_MAX) m_targets.releaseScratch(decodedSource);
+
+    if (!aborted &&
+        results[static_cast<std::size_t>(outputStep)] != UINT32_MAX) {
+        cl.postEffectsSlot = static_cast<std::int32_t>(
+            results[static_cast<std::size_t>(outputStep)]);
+    } else {
+        // Free anything acquired before the abort.
+        for (std::uint32_t slot : results) {
+            if (slot != UINT32_MAX) m_targets.releaseScratch(slot);
+        }
+    }
+}
+
+void CompositorSystem::drawPrecomps(bus::RenderFrame& rf) {
+    ZoneScopedN("Compositor::pass1_6_precomps");
+    for (const auto& instance : rf.contentLayers) {
+        if (instance.sourceSlot < 0 ||
+            std::none_of(rf.generativeLayers.begin(), rf.generativeLayers.end(),
+                         [&](const bus::GenerativeLayerSnapshot& gl) {
+                             return gl.entity == instance.entity &&
+                                    gl.kind == bus::GenerativeLayerSnapshot::Kind::Precomp;
+                         })) {
+            continue;
+        }
+        m_renderer->beginComposeTarget(static_cast<std::uint32_t>(instance.sourceSlot),
+                                       /*transparent=*/true);
+        for (const auto& cl : rf.contentLayers) {  // sorted by zOrder
+            if (cl.precompTarget != instance.entity) continue;
+            static constexpr glm::vec4 kWhole{0.0f, 0.0f, 1.0f, 1.0f};
+            drawLayer(cl, {&kWhole, 1}, QuadSource::Target::Layer);
+        }
+        m_renderer->endComposeTarget();
+    }
+}
+
+// Draws a layer into the current target, once per crop of its picture.
+void CompositorSystem::drawLayer(const bus::ContentLayerSnapshot& cl,
+                                 std::span<const glm::vec4> crops, QuadSource::Target target) {
+    const float drawOpacity = cl.opacity * cl.sectionFadeMultiplier;
+    if (drawOpacity <= 0.0f) return;
+
+    glm::mat4 transformMatrix;
+    std::memcpy(glm::value_ptr(transformMatrix),
+                cl.transformMatrix.data(),
+                sizeof(float) * 16);
+
+    // Bind the right texture pool by source kind. Bad / unready
+    // slots produce TextureRef::invalid() → drawTexturedQuad
+    // drops the call silently. Fall back to a tinted colored
+    // quad only for the Video kind (clip-decode underrun feedback);
+    // an unallocated Compose slot just means PASS 1 hasn't
+    // produced output yet for that layer, so we skip rather
+    // than flash a debug color over the screen.
+    TextureRef tex = TextureRef::invalid();
+    QuadSource source;  // defaults fit every compose-target source
+    source.target = target;
+    // If PASS 1.5 produced a post-effects RT, PASS 2 reads
+    // from it (always Compose, linear) — via the write sub,
+    // since the chain rendered it THIS frame and scratch slots
+    // recycle across frames. Otherwise fall back to the
+    // layer's source slot resolved by sourceKind.
+    if (cl.postEffectsSlot >= 0) {
+        tex = TextureRef::composeWrite(
+            static_cast<uint32_t>(cl.postEffectsSlot));
+    } else if (cl.sourceSlot >= 0) {
+        switch (cl.sourceKind) {
+            case bus::ContentLayerSnapshot::SourceKind::Video:
+                tex = m_renderer->getVideoTexture(
+                    static_cast<uint32_t>(cl.sourceSlot));
+                // #90 F1: getVideoTexture returns a skip-generation
+                // ref; stamp the snapshot's captured generation so
+                // resolveTextureHandle rejects the draw if the slot
+                // was freed + reassigned since the bake (the common
+                // no-effects clip path — without this, only the
+                // effect-chain input at PASS 1.5 was guarded).
+                tex.generation = cl.sourceGeneration;
+                if (m_playbackPresenter) {
+                    const auto& d = m_playbackPresenter->displayState(
+                        static_cast<entt::entity>(cl.entity));
+                    source.colorSpace     = d.colorSpace;
+                    source.ocioColorSpace = d.ocioColorSpace;
+                    source.premultiplied  = d.premultiplied;
+                }
+                break;
+            case bus::ContentLayerSnapshot::SourceKind::Compose:
+                // Drawn in PASS 1 of this tick.
+                if (cl.sourceSlot >= 0) {
+                    tex = TextureRef::composeWrite(
+                        static_cast<uint32_t>(cl.sourceSlot));
+                }
+                // Generative RT is written in linear-light, no OCIO.
+                break;
+        }
+    }
+
+    if (tex.valid()) {
+        // ADR-0021 M3: emit one draw per matched route. The
+        // texture, transform, opacity, blend, and OCIO are
+        // layer-wide; only `uvRect` differs per route. For
+        // Direct mode there's exactly one matched route with
+        // identity uvRect — pixel-identical to pre-M3 behavior.
+        // For Tiled, each route's uvRect crops the source to a
+        // different sub-region of the same screen.
+        for (const glm::vec4& uvRect : crops) {
+            m_renderer->drawTexturedQuad(tex, transformMatrix, drawOpacity,
+                                         static_cast<BlendMode>(cl.blendMode),
+                                         source, uvRect);
+        }
+        return;
+    }
+
+    if (cl.sourceKind == bus::ContentLayerSnapshot::SourceKind::Video) {
+        // Fallback colored quad for video slots not yet uploaded —
+        // gives the user *something* to see while the decoder warms.
+        // Fallback ignores uvRect — it's a debug-color placeholder.
+        const uint32_t entityId = static_cast<uint32_t>(cl.entity);
+        glm::vec4 color(
+            ((entityId * 137) % 256) / 255.0f,
+            ((entityId * 211) % 256) / 255.0f,
+            ((entityId * 97)  % 256) / 255.0f,
+            1.0f
+        );
+        m_renderer->drawColoredQuad(transformMatrix, color, drawOpacity);
+    }
+    // Compose-source with no texture = PASS 1 hasn't rendered
+    // this frame yet (RT allocation pending the R2D ack). Skip.
 }
 
 void CompositorSystem::drawMuncherPlayfield(const bus::GenerativeLayerSnapshot& gl,

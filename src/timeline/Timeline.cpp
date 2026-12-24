@@ -499,8 +499,8 @@ entt::entity Timeline::splitClip(entt::entity layer, FrameNumber splitFrame) {
         return entt::null;
     }
     // A signal layer fires when the playhead enters it, so two halves would
-    // fire twice. A precomp instance has its own trim to split (ADR-0029).
-    if (m_registry.any_of<SignalLayer, PrecompInstance>(layer)) {
+    // fire twice.
+    if (m_registry.all_of<SignalLayer>(layer)) {
         std::cout << "[Timeline] splitClip: this kind of layer can't be split" << std::endl;
         return entt::null;
     }
@@ -519,6 +519,7 @@ entt::entity Timeline::splitClip(entt::entity layer, FrameNumber splitFrame) {
     if (Clip* clip = right.get<Clip>()) {
         trimClipFront(*clip, offset, m_frameRate);
     }
+    if (auto* pre = right.get<PrecompInstance>()) pre->leadFrames += offset;
 
     // Divide the keyframes: the left halves go back on the live layer.
     if (AnimatedProperties* props = right.get<AnimatedProperties>()) {
@@ -880,6 +881,10 @@ Timeline::RippleDeleteResult Timeline::rippleDeleteTime(FrameNumber rangeStart, 
                     oldLead       = clip->leadFrames;
                     trimClipFront(*clip, rangeEnd - startF, m_frameRate);
                 }
+            } else if (auto* pre = m_registry.try_get<PrecompInstance>(e)) {
+                oldMediaStart = pre->innerStartFrame;  // unchanged
+                oldLead       = pre->leadFrames;
+                pre->leadFrames += rangeEnd - startF;
             }
             result.resized.push_back({e, startF, p.duration, oldMediaStart, oldLead});
             writeRipplePlacement(m_registry, e, rangeStart, endF - rangeEnd);
@@ -1023,6 +1028,8 @@ void Timeline::undoRippleDeleteTime(RippleDeleteResult& record) {
             if (auto* clip = m_registry.try_get<Clip>(rr.entity)) {
                 clip->mediaStartFrame = rr.oldMediaStartFrame;
                 clip->leadFrames      = rr.oldLeadFrames;
+            } else if (auto* pre = m_registry.try_get<PrecompInstance>(rr.entity)) {
+                pre->leadFrames = rr.oldLeadFrames;
             }
         }
     }

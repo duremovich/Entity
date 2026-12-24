@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include "System.hpp"
 #include "entity/core/Types.hpp"
 #include <entt/entt.hpp>
@@ -41,6 +43,13 @@ public:
 
     void initialize(entt::registry& registry) override;
     void update(entt::registry& registry, float deltaTime) override;
+
+    /** The precomp whose tab is open, and its playhead: its layers show the values
+     *  they have there. Only for editing; what plays is worked out per instance. */
+    void setOpenPrecomp(std::string id, FrameNumber frame) {
+        m_openPrecomp = std::move(id);
+        m_openPrecompFrame = frame;
+    }
     void shutdown(entt::registry& registry) override;
     const char* getName() const override { return "AnimationSystem"; }
 
@@ -51,6 +60,8 @@ public:
 
 private:
     Timeline* m_timeline{nullptr};
+    std::string m_openPrecomp;
+    FrameNumber m_openPrecompFrame{0};
     effects::EffectKindRegistry* m_effectKindRegistry{nullptr};
     bool m_debugLogging{false};
 };

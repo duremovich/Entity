@@ -1,5 +1,8 @@
 #include "entity/core/PathUtf8.hpp"
 #include "entity/ui/MediaBinWindow.hpp"
+#include "entity/command/CommandDispatcher.hpp"
+#include "entity/command/PrecompCommands.hpp"
+#include "entity/precomp/PrecompLibrary.hpp"
 #include "entity/core/Engine.hpp"
 #include "entity/color/OcioManager.hpp"
 #include "entity/media/Decoder.hpp"
@@ -519,6 +522,52 @@ void MediaBinWindow::renderPendingDuplicateModal() {
     }
 }
 
+// Drag one to the main timeline; double-click to edit it (ADR-0029).
+void MediaBinWindow::renderPrecomps() {
+    auto* library    = m_engine->getPrecompLibrary();
+    auto* dispatcher = m_engine->getCommandDispatcher();
+    if (!library || !dispatcher || !ImGui::CollapsingHeader("Precomps")) return;
+
+    if (ImGui::Button("New Precomp")) {
+        PrecompSettings s;
+        s.name           = "Precomp " + std::to_string(library->count() + 1);
+        s.frameRate      = m_engine->getTimeline()->getFrameRate();
+        s.durationFrames = static_cast<FrameNumber>(s.frameRate * 10.0);
+        dispatcher->enqueue(std::make_unique<CreatePrecompDefinitionCommand>(std::move(s)));
+    }
+    for (const auto& def : library->definitions()) {
+        ImGui::PushID(def->id.c_str());
+        const std::size_t uses = library->instanceCount(def->id);
+        ImGui::Selectable((def->name + "###precomp").c_str(), m_engine->openPrecomp() == def->id,
+                          ImGuiSelectableFlags_AllowDoubleClick);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%u x %u, %.5g fps, %lld frames. Used %zu time%s.\n"
+                              "Double-click to edit, drag to the timeline to use.",
+                              def->canvasWidth, def->canvasHeight, def->frameRate,
+                              static_cast<long long>(def->durationFrames), uses,
+                              uses == 1 ? "" : "s");
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                m_engine->openPrecompTab(def->id);
+            }
+        }
+        if (ImGui::BeginDragDropSource()) {
+            ImGui::SetDragDropPayload("PRECOMP", def->id.c_str(), def->id.size() + 1);
+            ImGui::Text("Drag to Timeline: %s", def->name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        if (ImGui::BeginPopupContextItem("PrecompMenu")) {
+            if (ImGui::MenuItem("Open")) m_engine->openPrecompTab(def->id);
+            if (ImGui::MenuItem("Delete", nullptr, false, uses == 0)) {
+                dispatcher->enqueue(std::make_unique<DeletePrecompDefinitionCommand>(def->id));
+            }
+            if (uses != 0) ImGui::TextDisabled("In use on the timeline");
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+}
+
 void MediaBinWindow::render() {
     const auto& mediaFiles = m_engine->getLoadedMediaFiles();
     TranscodeManager* tmgr = m_engine->getTranscodeManager();
@@ -571,6 +620,8 @@ void MediaBinWindow::render() {
 
     // --- File-already-exists prompt (Copy-mode collisions) ----------------
     renderPendingDuplicateModal();
+
+    renderPrecomps();
 
     if (mediaFiles.empty()) {
         ImGui::TextDisabled("No media loaded");

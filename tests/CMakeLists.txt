@@ -58,6 +58,7 @@ add_executable(EntityMediaTests
     unit/PlaybackTimeAuthorityTests.cpp
     unit/CatalogClipMathTests.cpp
     unit/PrecompMathTests.cpp
+    unit/PrecompInstancingTests.cpp
     unit/OAShowSideReevalTests.cpp
     unit/DirectorRendererRoundtripTests.cpp
     unit/AssetIdTests.cpp
@@ -205,6 +206,17 @@ entity_add_integration_test(undo_create_layers  undo_create_layers.json)
 # Solid layer golden — PASS 1 Kind::Solid fill through the PASS 2 blit.
 entity_add_integration_test(solid_layer_create solid_layer_create.json)
 entity_add_integration_test(remote_fades_in    remote_fades_in.json)
+# Precomps (ADR-0029). The two reference scripts make the same pictures with
+# ordinary clips; they share the goldens.
+entity_add_integration_test(precomp_render_reference precomp_render_reference.json)
+entity_add_integration_test(precomp_render_two       precomp_render_two.json)
+entity_add_integration_test(precomp_group_reference  precomp_group_reference.json)
+entity_add_integration_test(precomp_group            precomp_group.json)
+entity_add_integration_test(precomp_ops              precomp_ops.json)
+entity_add_integration_test(precomp_persistence      precomp_persistence.json)
+entity_add_integration_test(precomp_section_park     precomp_section_park.json)
+entity_add_integration_test(precomp_keyframes_reference precomp_keyframes_reference.json)
+entity_add_integration_test(precomp_keyframes        precomp_keyframes.json)
 # Alpha / layer order / effect input decoding. Several captures share one golden
 # on purpose: they are different routes to the same picture.
 entity_add_integration_test(layer_alpha_solid     layer_alpha_solid.json)
@@ -510,6 +522,7 @@ if(ENTITY_ENABLE_UI_TESTS)
     entity_add_integration_test(ui_timeline_gestures ui_timeline_gestures.json)
     entity_add_integration_test(ui_properties_undo ui_properties_undo.json)
     entity_add_integration_test(ui_add_outputs ui_add_outputs.json)
+    entity_add_integration_test(ui_precomp_tabs ui_precomp_tabs.json)
     entity_add_integration_test(ui_unsaved_changes ui_unsaved_changes.json)
     entity_add_integration_test(ui_unsaved_changes_saved ui_unsaved_changes_saved.json)
     set_tests_properties(integration_ui_unsaved_changes PROPERTIES

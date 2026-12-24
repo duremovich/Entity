@@ -1,0 +1,23 @@
+{
+    "version": 1,
+    "description": "The pictures that precomp_render_two must match, made with ordinary clips: one sequence looping, and the same one 7 frames later, half size and holding its last frame.",
+    "commands": [
+        {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
+        {"type": "ImportVideo", "filepath": "test_media/gradient_seq/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "SetLayerDuration", "trackIndex": 0, "layerIndex": 0, "duration": 100},
+        {"type": "SetClipPlaybackMode", "trackIndex": 0, "clipIndex": 0, "mode": "Loop"},
+        {"type": "ImportVideo", "filepath": "test_media/gradient_seq/frame_000.png", "trackIndex": 1, "position": 0},
+        {"type": "SetLayerDuration", "trackIndex": 1, "layerIndex": 0, "duration": 100},
+        {"type": "SetLayerStartFrame", "trackIndex": 1, "layerIndex": 0, "startFrame": 7},
+        {"type": "SetClipScale", "trackIndex": 0, "clipIndex": 0, "x": 0.5, "y": 0.5},
+        {"type": "SeekToFrame", "frame": 20},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_render_reference/two_at_20.hash", "goldenFilepath": "tests/goldens/precomp/two_at_20.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "SeekToFrame", "frame": 40},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_render_reference/two_at_40.hash", "goldenFilepath": "tests/goldens/precomp/two_at_40.hash", "composeSlot": 0},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Exit"}
+    ]
+}

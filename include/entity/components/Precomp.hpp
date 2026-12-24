@@ -11,49 +11,44 @@
 namespace entity {
 
 /**
- * PrecompMember — tag on a precomp definition's authored "master" layer
- * entities (ADR-0029 Decision 2). Masters live on the definition
- * timeline's tracks and are excluded from every playback system per the
- * normative exclusion table in ADR-0029 Decision 4 (enforced from Phase B
- * onward).
+ * PrecompMember - on every layer that sits in a precomp's own timeline. Such a
+ * layer is only authored, never played: it has no texture, decoder or sound
+ * (adoptPrecompMember in PrecompInstancer.hpp keeps it that way), and systems
+ * that walk plain Clips or AnimatedProperties exclude this tag. What plays are
+ * its copies, one per instance (ADR-0029 Decision 4).
  */
 struct PrecompMember {
     std::string definitionId;
 };
 
 /**
- * PrecompShadow — tag on a per-instance hidden clone of a definition's
- * master clip (ADR-0029 Decisions 1/4). Shadows are trackless
- * registry-only entities: ordinary Clip entities flowing through
- * decode/upload/present/cache unchanged, with only their frame input
- * substituted via mapOuterToInnerFrame. A shadow must never acquire
- * ClipPlaybackPhase or AudioSource — that is a programming error.
- * The materializer lands in Phase C.
+ * PrecompShadow - on such a copy. It is an ordinary clip for decoding, upload and
+ * drawing, on no track, and runs on the clock of its instance (PrecompClock.hpp)
+ * instead of the main playhead. PrecompInstancer makes and removes them; they
+ * never get a ClipPlaybackPhase or AudioSource and are never saved.
  */
 struct PrecompShadow {
-    entt::entity  instance{entt::null};
-    entt::entity  masterEntity{entt::null};
-    std::uint32_t innerZOrder{0};
+    entt::entity instance{entt::null};
+    entt::entity masterEntity{entt::null};
 };
 
 /**
- * PrecompInstance — component on a root-timeline precomp layer entity
- * (ADR-0029 Decision 5). The instance renders as a Compose-sourced
- * content layer filled by the PASS 1.6 producer (Phase D).
- * renderTargetSlot follows the GenerativeLayer convention: -1 until the
- * R2D allocation ack lands. materializedVersion mirrors the definition's
- * version; a mismatch triggers shadow resync (Phase E).
+ * PrecompInstance - a precomp placed on the main timeline. To the rest of the
+ * engine it is a generative layer (it has a GenerativeLayer too, with the
+ * precomp's canvas as its render size) whose picture is made from its copies.
  */
 struct PrecompInstance {
-    std::string   definitionId;
-    FrameNumber   innerStartFrame{0};
-    double        speed{1.0};
-    PlaybackMode  playbackMode{PlaybackMode::Freeze};
+    std::string  definitionId;
+    FrameNumber  innerStartFrame{0};  // trim, in frames of the precomp
+    double       speed{1.0};
+    FrameNumber  leadFrames{0};       // main timeline frames cut off the front, like Clip::leadFrames
+    PlaybackMode playbackMode{PlaybackMode::Freeze};
+
+    // Kept up to date from the definition by PrecompInstancer. Duration 0 =
+    // nothing to show, the precomp is missing.
     std::uint64_t materializedVersion{0};
-    int           renderTargetSlot{-1};
-    std::uint64_t renderTargetGeneration{0};
-    std::uint32_t canvasWidth{1920};
-    std::uint32_t canvasHeight{1080};
+    FrameNumber   definitionDuration{0};
+    double        definitionFrameRate{30.0};
 };
 
 } // namespace entity

@@ -60,6 +60,9 @@ public:
     void setEngine(Engine* engine) { m_engine = engine; }
 
     void render() override;
+
+    /** The timeline whose selection is shown: the main one, or an open precomp's. */
+    void setTimeline(Timeline* timeline);
     const char* getName() const override { return "Properties"; }
 
     ImGuiWindowFlags getWindowFlags() const override {
@@ -317,6 +320,7 @@ private:
     void         renderContents();
     void         commitEdit();
     void         enqueue(std::unique_ptr<class Command> command);
+    void         renderPrecompSection(struct PrecompInstance& pre);
     bool         focusMoved() const;  // from one widget to another in this frame
     EntityEdit::State       m_frameBefore;  // during render(): what isn't accounted for yet
     Timecode                m_frameDurationBefore{0};

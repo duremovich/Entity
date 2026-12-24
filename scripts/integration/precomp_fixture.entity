@@ -1,0 +1,295 @@
+{
+ "audioMasterGain": 1.0,
+ "audioMasterMute": false,
+ "contentRoutingAssets": [],
+ "cues": [],
+ "dmxMappingsJson": "",
+ "format": "entity_project",
+ "mappingSurfaces": [],
+ "mediaLibrary": [
+  {
+   "originalPath": "../../test_media/gradient_seq/frame_000.png",
+   "pathKind": "managed",
+   "transcodedPath": "",
+   "variant": ""
+  }
+ ],
+ "models": [
+  {
+   "filepath": "",
+   "name": "Default 16:9 Plane"
+  }
+ ],
+ "nonHapImportPolicy": 0,
+ "objectLibrary": [],
+ "oscInboundMappingsJson": "",
+ "oscOutboundMappingsJson": "",
+ "outputs": [
+  {
+   "brightness": 1.0,
+   "deviceName": "",
+   "displayName": "",
+   "enabled": true,
+   "gamma": 1.0,
+   "height": 720,
+   "inputRegion": {
+    "height": 1.0,
+    "width": 1.0,
+    "x": 0.0,
+    "y": 0.0
+   },
+   "name": "Preview",
+   "ocioDisplay": "",
+   "ocioView": "",
+   "outputIndex": 0,
+   "physicalDisplayIndex": 0,
+   "refreshRate": 60.0,
+   "sourceProjectorName": "",
+   "sourceScreenName": "",
+   "type": 1,
+   "width": 1280,
+   "windowHeight": 720,
+   "windowWidth": 1280,
+   "windowX": 100,
+   "windowY": 100
+  }
+ ],
+ "precompDefinitions": [
+  {
+   "durationFrames": 16,
+   "frameRate": 30.0,
+   "height": 64,
+   "id": "precomp-00000000000000aa",
+   "name": "P",
+   "tracks": [
+    {
+     "index": 0,
+     "layers": [
+      {
+       "animatedProperties": [],
+       "duration": 16,
+       "effects": [],
+       "filepath": "../../test_media/gradient_seq/frame_000.png",
+       "frameBlending": false,
+       "framerate": 30.0,
+       "hasAlpha": false,
+       "height": 64,
+       "kind": "clip",
+       "layer": {
+        "blendMode": "normal",
+        "opacity": 1.0,
+        "visible": true,
+        "zOrder": 1000
+       },
+       "leadFrames": 0,
+       "mediaOutFrame": 15,
+       "mediaStartFrame": 0,
+       "mediaType": "png_sequence",
+       "playbackMode": 0,
+       "sectionBehavior": "Normal",
+       "startFrame": 0,
+       "totalMediaFrames": 16,
+       "transform": {
+        "position": [
+         0.0,
+         0.0,
+         0.0
+        ],
+        "rotation": [
+         0.0,
+         0.0,
+         0.0
+        ],
+        "scale": [
+         1.0,
+         1.0,
+         1.0
+        ]
+       },
+       "width": 64
+      }
+     ]
+    }
+   ],
+   "width": 64
+  }
+ ],
+ "projectors": [],
+ "props": [],
+ "screens": [
+  {
+   "height": 64,
+   "modelName": "",
+   "name": "S",
+   "opacity": 1.0,
+   "position": [
+    0.0,
+    1.125,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    4.0,
+    2.25,
+    0.0
+   ],
+   "type": "LEDWall",
+   "visible": true,
+   "width": 64,
+   "zOrder": 0
+  },
+  {
+   "height": 1080,
+   "modelName": "Default 16:9 Plane",
+   "name": "Main Screen",
+   "opacity": 1.0,
+   "position": [
+    0.0,
+    1.125,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    4.0,
+    2.25,
+    0.0
+   ],
+   "type": "LEDWall",
+   "visible": true,
+   "width": 1920,
+   "zOrder": 0
+  }
+ ],
+ "sections": [],
+ "timeline": {
+  "currentTime": 0,
+  "duration": 600000000,
+  "framerate": 30.0,
+  "hideShyTracks": false
+ },
+ "tracks": [
+  {
+   "index": 0,
+   "layers": [
+    {
+     "animatedProperties": [],
+     "color": [
+      0.8500000238418579,
+      0.44999998807907104,
+      0.25,
+      1.0
+     ],
+     "duration": 100,
+     "effects": [],
+     "kind": "generative",
+     "layer": {
+      "blendMode": "normal",
+      "opacity": 1.0,
+      "visible": true,
+      "zOrder": 1000
+     },
+     "name": "P",
+     "precomp_state": {
+      "definition": "precomp-00000000000000aa",
+      "innerStartFrame": 0,
+      "leadFrames": 0,
+      "playbackMode": 1,
+      "speed": 1.0
+     },
+     "startFrame": 0,
+     "sub_kind": "precomp",
+     "targetScreenName": "",
+     "transform": {
+      "position": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "scale": [
+       0.5,
+       0.5,
+       1.0
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "index": 1,
+   "layers": [
+    {
+     "animatedProperties": [],
+     "color": [
+      0.8500000238418579,
+      0.44999998807907104,
+      0.25,
+      1.0
+     ],
+     "duration": 100,
+     "effects": [],
+     "kind": "generative",
+     "layer": {
+      "blendMode": "normal",
+      "opacity": 1.0,
+      "visible": true,
+      "zOrder": 999
+     },
+     "name": "P",
+     "precomp_state": {
+      "definition": "precomp-00000000000000aa",
+      "innerStartFrame": 0,
+      "leadFrames": 0,
+      "playbackMode": 0,
+      "speed": 1.0
+     },
+     "startFrame": 7,
+     "sub_kind": "precomp",
+     "targetScreenName": "",
+     "transform": {
+      "position": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "index": 2,
+   "layers": []
+  },
+  {
+   "index": 3,
+   "layers": []
+  },
+  {
+   "index": 4,
+   "layers": []
+  }
+ ],
+ "version": 33
+}

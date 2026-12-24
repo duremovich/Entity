@@ -15,7 +15,10 @@
 #include "entity/components/Clip.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/command/PrecompCommands.hpp"
 #include "entity/components/GenerativeLayer.hpp"
+#include <nlohmann/json.hpp>
+#include "entity/precomp/PrecompLibrary.hpp"
 #include "entity/components/SignalLayer.hpp"
 #include "entity/components/TrackUiState.hpp"
 #include "entity/core/Engine.hpp"
@@ -94,6 +97,42 @@ void TimelineWidget::setZoomIndex(int idx) {
         m_syncScrollX = newScroll;
         m_pendingScrollX = true;
     }
+}
+
+void TimelineWidget::renderPrecompSettings() {
+    auto* def = m_engine->getPrecompLibrary()->findDefinition(m_engine->openPrecomp());
+    if (def && ImGui::Button("Precomp Settings...")) {
+        std::snprintf(m_precompName, sizeof(m_precompName), "%s", def->name.c_str());
+        ImGui::OpenPopup("PrecompSettings");
+    }
+    if (def && ImGui::BeginPopup("PrecompSettings")) {
+        const auto set = [&](const char* key, auto value) {
+            m_commandDispatcher->enqueue(std::make_unique<SetPrecompDefinitionCommand>(
+                def->id, nlohmann::json{{key, value}}));
+        };
+        ImGui::PushItemWidth(180.0f);
+        ImGui::InputText("Name", m_precompName, sizeof(m_precompName));
+        if (ImGui::IsItemDeactivatedAfterEdit() && m_precompName[0]) {
+            set("name", std::string(m_precompName));
+        }
+        // Applied on Enter: every new size makes a new render target.
+        const auto field = [&](const char* label, const char* key, int value) {
+            if (ImGui::InputInt(label, &value, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) {
+                set(key, value);
+            }
+        };
+        field("Width", "width", static_cast<int>(def->canvasWidth));
+        field("Height", "height", static_cast<int>(def->canvasHeight));
+        field("Frames", "durationFrames", static_cast<int>(def->durationFrames));
+        double fps = def->frameRate;
+        if (ImGui::InputDouble("Frame rate", &fps, 0.0, 0.0, "%.5g",
+                               ImGuiInputTextFlags_EnterReturnsTrue)) {
+            set("frameRate", fps);
+        }
+        ImGui::PopItemWidth();
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
 }
 
 void TimelineWidget::render() {
@@ -415,19 +454,23 @@ void TimelineWidget::render() {
     // Controls below timeline
     ImGui::Separator();
 
-    // Playback controls
-    if (ImGui::Button("Play")) {
-        m_timeline->play();
+    // Playback controls. A precomp plays where it is on the main timeline.
+    if (m_engine && m_timeline != m_engine->getTimeline()) {
+        renderPrecompSettings();
+    } else {
+        if (ImGui::Button("Play")) {
+            m_timeline->play();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Pause")) {
+            m_timeline->pause();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Stop")) {
+            m_timeline->stop();
+        }
+        ImGui::SameLine();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Pause")) {
-        m_timeline->pause();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Stop")) {
-        m_timeline->stop();
-    }
-    ImGui::SameLine();
 
     // Display current time in SMPTE timecode format (MM:SS:FF)
     FrameNumber currentFrame = m_timeline->getCurrentFrame();

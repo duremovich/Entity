@@ -7,6 +7,7 @@
 #include "entity/effects/EffectKindRegistry.hpp"
 #include "entity/timeline/SectionFade.hpp"
 #include <entt/entt.hpp>
+#include <optional>
 
 #include <atomic>
 #include <cstdint>
@@ -113,6 +114,11 @@ public:
     // would have skipped. See ADR-0012 amendment 2026-05-23.
     FrameNumber computeExtendedDuration(const Clip& clip) const;
     timeline::ClipWindow clipWindow(const Clip& clip) const;
+
+    // The media frame a clip shows when the timeline is at `mainFrame`; nullopt
+    // if it isn't showing. Also right for clips in a precomp instance.
+    std::optional<FrameNumber> mediaFrameAt(entt::entity entity, const Clip& clip,
+                                            FrameNumber mainFrame) const;
 
     // Entity-aware overload (Phase C — Normal continuation phase). When the
     // entity carries a ClipPlaybackPhase component with `inContinuation` set,

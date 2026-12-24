@@ -2,7 +2,9 @@
 
 #include "EditorWindow.hpp"
 #include "entity/timeline/TimelineWidget.hpp"
+#include <map>
 #include <memory>
+#include <string>
 
 namespace entity {
 
@@ -40,8 +42,19 @@ public:
      */
     TimelineWidget* getWidget() { return m_widget.get(); }
 
+    /** Tabs for precomps next to the main timeline (Engine::openPrecompTab). */
+    void setEngine(class Engine* engine) { m_engine = engine; }
+    /** The precomp's own widget, made by the first call. */
+    TimelineWidget* precompWidget(const std::string& id, Timeline* timeline);
+    void dropPrecompWidget(const std::string& id) { m_precompWidgets.erase(id); }
+
 private:
+    void renderTabs();
+
     std::unique_ptr<TimelineWidget> m_widget;
+    std::map<std::string, std::unique_ptr<TimelineWidget>> m_precompWidgets;
+    Engine*     m_engine{nullptr};
+    std::string m_shownTab;  // what the tab bar has selected; empty = main
 };
 
 } // namespace entity

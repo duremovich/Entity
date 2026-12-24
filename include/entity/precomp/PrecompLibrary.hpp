@@ -25,8 +25,12 @@ class Timeline;
  * transport Engine/PTA/SectionScheduler/DecodeSystem/AudioSystem read).
  * durationFrames is authoritative; the Timeline's Timecode duration is
  * derived from it via frameToTime.
+ * Everything on its tracks carries PrecompMember (the library sees to it).
  */
 struct PrecompDefinition {
+    PrecompDefinition();
+    ~PrecompDefinition();  // with everything on its timeline
+
     std::string   id;
     std::string   name;
     std::uint32_t canvasWidth{1920};
@@ -52,17 +56,17 @@ public:
     PrecompLibrary& operator=(const PrecompLibrary&) = delete;
 
     /**
-     * Create a definition with a fresh unique id and a Timeline configured
-     * to (frameRate, durationFrames). Phase A creates no tracks — zero
-     * registry side effects; track authoring arrives with persistence
-     * (Phase F) and the editor tab (Phase G). Returns a non-owning pointer
-     * (stable — definitions are held by unique_ptr).
+     * Create a definition with an empty Timeline (no tracks) configured to
+     * (frameRate, durationFrames). `id` is that of a saved one; empty, or
+     * taken, gives a new one. Returns a non-owning pointer (stable —
+     * definitions are held by unique_ptr).
      */
     PrecompDefinition* createDefinition(const std::string& name,
                                         std::uint32_t canvasWidth,
                                         std::uint32_t canvasHeight,
                                         double frameRate,
-                                        FrameNumber durationFrames);
+                                        FrameNumber durationFrames,
+                                        std::string id = {});
 
     PrecompDefinition*       findDefinition(const std::string& id);
     const PrecompDefinition* findDefinition(const std::string& id) const;
@@ -76,10 +80,21 @@ public:
     }
     std::size_t count() const { return m_definitions.size(); }
 
-    // v1 rule: a definition cannot be deleted while instances reference
-    // it. Phase A stub — true iff the definition exists; Phase C replaces
-    // the body with an instance-refcount check.
+    /** By id, or by name (the first one) for scripts. */
+    PrecompDefinition* find(const std::string& idOrName);
+
+    /** Take a definition out, with its layers, and put it back (undo). */
+    std::unique_ptr<PrecompDefinition> take(const std::string& id);
+    void put(std::unique_ptr<PrecompDefinition> definition);
+
+    /** Instances on the main timeline. */
+    std::size_t instanceCount(const std::string& id) const;
+
+    /** A definition stays as long as instances use it. */
     bool canDelete(const std::string& id) const;
+
+    /** Drop everything (project closed). */
+    void clear();
 
 private:
     std::string generateId() const;

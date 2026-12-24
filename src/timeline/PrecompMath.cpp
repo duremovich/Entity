@@ -26,7 +26,7 @@ PrecompFrameResult mapOuterToInnerFrame(const PrecompInstanceParams& p,
     const double fpsRatio = (outerTimelineFps > 0.0 && p.definitionFrameRate > 0.0)
         ? (p.definitionFrameRate / outerTimelineFps) : 1.0;
 
-    const FrameNumber local = outerFrame - p.instanceStartFrame;
+    const FrameNumber local = outerFrame - p.instanceStartFrame + p.leadFrames;
     const FrameNumber sourceLocal = static_cast<FrameNumber>(
         std::floor(static_cast<double>(local) * fpsRatio * speed));
 

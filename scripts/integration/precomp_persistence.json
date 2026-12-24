@@ -1,0 +1,24 @@
+{
+    "version": 1,
+    "description": "Loading a project with precomps (schema v33) gives the picture of precomp_render_reference. It saves and loads again, and another project does not keep them.",
+    "commands": [
+        {"type": "LoadProject", "filepath": "scripts/integration/precomp_fixture.entity"},
+        {"type": "AssertPrecompDefinitionCount", "count": 1},
+        {"type": "SeekToFrame", "frame": 20},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "AssertPrecompInstance", "trackIndex": 0, "layerIndex": 0, "shadows": 1, "atFrame": 20, "innerFrame": 4, "playbackMode": "Loop"},
+        {"type": "AssertPrecompInstance", "trackIndex": 1, "layerIndex": 0, "shadows": 1, "atFrame": 20, "innerFrame": 13},
+        {"type": "CaptureHash", "hashFilepath": "test_output/precomp_persistence/two_at_20.hash", "goldenFilepath": "tests/goldens/precomp/two_at_20.hash", "composeSlot": 2},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "SaveProject", "filepath": "test_output/precomp_persistence/show.entity"},
+        {"type": "LoadProject", "filepath": "scripts/integration/undo_managed_media_fixture.entity"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertPrecompDefinitionCount", "count": 0},
+        {"type": "LoadProject", "filepath": "test_output/precomp_persistence/show.entity"},
+        {"type": "AssertPrecompDefinitionCount", "count": 1},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "AssertPrecompInstance", "trackIndex": 0, "layerIndex": 0, "shadows": 1, "atFrame": 20, "innerFrame": 4, "playbackMode": "Loop"},
+        {"type": "AssertPrecompInstance", "trackIndex": 1, "layerIndex": 0, "shadows": 1, "atFrame": 20, "innerFrame": 13},
+        {"type": "Exit"}
+    ]
+}

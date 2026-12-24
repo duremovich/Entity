@@ -16,6 +16,7 @@
 #include "entity/components/Clip.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/components/Precomp.hpp"
 #include "entity/components/GenerativeLayer.hpp"
 #include "entity/components/SignalLayer.hpp"
 #include "entity/components/RemotePatch.hpp"
@@ -1755,6 +1756,10 @@ void TimelineWidget::handleContextMenus() {
             const bool clipboardFull =
                 m_engine && m_engine->hasClipClipboard();
 
+            if (const auto* pre = registry.try_get<PrecompInstance>(m_rightClickedClip);
+                pre && m_engine && ImGui::MenuItem("Open Precomp")) {
+                m_engine->openPrecompTab(pre->definitionId);
+            }
             if (ImGui::MenuItem("Cut", "Ctrl+X", false, isCopyable)) {
                 if (m_commandDispatcher) {
                     // Like Copy below: the whole selection, if the clip is part of it.

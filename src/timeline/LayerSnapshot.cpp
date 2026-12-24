@@ -53,6 +53,12 @@ TextLayerState authoredCopy(const TextLayerState& t) {
 // A game in progress isn't authored state; the copy starts over.
 MunchersGameState authoredCopy(const MunchersGameState&) { return {}; }
 
+PrecompInstance authoredCopy(const PrecompInstance& p) {
+    PrecompInstance out = p;
+    out.materializedVersion = 0;  // its copies are made again
+    return out;
+}
+
 RemotePatch authoredCopy(const RemotePatch& p) {
     RemotePatch out = p;
     out.storeSlot   = -1;
@@ -233,11 +239,6 @@ entt::entity cloneLayerState(entt::registry& registry, const LayerSnapshot& snap
     // Render targets are per layer. A restored layer gets its old one back
     // (they're never released), a clone needs its own.
     if (auto* gen = registry.try_get<GenerativeLayer>(dst)) gen->renderTargetSlot = -1;
-    if (auto* pre = registry.try_get<PrecompInstance>(dst)) {
-        pre->renderTargetSlot       = -1;
-        pre->renderTargetGeneration = 0;
-        pre->materializedVersion    = 0;
-    }
 
     if (snapshot.has<EffectChain>()) {
         std::unordered_map<entt::entity, entt::entity> cloneOf;

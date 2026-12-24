@@ -31,6 +31,7 @@ class Timeline;
 class IRenderer;
 
 namespace effects { class EffectKindRegistry; }
+class PrecompLibrary;
 
 class ProjectManager {
 public:
@@ -693,12 +694,17 @@ public:
         return m_effectKindRegistry;
     }
 
+    // The engine's precomps, saved and loaded with the project. Same idiom.
+    void setPrecompLibrary(PrecompLibrary* library) { m_precompLibrary = library; }
+    PrecompLibrary* getPrecompLibrary() const { return m_precompLibrary; }
+
 private:
     // Non-owning dependencies (Engine owns and outlives this)
     Timeline*        m_timeline{nullptr};
     entt::registry*  m_registry{nullptr};
     IRenderer*       m_renderer{nullptr};
     const effects::EffectKindRegistry* m_effectKindRegistry{nullptr};
+    PrecompLibrary* m_precompLibrary{nullptr};
 
     // Guards m_projectPath and all per-project JSON string fields for
     // cross-thread reads by plugin worker threads (osc-sender, dmx-artnet).

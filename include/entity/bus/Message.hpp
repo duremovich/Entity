@@ -287,7 +287,9 @@ struct SignalLayerSnapshot {
 //       this each render frame to drive the placeholder hue-cycle. Real
 //       game state (Muncher pos, ghosts, pellets, score) lands here in v2.
 struct GenerativeLayerSnapshot {
-    enum class Kind : int { Muncher = 0, Text = 1, Solid = 2 };
+    // Precomp: made in PASS 1.6 from the content layers with this entity as
+    // their precompTarget.
+    enum class Kind : int { Muncher = 0, Text = 1, Solid = 2, Precomp = 3 };
 
     std::uint64_t entity{0};
     Kind          kind{Kind::Muncher};
@@ -521,6 +523,10 @@ struct ContentLayerSnapshot {
     std::uint32_t sourceWidth{0};
     std::uint32_t sourceHeight{0};
 
+    // The precomp instance this layer is drawn into instead of a screen
+    // (UINT64_MAX = none). PASS 1.6 draws it, PASS 2 skips it.
+    std::uint64_t precompTarget{UINT64_MAX};
+
     // Optional colour-pipeline hints. PlaybackPresenter caches the
     // authoritative tags for clips; the compositor takes a best-effort
     // hint here and falls back to the presenter when bound to a video slot.
@@ -600,8 +606,27 @@ struct RenderFrame {
 //   clips without animation. The show thread evaluates these on every
 //   render frame at the current Timeline frame, so animation stays
 //   alive during editor stalls (NEW-07).
+/** Placement of the precomp instance a clip belongs to (PrecompInstanceParams on the wire). */
+struct PrecompClockSnapshot {
+    std::uint64_t instance{UINT64_MAX};   // UINT64_MAX: an ordinary clip, the rest is unused
+    FrameNumber   startFrame{0};
+    FrameNumber   duration{0};            // including the fade of a break at its end
+    FrameNumber   innerStartFrame{0};
+    FrameNumber   leadFrames{0};
+    FrameNumber   definitionDuration{0};
+    double        definitionFrameRate{30.0};
+    double        speed{1.0};
+    int           playbackMode{0};
+
+    bool inUse() const { return instance != UINT64_MAX; }
+};
+
 struct ClipCatalogEntry {
     std::uint64_t entity{0};
+
+    // Set for a clip in a precomp instance: startFrame, duration and keyframes
+    // below are then in the precomp's frames (catalogClock in CatalogClipMath.hpp).
+    PrecompClockSnapshot precomp;
 
     // Clip fields needed for isClipActiveAtFrame + mapToMediaFrame
     FrameNumber   startFrame{0};

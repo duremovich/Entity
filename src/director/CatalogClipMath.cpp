@@ -25,6 +25,26 @@ Clip clipFromCatalog(const bus::ClipCatalogEntry& e) {
     return c;
 }
 
+LayerClock catalogClock(const bus::ClipCatalogEntry& e, FrameNumber mainFrame, double mainFps) {
+    if (!e.precomp.inUse()) return {true, mainFrame, mainFps, false};
+    PrecompInstanceParams p;
+    p.instanceStartFrame  = e.precomp.startFrame;
+    p.instanceDuration    = e.precomp.duration;
+    p.innerStartFrame     = e.precomp.innerStartFrame;
+    p.leadFrames          = e.precomp.leadFrames;
+    p.definitionDuration  = e.precomp.definitionDuration;
+    p.definitionFrameRate = e.precomp.definitionFrameRate;
+    p.speed               = e.precomp.speed;
+    p.playbackMode        = static_cast<PlaybackMode>(e.precomp.playbackMode);
+    const PrecompFrameResult r = mapOuterToInnerFrame(p, mainFrame, mainFps);
+    return {r.active, r.innerFrame, p.definitionFrameRate, r.pingPongReverse};
+}
+
+bool isShowing(const bus::ClipCatalogEntry& e, const LayerClock& clock) {
+    return clock.active && clock.frame >= e.startFrame &&
+           (clock.frame < e.startFrame + e.duration || clock.frame < e.activeEndFrame);
+}
+
 bool isInContinuation(const Clip& clip, const ClipPlaybackPhase* phase) {
     // The behavior dropdown is live UI: a continuing clip that is switched to
     // Locked at the break freezes, whatever its phase says.

@@ -207,7 +207,10 @@ public:
     //      output and the calibration solver used to turn it the other way (and
     //      the preview didn't); the loader converts older files, so the picture
     //      on the wall stays where it was.
-    static constexpr int PROJECT_VERSION = 32;
+    // v33: precomps (ADR-0029). "precompDefinitions" at the top, each with its own
+    //      "tracks"; an instance is a generative layer with sub_kind "precomp".
+    //      An instance whose definition is missing is kept and shows nothing.
+    static constexpr int PROJECT_VERSION = 33;
     static constexpr const char* FILE_EXTENSION = ".entity";
 
     /**

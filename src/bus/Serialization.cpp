@@ -482,6 +482,7 @@ GenerativeLayerSnapshot decodeGenerativeLayerSnapshot(const json& j) {
     int kindInt         = j.value("kind",              0);
     g.kind              = (kindInt == 1) ? GenerativeLayerSnapshot::Kind::Text
                         : (kindInt == 2) ? GenerativeLayerSnapshot::Kind::Solid
+                        : (kindInt == 3) ? GenerativeLayerSnapshot::Kind::Precomp
                         : GenerativeLayerSnapshot::Kind::Muncher;  // forward-compat: unknown ↦ Muncher
     g.targetScreen      = j.value("targetScreen",      std::uint64_t{UINT64_MAX});
     int gModeRaw        = j.value("mode",              0);
@@ -616,12 +617,14 @@ ojson encode(const ContentLayerSnapshot& c) {
     j["effectsOutputIndex"]    = c.effectsOutputIndex;
     j["postEffectsSlot"]       = c.postEffectsSlot;
     j["remoteSlot"]            = c.remoteSlot;
+    if (c.precompTarget != UINT64_MAX) j["precompTarget"] = c.precompTarget;
     return j;
 }
 
 ContentLayerSnapshot decodeContentLayerSnapshot(const json& j) {
     ContentLayerSnapshot c;
     c.entity                = j.value("entity",                std::uint64_t{0});
+    c.precompTarget         = j.value("precompTarget",         std::uint64_t{UINT64_MAX});
     c.targetScreen          = j.value("targetScreen",          std::uint64_t{UINT64_MAX});
     // Plane A routing (ADR-0021). Prefer `routes` when present; clamp
     // unknown mode values to Direct (0) per bus rule 2 — wire is
@@ -884,6 +887,19 @@ LayerEffectsSnapshot decodeLayerEffectsSnapshot(const json& j) {
 ojson encode(const ClipCatalogEntry& e) {
     ojson j = ojson::object();
     j["entity"]               = e.entity;
+    if (e.precomp.inUse()) {
+        ojson p = ojson::object();
+        p["instance"]            = e.precomp.instance;
+        p["startFrame"]          = e.precomp.startFrame;
+        p["duration"]            = e.precomp.duration;
+        p["innerStartFrame"]     = e.precomp.innerStartFrame;
+        p["leadFrames"]          = e.precomp.leadFrames;
+        p["definitionDuration"]  = e.precomp.definitionDuration;
+        p["definitionFrameRate"] = e.precomp.definitionFrameRate;
+        p["speed"]               = e.precomp.speed;
+        p["playbackMode"]        = e.precomp.playbackMode;
+        j["precomp"]             = std::move(p);
+    }
     j["startFrame"]           = e.startFrame;
     j["duration"]             = e.duration;
     j["mediaStartFrame"]      = e.mediaStartFrame;
@@ -939,6 +955,18 @@ ojson encode(const ClipCatalogEntry& e) {
 ClipCatalogEntry decodeClipCatalogEntry(const json& j) {
     ClipCatalogEntry e;
     e.entity          = j.at("entity").get<std::uint64_t>();
+    if (j.contains("precomp")) {
+        const auto& p = j.at("precomp");
+        e.precomp.instance            = p.value("instance", std::uint64_t{UINT64_MAX});
+        e.precomp.startFrame          = p.value("startFrame", FrameNumber{0});
+        e.precomp.duration            = p.value("duration", FrameNumber{0});
+        e.precomp.innerStartFrame     = p.value("innerStartFrame", FrameNumber{0});
+        e.precomp.leadFrames          = p.value("leadFrames", FrameNumber{0});
+        e.precomp.definitionDuration  = p.value("definitionDuration", FrameNumber{0});
+        e.precomp.definitionFrameRate = p.value("definitionFrameRate", 30.0);
+        e.precomp.speed               = p.value("speed", 1.0);
+        e.precomp.playbackMode        = p.value("playbackMode", 0);
+    }
     e.startFrame      = j.at("startFrame").get<FrameNumber>();
     e.duration        = j.at("duration").get<FrameNumber>();
     e.mediaStartFrame = j.at("mediaStartFrame").get<FrameNumber>();

@@ -52,7 +52,6 @@
 #include "entity/effects/EffectKindRegistry.hpp"
 #include "entity/effects/EffectParamJson.hpp"
 #include "entity/input/InputBus.hpp"
-#include "entity/precomp/PrecompLibrary.hpp"
 #include "entity/media/Decoder.hpp"
 #include "entity/media/DecodedFrame.hpp"
 #include "entity/media/FrameCache.hpp"
@@ -77,7 +76,7 @@ namespace entity {
 namespace {
 
 entt::entity trackAt(Engine& engine, int trackIndex) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return entt::null;
     const auto& tracks = timeline->getTracks();
     if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size())) return entt::null;
@@ -156,7 +155,7 @@ bool restoreLayers(Timeline& timeline, const std::vector<LayerSnapshot>& removed
 // The explicit target of a clip command, else the primary selection.
 entt::entity targetOrSelection(Engine& engine, const std::optional<uint32_t>& entityId) {
     if (entityId) return static_cast<entt::entity>(*entityId);
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     return timeline ? timeline->getSelectedClip() : entt::entity{entt::null};
 }
 
@@ -167,7 +166,7 @@ entt::entity targetOrSelection(Engine& engine, const std::optional<uint32_t>& en
 // ============================================================================
 
 bool PlayCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.getTimeline()) {
+    if (auto* timeline = engine.editTimeline()) {
         timeline->play();
         return true;
     }
@@ -180,7 +179,7 @@ CommandPtr PlayCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool PauseCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.getTimeline()) {
+    if (auto* timeline = engine.editTimeline()) {
         timeline->pause();
         return true;
     }
@@ -193,7 +192,7 @@ CommandPtr PauseCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool TogglePlayPauseCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     if (timeline->getPlaybackState() == PlaybackState::Playing) {
@@ -210,7 +209,7 @@ CommandPtr TogglePlayPauseCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SeekCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.getTimeline()) {
+    if (auto* timeline = engine.editTimeline()) {
         timeline->seek(m_time);
         engine.requestSignalReset();
         return true;
@@ -228,7 +227,7 @@ CommandPtr SeekCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SeekToFrameCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     timeline->seekToFrame(m_frame);
     engine.requestSignalReset();
@@ -249,7 +248,7 @@ CommandPtr SeekToFrameCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SeekToStartCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.getTimeline()) {
+    if (auto* timeline = engine.editTimeline()) {
         timeline->seek(0);
         engine.requestSignalReset();
         return true;
@@ -263,7 +262,7 @@ CommandPtr SeekToStartCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SeekToEndCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.getTimeline()) {
+    if (auto* timeline = engine.editTimeline()) {
         timeline->seek(timeline->getDuration());
         engine.requestSignalReset();
         return true;
@@ -277,7 +276,7 @@ CommandPtr SeekToEndCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool StepForwardCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     // Pause if playing
@@ -301,7 +300,7 @@ CommandPtr StepForwardCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool StepBackwardCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     // Pause if playing
@@ -330,7 +329,7 @@ CommandPtr StepBackwardCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SelectClipCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     entt::entity clipEntity = entt::null;
@@ -437,7 +436,7 @@ CommandPtr SelectClipCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool DeselectAllCommand::execute(Engine& engine) {
-    if (auto* timeline = engine.getTimeline()) {
+    if (auto* timeline = engine.editTimeline()) {
         timeline->setSelectedClip(entt::null);
         return true;
     }
@@ -450,7 +449,7 @@ CommandPtr DeselectAllCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SplitClipCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     const entt::entity target = targetOrSelection(engine, m_entityId);
@@ -466,7 +465,7 @@ bool SplitClipCommand::execute(Engine& engine) {
 }
 
 bool SplitClipCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || m_rightEntity == entt::null) return false;
     m_right = removeLayers(*timeline, {m_rightEntity});
     const bool ok = timeline->applyTiming(m_before);
@@ -475,7 +474,7 @@ bool SplitClipCommand::undo(Engine& engine) {
 }
 
 bool SplitClipCommand::redo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !timeline->applyTiming(m_after)) return false;
     const bool ok = restoreLayers(*timeline, m_right);
     timeline->setSelectedClip(entt::null);
@@ -516,12 +515,12 @@ CommandPtr SplitClipCommand::fromJson(const nlohmann::json& j) {
 bool CreateLayersCommand::created(Engine& engine, entt::entity layer) {
     if (layer == entt::null) return false;
     m_created = {layer};
-    if (m_select && engine.getTimeline()) engine.getTimeline()->setSelectedClip(layer);
+    if (m_select && engine.editTimeline()) engine.editTimeline()->setSelectedClip(layer);
     return true;
 }
 
 bool CreateLayersCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     m_removed = removeLayers(*timeline, m_created);
     timeline->setSelectedClip(entt::null);
@@ -529,12 +528,12 @@ bool CreateLayersCommand::undo(Engine& engine) {
 }
 
 bool CreateLayersCommand::redo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     return timeline && restoreLayers(*timeline, m_removed);
 }
 
 bool DuplicateClipCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     const entt::entity target = targetOrSelection(engine, m_entityId);
@@ -572,7 +571,7 @@ CommandPtr DuplicateClipCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool DeleteClipCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     if (m_layerPin == entt::null) m_layerPin = targetOrSelection(engine, m_entityId);
@@ -591,7 +590,7 @@ bool DeleteClipCommand::execute(Engine& engine) {
 }
 
 bool DeleteClipCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     return timeline && restoreLayers(*timeline, m_removed);
 }
 
@@ -611,7 +610,7 @@ CommandPtr DeleteClipCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool DeleteClipsCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     // First run only; a redo deletes the same layers.
@@ -638,7 +637,7 @@ bool DeleteClipsCommand::execute(Engine& engine) {
 }
 
 bool DeleteClipsCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     return timeline && restoreLayers(*timeline, m_removed);
 }
 
@@ -672,7 +671,7 @@ CommandPtr DeleteClipsCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool ImportVideoCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     const size_t tracksBefore = timeline->getTracks().size();
     m_durationBefore = timeline->getDuration();
@@ -685,7 +684,7 @@ bool ImportVideoCommand::execute(Engine& engine) {
 // The file stays in the media bin.
 bool ImportVideoCommand::undo(Engine& engine) {
     if (!CreateLayersCommand::undo(engine)) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     const auto* track = engine.getRegistry().try_get<TimelineTrack>(m_newTrack);
     if (track && track->layers.empty()) m_removedTrack = timeline->removeTrack(m_newTrack);
     if (timeline->getDuration() == m_durationAfter) timeline->setDuration(m_durationBefore);
@@ -693,7 +692,7 @@ bool ImportVideoCommand::undo(Engine& engine) {
 }
 
 bool ImportVideoCommand::redo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     if (m_removedTrack.valid() && !timeline->restoreTrack(m_removedTrack)) return false;
     if (timeline->getDuration() == m_durationBefore) timeline->setDuration(m_durationAfter);
@@ -1036,7 +1035,7 @@ const char* playbackStateName(PlaybackState s) {
 // Resolve track/clip indexes to a clip entity, or entt::null with a reason.
 entt::entity resolveClipEntity(Engine& engine, int trackIndex, int clipIndex,
                                std::string& reasonOut) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) { reasonOut = "timeline unavailable"; return entt::null; }
     auto& registry = engine.getRegistry();
     const auto& tracks = timeline->getTracks();
@@ -1389,7 +1388,7 @@ CommandPtr UiActionCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool AddTrackCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     const auto count = static_cast<int>(timeline->getTrackCount());
     const int  index = m_index.value_or(count);
@@ -1402,7 +1401,7 @@ bool AddTrackCommand::execute(Engine& engine) {
 }
 
 bool AddTrackCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || pinTrack(engine, m_trackPin, -1, "AddTrack") == entt::null) return false;
     // Everything that puts a layer on a track is undone before this. Should one
     // be left all the same, don't silently take it along.
@@ -1415,7 +1414,7 @@ bool AddTrackCommand::undo(Engine& engine) {
 }
 
 bool AddTrackCommand::redo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     return timeline && timeline->restoreTrack(m_removed);
 }
 
@@ -1431,7 +1430,7 @@ CommandPtr AddTrackCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool DeleteTrackCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || pinTrack(engine, m_trackPin, m_trackIndex, "DeleteTrack") == entt::null) {
         return false;
     }
@@ -1440,7 +1439,7 @@ bool DeleteTrackCommand::execute(Engine& engine) {
 }
 
 bool DeleteTrackCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     return timeline && timeline->restoreTrack(m_removed);
 }
 
@@ -1461,7 +1460,7 @@ CommandPtr DeleteTrackCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool MoveLayersCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     if (m_after.empty()) {
@@ -1503,7 +1502,7 @@ bool MoveLayersCommand::execute(Engine& engine) {
 }
 
 bool MoveLayersCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     return timeline && timeline->applyPlacements(m_before);
 }
 
@@ -1635,7 +1634,7 @@ CommandPtr ExitCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SetClipBlendModeCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     auto& registry = engine.getRegistry();
@@ -1659,7 +1658,7 @@ bool SetClipBlendModeCommand::execute(Engine& engine) {
 
 bool SetClipBlendModeCommand::undo(Engine& engine) {
     if (!m_previousMode.has_value()) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -1724,7 +1723,7 @@ CommandPtr SetClipBlendModeCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool SetClipOpacityCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     auto& registry = engine.getRegistry();
@@ -1748,7 +1747,7 @@ bool SetClipOpacityCommand::execute(Engine& engine) {
 
 bool SetClipOpacityCommand::undo(Engine& engine) {
     if (!m_previousOpacity.has_value()) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2045,7 +2044,7 @@ CommandPtr RenameTrackCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool LogClipStateCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     auto& registry = engine.getRegistry();
@@ -2152,7 +2151,7 @@ nlohmann::json EditPropertiesCommand::toJson() const {
 }
 
 bool SetTimelineDurationCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || m_duration <= 0) return false;
     if (!m_previous) m_previous = timeline->getDuration();
     timeline->setDuration(m_duration);
@@ -2160,7 +2159,7 @@ bool SetTimelineDurationCommand::execute(Engine& engine) {
 }
 
 bool SetTimelineDurationCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !m_previous) return false;
     timeline->setDuration(*m_previous);
     return true;
@@ -2227,7 +2226,7 @@ bool SetClipRotationCommand::execute(Engine& engine) {
     std::cout << "[SetClipRotation] Track " << m_trackIndex << ", Clip " << m_clipIndex
               << " -> (" << m_rotX << ", " << m_rotY << ", " << m_rotZ << ")" << std::endl;
 
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[SetClipRotation] No timeline!" << std::endl;
         return false;
@@ -2254,7 +2253,7 @@ bool SetClipRotationCommand::execute(Engine& engine) {
 
 bool SetClipRotationCommand::undo(Engine& engine) {
     if (!m_previousRotation.has_value()) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2296,7 +2295,7 @@ CommandPtr SetClipRotationCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool AddKeyframeCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[AddKeyframe] No timeline!" << std::endl;
         return false;
@@ -2386,7 +2385,7 @@ CommandPtr AddKeyframeCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool ClearKeyframesCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[ClearKeyframes] No timeline!" << std::endl;
         return false;
@@ -2481,7 +2480,7 @@ std::optional<AnimatableProperty> parseAnimatableProperty(const std::string& s) 
 } // namespace
 
 bool UpsertKeyframeCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     auto& registry = engine.getRegistry();
@@ -2525,7 +2524,7 @@ bool UpsertKeyframeCommand::execute(Engine& engine) {
 
 bool UpsertKeyframeCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2607,7 +2606,7 @@ InterpolationType parseInterp(const std::string& s) {
 } // namespace
 
 bool SetKeyframeInterpolationCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2636,7 +2635,7 @@ bool SetKeyframeInterpolationCommand::execute(Engine& engine) {
 
 bool SetKeyframeInterpolationCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2691,7 +2690,7 @@ CommandPtr SetKeyframeInterpolationCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool MoveKeyframeCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2734,7 +2733,7 @@ bool MoveKeyframeCommand::execute(Engine& engine) {
 
 bool MoveKeyframeCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2785,7 +2784,7 @@ CommandPtr MoveKeyframeCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool RemoveKeyframeCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -2812,7 +2811,7 @@ bool RemoveKeyframeCommand::execute(Engine& engine) {
 
 bool RemoveKeyframeCommand::undo(Engine& engine) {
     if (!m_hasPreviousState) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -3936,7 +3935,7 @@ void applyClipTargetScreen(entt::registry& registry, entt::entity clipEntity,
 } // namespace
 
 bool SetClipTargetScreenCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[SetClipTargetScreen] No timeline!" << std::endl;
         return false;
@@ -3988,7 +3987,7 @@ bool SetClipTargetScreenCommand::execute(Engine& engine) {
 
 bool SetClipTargetScreenCommand::undo(Engine& engine) {
     if (!m_previousScreenName.has_value()) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -4155,7 +4154,7 @@ bool applyContentRoutingSpec(entt::registry& registry, entt::entity clipEntity, 
 } // namespace
 
 bool SetContentRoutingCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[SetContentRouting] No timeline!" << std::endl;
         return false;
@@ -4178,7 +4177,7 @@ bool SetContentRoutingCommand::execute(Engine& engine) {
 
 bool SetContentRoutingCommand::undo(Engine& engine) {
     if (!m_previousCaptured) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& registry = engine.getRegistry();
     const entt::entity clipEntity =
@@ -4389,7 +4388,7 @@ CommandPtr AssertVideoTextureStaleGenerationSkipsCommand::fromJson(const nlohman
 // ============================================================================
 
 bool AssertFrameCachedCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[AssertFrameCached] No timeline" << std::endl;
         return false;
@@ -4596,7 +4595,7 @@ bool SetClipFramerateCommand::execute(Engine& engine) {
         std::cerr << "[SetClipFramerate] Framerate must be positive: " << m_framerate << std::endl;
         return false;
     }
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     Clip* clip = lookupClipByTrack(engine, m_layerPin, m_trackIndex, m_clipIndex, "SetClipFramerate");
     if (!clip || !timeline) return false;
 
@@ -4951,7 +4950,7 @@ CommandPtr SetClipMediaOutFrameCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool AddSectionBreakCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     m_inserted = timeline->addSectionBreak(m_breakFrame, m_color, m_fadeSeconds);
     if (!m_inserted) {
@@ -4964,7 +4963,7 @@ bool AddSectionBreakCommand::execute(Engine& engine) {
 }
 
 bool AddSectionBreakCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !m_inserted) return false;
     bool ok = timeline->removeSectionBreak(m_breakFrame);
     if (ok) m_inserted = false;
@@ -4996,7 +4995,7 @@ CommandPtr AddSectionBreakCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool RemoveSectionBreakCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     if (!m_captured) {
         // Capture pre-state by linear scan (sections vector is small).
@@ -5023,7 +5022,7 @@ bool RemoveSectionBreakCommand::execute(Engine& engine) {
 }
 
 bool RemoveSectionBreakCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !m_captured) return false;
     return timeline->addSectionBreak(m_previousState.breakFrame,
                                      m_previousState.color,
@@ -5048,7 +5047,7 @@ CommandPtr RemoveSectionBreakCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool EditSectionBreakCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     if (!m_hasPreviousState) {
         for (const auto& sec : timeline->getSections()) {
@@ -5073,7 +5072,7 @@ bool EditSectionBreakCommand::execute(Engine& engine) {
 }
 
 bool EditSectionBreakCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !m_hasPreviousState) return false;
     // Restore by editing from the new state back to the captured pre-state.
     return timeline->editSectionBreak(m_newBreakFrame, m_previousState.breakFrame,
@@ -5173,7 +5172,7 @@ CommandPtr SetClipSectionBehaviorCommand::fromJson(const nlohmann::json& j) {
 // Legacy region-style alias. Emits two break points (start + end) so v8
 // scripts and projects keep working without rewriting.
 bool AddSectionCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     if (m_end <= m_start) {
         std::cerr << "[AddSection] FAIL: bad range [" << m_start << ", " << m_end << ")" << std::endl;
@@ -5212,7 +5211,7 @@ CommandPtr AddSectionCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AssertSectionCountCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     size_t actual = timeline->getSections().size();
     if (actual == m_count) {
@@ -5237,7 +5236,7 @@ CommandPtr AssertSectionCountCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AssertPlayheadAtFrameCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     FrameNumber actual = timeline->getCurrentFrame();
     FrameNumber diff = actual >= m_frame ? (actual - m_frame) : (m_frame - actual);
@@ -5267,7 +5266,7 @@ CommandPtr AssertPlayheadAtFrameCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AssertPlaybackStateCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     PlaybackState actual = timeline->getPlaybackState();
     if (actual == m_state) {
@@ -5310,7 +5309,7 @@ CommandPtr AssertPlaybackStateCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AssertClipMediaFrameCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     auto* director = engine.getDirector();
     if (!timeline || !director) {
         std::cerr << "[AssertClipMediaFrame] FAIL: timeline/director unavailable" << std::endl;
@@ -5385,7 +5384,7 @@ std::string AssertClipMediaFrameCommand::getDescription() const {
 }
 
 bool AssertClipPresentedFrameCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[AssertClipPresentedFrame] FAIL: timeline unavailable" << std::endl;
         return false;
@@ -5468,7 +5467,7 @@ CommandPtr AssertClipPresentedFrameCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool LogClipPlaybackCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[LogClipPlayback] FAIL: timeline unavailable" << std::endl;
         return false;
@@ -5552,7 +5551,7 @@ CommandPtr AssertClipMediaFrameCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AssertClipFadeMultiplierCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     auto* director = engine.getDirector();
     if (!timeline || !director) {
         std::cerr << "[AssertClipFadeMultiplier] FAIL: timeline/director unavailable"
@@ -5728,7 +5727,7 @@ CommandPtr AssertRemoteRenderOpacityCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool FireCueCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     const CueTag* cue = timeline->findCueTag(m_number);
     if (!cue) {
@@ -5760,7 +5759,7 @@ CommandPtr FireCueCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool ArmCueCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     const CueTag* cue = timeline->findCueTag(m_number);
     if (!cue) {
@@ -5857,7 +5856,7 @@ CommandPtr SetDmxMappingsJsonCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AddCueAtCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     CueTag tag;
     tag.number = m_number;
@@ -5874,7 +5873,7 @@ bool AddCueAtCommand::execute(Engine& engine) {
 }
 
 bool AddCueAtCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !m_inserted) return false;
     bool ok = timeline->removeCueTag(m_number);
     if (ok) m_inserted = false;
@@ -5905,7 +5904,7 @@ CommandPtr AddCueAtCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool RemoveCueCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     if (!m_captured) {
         const CueTag* live = timeline->findCueTag(m_number);
@@ -5925,7 +5924,7 @@ bool RemoveCueCommand::execute(Engine& engine) {
 }
 
 bool RemoveCueCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !m_captured) return false;
     return timeline->addCueTag(m_previousState);
 }
@@ -5948,7 +5947,7 @@ CommandPtr RemoveCueCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool EditCueCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     if (!m_hasPreviousState) {
         const CueTag* live = timeline->findCueTag(m_oldNumber);
@@ -5968,7 +5967,7 @@ bool EditCueCommand::execute(Engine& engine) {
 }
 
 bool EditCueCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline || !m_hasPreviousState) return false;
     // Restore by editing from the new state back to the captured pre-state.
     return timeline->editCueTag(m_newNumber, m_previousState.number,
@@ -6002,7 +6001,7 @@ CommandPtr EditCueCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AssertCueCountCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     size_t actual = timeline->getCueTags().size();
     if (actual == m_count) {
@@ -6028,7 +6027,7 @@ CommandPtr AssertCueCountCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool AssertCueExistsCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     if (timeline->findCueTag(m_number)) {
         std::cout << "[AssertCueExists] OK number=" << m_number << std::endl;
@@ -6056,14 +6055,14 @@ CommandPtr AssertCueExistsCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool RippleInsertTimeCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     m_record = timeline->rippleInsertTime(m_insertFrame, m_duration);
     return m_record.success;
 }
 
 bool RippleInsertTimeCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     timeline->undoRippleInsertTime(m_record);
     return true;
@@ -6092,14 +6091,14 @@ CommandPtr RippleInsertTimeCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool RippleDeleteTimeCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     m_record = timeline->rippleDeleteTime(m_rangeStart, m_rangeEnd);
     return m_record.success;
 }
 
 bool RippleDeleteTimeCommand::undo(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     timeline->undoRippleDeleteTime(m_record);
     return true;
@@ -6835,7 +6834,7 @@ CommandPtr SetInputChannelCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool AssertObjectAnimationOutputCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[AssertObjectAnimationOutput] FAIL: no timeline" << std::endl;
         return false;
@@ -7942,7 +7941,7 @@ namespace {
 std::vector<ClipClipboardSnapshot>
 buildClipboardGroup(Engine& engine, const std::vector<entt::entity>& sources) {
     std::vector<ClipClipboardSnapshot> group;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return group;
 
     FrameNumber minStart = std::numeric_limits<FrameNumber>::max();
@@ -7962,7 +7961,7 @@ buildClipboardGroup(Engine& engine, const std::vector<entt::entity>& sources) {
 }  // namespace
 
 bool CopyClipCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
 
     // Group copy when the multi-selection has >1 AND no explicit single
@@ -8004,7 +8003,7 @@ CommandPtr CopyClipCommand::fromJson(const nlohmann::json& j) {
 }
 
 bool CutClipCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     auto* dispatcher = engine.getCommandDispatcher();
     if (!timeline || !dispatcher) return false;
 
@@ -8058,7 +8057,7 @@ bool PasteClipCommand::execute(Engine& engine) {
         std::cerr << "[PasteClip] Clipboard empty" << std::endl;
         return false;
     }
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& reg = engine.getRegistry();
     const int trackCount = static_cast<int>(timeline->getTracks().size());
@@ -8097,6 +8096,11 @@ bool PasteClipCommand::execute(Engine& engine) {
 
     m_created.clear();
     for (const auto& snap : group) {
+        if (engine.editedPrecomp() && !snap.layer.has<Clip>()) {
+            std::cerr << "[PasteClip] Skipped one entry: only clips can go in a precomp"
+                      << std::endl;
+            continue;
+        }
         const FrameNumber dstFrame = anchorFrame + snap.relativeStartOffset;
         int dstTrack = baseTrackIdx;
         if (refSourceTrack >= 0 && snap.sourceTrackIndex >= 0) {
@@ -8148,7 +8152,7 @@ CommandPtr PasteClipCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SetClipMediaCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& reg = engine.getRegistry();
     const entt::entity clipEnt =
@@ -8258,7 +8262,7 @@ bool SetClipMediaCommand::execute(Engine& engine) {
 
 bool SetClipMediaCommand::undo(Engine& engine) {
     if (!m_captured) return false;
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     auto& reg = engine.getRegistry();
     const entt::entity clipEnt =
@@ -8689,7 +8693,7 @@ CommandPtr SetTextItalicCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool SetTextLayerPropertiesCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[SetTextLayerProperties] FAIL: no timeline" << std::endl;
         return false;
@@ -8763,7 +8767,7 @@ CommandPtr SetTextLayerPropertiesCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool AssertTextLayerStateCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[AssertTextLayerState] FAIL: no timeline" << std::endl;
         return false;
@@ -8910,7 +8914,7 @@ CommandPtr UndoCommand::fromJson(const nlohmann::json& /*j*/) {
 }
 
 bool AssertLayerPlacementCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) return false;
     const auto p = timeline->placementOf(layerAt(engine, m_trackIndex, m_layerIndex));
     const bool ok = p && p->startFrame == m_startFrame && p->duration == m_duration;
@@ -8952,7 +8956,7 @@ CommandPtr RedoCommand::fromJson(const nlohmann::json& /*j*/) {
 // ============================================================================
 
 bool AssertTrackLayerCountCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[AssertTrackLayerCount] FAIL: no timeline" << std::endl;
         return false;
@@ -9021,7 +9025,7 @@ bool AssertLayerPropertiesCommand::execute(Engine& engine) {
 
     bool ok = true;
     for (const auto& [key, want] : m_expected->items()) {
-        if (key == "type" || key == "trackIndex" || key == "layerIndex") continue;
+        if (key == "type" || key == "trackIndex" || key == "layerIndex" || key == "precomp") continue;
         const auto it = actual.find(key);
         const bool same = it != actual.end() &&
             (want.is_number() && it->is_number()
@@ -9047,7 +9051,7 @@ CommandPtr AssertLayerPropertiesCommand::fromJson(const nlohmann::json& j) {
 // ============================================================================
 
 bool AssertKeyframeCountCommand::execute(Engine& engine) {
-    auto* timeline = engine.getTimeline();
+    auto* timeline = engine.editTimeline();
     if (!timeline) {
         std::cerr << "[AssertKeyframeCount] FAIL: no timeline" << std::endl;
         return false;
@@ -9434,7 +9438,7 @@ CommandPtr AssertAudioCaptureGoertzelCommand::fromJson(const nlohmann::json& j) 
 }
 
 bool AssertAudioWorkerSeekFrameCommand::execute(Engine& engine) {
-    auto* timeline  = engine.getTimeline();
+    auto* timeline  = engine.editTimeline();
     auto* director  = engine.getDirector();
     if (!timeline || !director) {
         std::cerr << "[AssertAudioWorkerSeekFrame] FAIL: timeline/director unavailable"
@@ -9519,7 +9523,7 @@ CommandPtr AssertAudioWorkerSeekFrameCommand::fromJson(const nlohmann::json& j) 
 }
 
 bool AssertAudioWorkerSeekCountAtMostCommand::execute(Engine& engine) {
-    auto* timeline  = engine.getTimeline();
+    auto* timeline  = engine.editTimeline();
     auto* director  = engine.getDirector();
     if (!timeline || !director) {
         std::cerr << "[AssertAudioWorkerSeekCountAtMost] FAIL: timeline/director unavailable"
@@ -9875,88 +9879,6 @@ CommandPtr CreateSignalLayerCommand::fromJson(const nlohmann::json& j) {
         j.value("trackIndex", 0),
         j.value("startFrame", FrameNumber{0}),
         j.value("duration",   FrameNumber{60}));
-}
-
-// ============================================================================
-// Precomp commands (ADR-0029 Phase A)
-// ============================================================================
-
-bool CreatePrecompDefinitionCommand::execute(Engine& engine) {
-    auto* lib = engine.getPrecompLibrary();
-    if (!lib) {
-        std::cerr << "[CreatePrecompDefinition] FAIL: no PrecompLibrary"
-                  << std::endl;
-        return false;
-    }
-    auto* def = lib->createDefinition(m_name, m_width, m_height,
-                                      m_frameRate, m_durationFrames);
-    if (!def) {
-        std::cerr << "[CreatePrecompDefinition] FAIL: createDefinition "
-                     "returned null" << std::endl;
-        return false;
-    }
-    m_createdId = def->id;
-    std::cout << "[CreatePrecompDefinition] OK name=" << m_name
-              << " id=" << def->id
-              << " canvas=" << m_width << "x" << m_height
-              << " fps=" << m_frameRate
-              << " durationFrames=" << m_durationFrames << std::endl;
-    return true;
-}
-
-nlohmann::json CreatePrecompDefinitionCommand::toJson() const {
-    return {{"type", "CreatePrecompDefinition"},
-            {"name", m_name},
-            {"width", m_width},
-            {"height", m_height},
-            {"frameRate", m_frameRate},
-            {"durationFrames", m_durationFrames}};
-}
-
-std::string CreatePrecompDefinitionCommand::getDescription() const {
-    return "Create precomp definition '" + m_name + "' " +
-           std::to_string(m_width) + "x" + std::to_string(m_height) +
-           " dur=" + std::to_string(m_durationFrames);
-}
-
-CommandPtr CreatePrecompDefinitionCommand::fromJson(const nlohmann::json& j) {
-    return std::make_unique<CreatePrecompDefinitionCommand>(
-        j.value("name", std::string{"Precomp"}),
-        j.value("width",  std::uint32_t{1920}),
-        j.value("height", std::uint32_t{1080}),
-        j.value("frameRate", 30.0),
-        j.value("durationFrames", FrameNumber{300}));
-}
-
-bool AssertPrecompDefinitionCountCommand::execute(Engine& engine) {
-    auto* lib = engine.getPrecompLibrary();
-    if (!lib) {
-        std::cerr << "[AssertPrecompDefinitionCount] FAIL: no PrecompLibrary"
-                  << std::endl;
-        return false;
-    }
-    const size_t actual = lib->count();
-    if (actual == m_count) {
-        std::cout << "[AssertPrecompDefinitionCount] OK count=" << actual
-                  << std::endl;
-        return true;
-    }
-    std::cerr << "[AssertPrecompDefinitionCount] FAIL: expected " << m_count
-              << ", got " << actual << std::endl;
-    return false;
-}
-
-nlohmann::json AssertPrecompDefinitionCountCommand::toJson() const {
-    return {{"type", "AssertPrecompDefinitionCount"}, {"count", m_count}};
-}
-
-std::string AssertPrecompDefinitionCountCommand::getDescription() const {
-    return "Assert precomp definition count == " + std::to_string(m_count);
-}
-
-CommandPtr AssertPrecompDefinitionCountCommand::fromJson(const nlohmann::json& j) {
-    const size_t count = j.value("count", static_cast<size_t>(0));
-    return std::make_unique<AssertPrecompDefinitionCountCommand>(count);
 }
 
 // ============================================================================

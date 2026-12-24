@@ -23,6 +23,8 @@
 #include "entity/components/OutputSurface.hpp"
 #include "entity/components/Model.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/components/Precomp.hpp"
+#include "entity/precomp/PrecompClock.hpp"
 #include "entity/components/ObjectAnimationOutput.hpp"
 #include "entity/components/OutputDisplay.hpp"
 #include "entity/components/Projector.hpp"
@@ -460,6 +462,19 @@ FrameNumber PlaybackTimeAuthority::mapToMediaFrame(entt::entity entity,
                                m_timeline ? m_timeline->getFrameRate() : 30.0).mediaFrame;
 }
 
+std::optional<FrameNumber> PlaybackTimeAuthority::mediaFrameAt(entt::entity entity,
+                                                              const Clip& clip,
+                                                              FrameNumber mainFrame) const {
+    if (!m_timeline) return std::nullopt;
+    const LayerClock clock = layerClock(m_registry, *m_timeline, entity, mainFrame);
+    const timeline::ClipWindow window = layerWindow(m_registry, *m_timeline, entity, clip);
+    if (!clock.active || clock.frame < clip.startFrame || clock.frame >= window.activeEnd) {
+        return std::nullopt;
+    }
+    return mapClipToMediaFrame(clip, m_registry.try_get<ClipPlaybackPhase>(entity),
+                               window.realEnd, clock.frame, clock.fps).mediaFrame;
+}
+
 std::string PlaybackTimeAuthority::lookupInputColorSpaceOverride(const Clip& clip) const {
     if (!m_projectManager) return {};
     if (clip.filepath.empty()) return {};
@@ -562,12 +577,13 @@ void PlaybackTimeAuthority::buildActiveSet(std::vector<ActiveClip>& out) const {
     auto view = m_registry.view<Clip, VideoTexture>();
     for (auto [entity, clip, videoTex] : view.each()) {
         if (!videoTex.isAllocated()) continue;
-        if (!isClipActiveAtFrame(clip, currentFrame)) continue;
+        const auto mediaFrame = mediaFrameAt(entity, clip, currentFrame);
+        if (!mediaFrame) continue;
 
         ActiveClip ac;
         ac.entity         = entity;
         ac.descriptorSlot = videoTex.descriptorSlot;
-        ac.mediaFrame     = mapToMediaFrame(entity, clip, currentFrame);
+        ac.mediaFrame     = *mediaFrame;
         ac.ocioOverride   = lookupInputColorSpaceOverride(clip);
         out.push_back(std::move(ac));
     }
@@ -751,6 +767,20 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
 
         bus::ClipCatalogEntry ce;
         ce.entity          = static_cast<std::uint64_t>(entity);
+        if (const auto* shadow = m_registry.try_get<PrecompShadow>(entity)) {
+            if (!m_timeline) continue;
+            const auto p = precompParams(m_registry, *m_timeline, shadow->instance);
+            if (!p) continue;
+            ce.precomp.instance            = static_cast<std::uint64_t>(shadow->instance);
+            ce.precomp.startFrame          = p->instanceStartFrame;
+            ce.precomp.duration            = p->instanceDuration;
+            ce.precomp.innerStartFrame     = p->innerStartFrame;
+            ce.precomp.leadFrames          = p->leadFrames;
+            ce.precomp.definitionDuration  = p->definitionDuration;
+            ce.precomp.definitionFrameRate = p->definitionFrameRate;
+            ce.precomp.speed               = p->speed;
+            ce.precomp.playbackMode        = static_cast<int>(p->playbackMode);
+        }
         ce.startFrame      = clip.startFrame;
         ce.duration        = clip.duration;
         ce.mediaStartFrame = clip.mediaStartFrame;
@@ -764,7 +794,8 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         ce.sectionBehavior = static_cast<int>(clip.sectionBehavior);
         // The show side works out the clip's window from these, without the
         // Timeline's sections.
-        const timeline::ClipWindow window = clipWindow(clip);
+        const timeline::ClipWindow window =
+            m_timeline ? layerWindow(m_registry, *m_timeline, entity, clip) : clipWindow(clip);
         ce.endAlignsWithSectionBreak = window.endsAtBreak;
         ce.endingBreakFadeSeconds    = window.breakFadeSeconds;
         ce.activeEndFrame            = window.activeEnd;
@@ -961,6 +992,9 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         } else if (const auto* sls = m_registry.try_get<SolidLayerState>(entity)) {
             snap.kind       = bus::GenerativeLayerSnapshot::Kind::Solid;
             snap.solidColor = sls->color;
+        } else if (const auto* pre = m_registry.try_get<PrecompInstance>(entity)) {
+            if (pre->definitionDuration <= 0) continue;  // its precomp is missing
+            snap.kind = bus::GenerativeLayerSnapshot::Kind::Precomp;
         } else {
             // No kind-specific state component → skip (defensive — the
             // editor-side creation paths always attach one).
@@ -1043,7 +1077,7 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
     const FrameNumber currentFrame = m_timeline ? m_timeline->getCurrentFrame() : 0;
 
     out.layerEffects.clear();
-    for (auto [layerEntity, chain] : m_registry.view<EffectChain>().each()) {
+    for (auto [layerEntity, chain] : m_registry.view<EffectChain>(entt::exclude<PrecompMember>).each()) {
         bus::LayerEffectsSnapshot lfx;
         lfx.entity = entityToU64(layerEntity);
 
@@ -1059,9 +1093,10 @@ void PlaybackTimeAuthority::buildSceneSnapshot(bus::SceneSnapshot& out) const {
         // entities without a Clip component (e.g. future generative layers).
         FrameNumber localFrame = currentFrame;
         if (const auto* clip = m_registry.try_get<Clip>(layerEntity)) {
-            localFrame = (currentFrame >= clip->startFrame)
-                            ? (currentFrame - clip->startFrame)
-                            : FrameNumber{0};
+            const FrameNumber now = m_timeline
+                ? layerClock(m_registry, *m_timeline, layerEntity, currentFrame).frame
+                : currentFrame;
+            localFrame = std::max<FrameNumber>(now - clip->startFrame, 0);
         }
 
         // Resolve the chain to an enabled-only, topologically ordered
@@ -1227,21 +1262,23 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
 
     // Show thread reads ONLY the clip catalog — zero registry access.
     for (const auto& ce : scene.clipCatalog) {
+        const LayerClock clock = catalogClock(ce, currentFrame, timelineFrameRate);
+        if (!isShowing(ce, clock)) continue;
         const Clip clip = clipFromCatalog(ce);
-        if (!isClipActiveAtFrame(clip, currentFrame)) continue;
 
         bus::ClipRenderState c;
         c.entity       = ce.entity;
         c.slot         = ce.descriptorSlot;
         c.slotGeneration = ce.descriptorGeneration;  // #90
-        c.mediaFrame   = mapToMediaFrameFromCatalog(ce, currentFrame, timelineFrameRate, rateNowNs);
+        c.mediaFrame   = mapToMediaFrameFromCatalog(ce, clock.frame, clock.fps, rateNowNs);
         c.ocioOverride = ce.ocioOverride;
         c.transformMatrix = ce.transformMatrix;
         c.opacity      = ce.opacity;
         c.blendMode    = static_cast<BlendMode>(ce.blendMode);
         c.zOrder       = ce.zOrder;
         c.targetScreen = ce.targetScreen;
-        c.sectionFadeMultiplier = computeSectionFadeMultiplier(clip);
+        // A precomp instance fades as a whole, like any layer on the timeline.
+        if (!ce.precomp.inUse()) c.sectionFadeMultiplier = computeSectionFadeMultiplier(clip);
         // Same predicate mapToMediaFrameFromCatalogEx uses to take its
         // continuation branch — keep the two in lockstep, or the renderer's
         // idea of "is this clip moving" drifts from the frame math's.
@@ -1251,7 +1288,7 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
         // NEW-07 + ADR-0028: re-evaluate animation tracks at the show thread's
         // current frame; apply engaged remote overlay on top. No-op for static
         // clips with no remote engagement.
-        applyBakedAnimation(ce, currentFrame, m_remoteStore, c);
+        applyBakedAnimation(ce, clock.frame, m_remoteStore, c);
 
         out.activeClips.push_back(std::move(c));
     }
@@ -1419,7 +1456,9 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
         c.targetScreen          = ac.targetScreen;
         const auto* ce = findCatalog(ac.entity);
         if (ce && !ce->visible) continue;
-        if (ce) {
+        if (ce && ce->precomp.inUse()) {
+            c.precompTarget = ce->precomp.instance;
+        } else if (ce) {
             fillRoutes(c, ce->routes, ce->mode, ac.targetScreen);
         } else {
             static const std::vector<bus::ContentLayerRoute> kEmpty;
@@ -1451,7 +1490,11 @@ void PlaybackTimeAuthority::buildRenderFrame(bus::RenderFrame& out,
             // Animated effect params: re-evaluate at the live frame so
             // they keep moving during editor stalls (NEW-07). Mutates
             // only this per-frame copy, never the cached snapshot.
-            if (ce) reEvaluateEffectTracks(c, ce->startFrame, currentFrame);
+            if (ce) {
+                reEvaluateEffectTracks(
+                    c, ce->startFrame,
+                    catalogClock(*ce, currentFrame, timelineFrameRate).frame);
+            }
         }
         // Move — `c` carries routes + effect paramBlobs/tracks; a copy
         // here would double the per-frame allocation tax on the show

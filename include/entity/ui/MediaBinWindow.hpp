@@ -34,6 +34,7 @@ public:
     void setFindMissingMediaCallback(std::function<void()> cb) { m_findMissingMedia = std::move(cb); }
 
 private:
+    void renderPrecomps();
     void renderPendingImportModal();
     void renderPendingDuplicateModal();
 

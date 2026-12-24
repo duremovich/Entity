@@ -1,0 +1,24 @@
+{
+    "version": 1,
+    "description": "A section break stops the main timeline; a precomp on it stops with it and goes on after GO (ADR-0029).",
+    "commands": [
+        {"type": "CreatePrecompDefinition", "name": "P", "width": 64, "height": 64, "frameRate": 30, "durationFrames": 16},
+        {"type": "ImportVideo", "precomp": "P", "filepath": "test_media/gradient_seq/frame_000.png", "trackIndex": 0, "position": 0},
+        {"type": "CreatePrecompInstance", "definition": "P", "trackIndex": 0, "startFrame": 0, "duration": 300},
+        {"type": "SetPrecompInstance", "trackIndex": 0, "layerIndex": 0, "playbackMode": "Loop"},
+        {"type": "AddSectionBreak", "breakFrame": 30, "name": "B"},
+        {"type": "WaitSeconds", "count": 0.3},
+        {"type": "Play"},
+        {"type": "WaitUntilPlaybackState", "state": "Paused", "timeoutSeconds": 40},
+        {"type": "AssertPlayheadAtFrame", "frame": 30, "tolerance": 0},
+        {"type": "AssertPrecompInstance", "trackIndex": 0, "layerIndex": 0, "shadows": 1, "innerFrame": 14},
+        {"type": "WaitSeconds", "count": 1.0},
+        {"type": "AssertPrecompInstance", "trackIndex": 0, "layerIndex": 0, "innerFrame": 14},
+        {"type": "SectionGo"},
+        {"type": "WaitUntilPlayheadAtLeast", "frame": 60, "timeoutSeconds": 20},
+        {"type": "Pause"},
+        {"type": "SeekToFrame", "frame": 61},
+        {"type": "AssertPrecompInstance", "trackIndex": 0, "layerIndex": 0, "shadows": 1, "innerFrame": 13},
+        {"type": "Exit"}
+    ]
+}

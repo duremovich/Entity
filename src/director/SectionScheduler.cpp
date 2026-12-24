@@ -7,6 +7,7 @@
 #include "entity/components/ClipPlaybackPhase.hpp"
 #include "entity/components/Layer.hpp"
 #include "entity/components/ObjectAnimationLayer.hpp"
+#include "entity/components/Precomp.hpp"
 #include "entity/timeline/Timeline.hpp"
 
 #include <algorithm>
@@ -238,7 +239,8 @@ void SectionScheduler::seedContinuationAt(FrameNumber breakTimelineFrame) {
     const double timelineFrameRate = m_timeline->getFrameRate() > 0.0
         ? m_timeline->getFrameRate() : 30.0;
 
-    auto view = m_registry.view<Clip>();
+    // Layers of a precomp have no section breaks: their frames are the precomp's.
+    auto view = m_registry.view<Clip>(entt::exclude<PrecompMember, PrecompShadow>);
     for (auto entity : view) {
         const Clip& clip = view.get<Clip>(entity);
 

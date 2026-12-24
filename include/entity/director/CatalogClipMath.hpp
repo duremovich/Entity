@@ -9,6 +9,7 @@
 #include "entity/bus/Message.hpp"
 #include "entity/components/Clip.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
+#include "entity/precomp/PrecompClock.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -20,6 +21,14 @@ namespace entity {
 // computeSectionFadeMultiplier, and computeExtendedDuration.
 // FFmpeg pointer fields stay null — only the scheduling/math fields matter.
 Clip clipFromCatalog(const bus::ClipCatalogEntry& e);
+
+// The clock a catalog entry runs on when the main timeline is at `mainFrame`: that
+// frame itself, or for a clip in a precomp instance the frame of the precomp it
+// shows. Everything below that takes a timeline frame and rate wants this one.
+LayerClock catalogClock(const bus::ClipCatalogEntry& e, FrameNumber mainFrame, double mainFps);
+
+// Is the clip showing? `clock` from catalogClock.
+bool isShowing(const bus::ClipCatalogEntry& e, const LayerClock& clock);
 
 struct MappedMediaFrame {
     FrameNumber mediaFrame{0};
