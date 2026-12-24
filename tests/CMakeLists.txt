@@ -105,7 +105,8 @@ target_link_libraries(EntityMediaTests
 )
 
 include(GoogleTest)
-gtest_discover_tests(EntityMediaTests)
+# The default 5 s is too short for a cold exe on a busy machine, and fails the build.
+gtest_discover_tests(EntityMediaTests DISCOVERY_TIMEOUT 60)
 
 # ============================================================================
 # D3D12-device-requiring unit tests.
