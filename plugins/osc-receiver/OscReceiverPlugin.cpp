@@ -68,6 +68,7 @@
   #include <arpa/inet.h>
   #include <netinet/in.h>
   #include <sys/socket.h>
+  #include <poll.h>
   #include <unistd.h>
   using socket_t = int;
   static constexpr socket_t ENTITY_OSC_INVALID = -1;
@@ -298,6 +299,18 @@ void parsePacket(const std::uint8_t* bytes, std::size_t len) {
 // ---------------------------------------------------------------------------
 // UDP listener thread.
 
+// Waits for a packet, false if none came in time. Not with SO_RCVTIMEO: when that runs
+// out, Windows cancels the receive, and a packet that arrives just then is lost.
+bool waitForPacket(socket_t socket, int ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{socket, POLLRDNORM, 0};
+    return ::WSAPoll(&p, 1, ms) > 0;
+#else
+    pollfd p{socket, POLLIN, 0};
+    return ::poll(&p, 1, ms) > 0;
+#endif
+}
+
 void workerLoop() {
 #if defined(TRACY_ENABLE)
     tracy::SetThreadName("OSC");
@@ -321,6 +334,8 @@ void workerLoop() {
             }
         }
 
+        if (!waitForPacket(s.socket, 250)) continue;
+
         sockaddr_in from{};
         socklen_t fromLen = sizeof(from);
         int n = ::recvfrom(s.socket,
@@ -333,7 +348,6 @@ void workerLoop() {
         if (n >= 0) continue;  // 0: an empty packet
 #ifdef _WIN32
         int err = ::WSAGetLastError();
-        if (err == WSAETIMEDOUT) continue;
         if (err == WSAEINTR) continue;
         if (err == WSAEMSGSIZE) continue;  // larger than the buffer: dropped
         if (!s.running.load(std::memory_order_acquire)) break;
@@ -379,17 +393,6 @@ bool startListener(std::uint16_t port) {
 #endif
         return false;
     }
-
-#ifdef _WIN32
-    DWORD timeoutMs = 250;
-    ::setsockopt(s.socket, SOL_SOCKET, SO_RCVTIMEO,
-                 reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
-#else
-    timeval tv{};
-    tv.tv_sec  = 0;
-    tv.tv_usec = 250'000;
-    ::setsockopt(s.socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-#endif
 
     s.running.store(true, std::memory_order_release);
     s.worker = std::thread(&workerLoop);

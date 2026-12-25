@@ -57,6 +57,7 @@
   #include <arpa/inet.h>
   #include <netinet/in.h>
   #include <sys/socket.h>
+  #include <poll.h>
   #include <unistd.h>
   using socket_t = int;
   static constexpr socket_t kInvalidSocket = -1;
@@ -206,18 +207,19 @@ socket_t bindUdp(std::uint16_t port, bool reuseAddr) {
         return kInvalidSocket;
     }
 
-    // 250 ms recv timeout so the worker re-checks the running flag.
-#ifdef _WIN32
-    DWORD tmo = 250;
-    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
-                 reinterpret_cast<const char*>(&tmo), sizeof(tmo));
-#else
-    timeval tv{};
-    tv.tv_sec  = 0;
-    tv.tv_usec = 250'000;
-    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-#endif
     return s;
+}
+
+// Waits for a packet, false if none came in time. Not with SO_RCVTIMEO: when that runs
+// out, Windows cancels the receive, and a packet that arrives just then is lost.
+bool waitForPacket(socket_t socket, int ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{socket, POLLRDNORM, 0};
+    return ::WSAPoll(&p, 1, ms) > 0;
+#else
+    pollfd p{socket, POLLIN, 0};
+    return ::poll(&p, 1, ms) > 0;
+#endif
 }
 
 // -----------------------------------------------------------------------------
@@ -230,6 +232,7 @@ void artnetWorkerLoop() {
     auto& s = state();
     std::vector<std::uint8_t> buf(2048);
     while (s.running.load(std::memory_order_acquire)) {
+        if (!waitForPacket(s.artnetSocket, 250)) continue;
         sockaddr_in from{};
 #ifdef _WIN32
         int fromLen = sizeof(from);
@@ -267,15 +270,6 @@ void sacnWorkerLoop() {
     tracy::SetThreadName("DMX sACN");
 #endif
     auto& s = state();
-    // A project is opened, or its mappings edited, without a word to this thread,
-    // and without joining its groups nothing arrives that could wake it.
-#ifdef _WIN32
-    const DWORD wake = 500;  // ms
-#else
-    const timeval wake{0, 500'000};
-#endif
-    ::setsockopt(s.sacnSocket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wake),
-                 sizeof(wake));
     std::chrono::steady_clock::time_point nextJoin{};
 
     std::vector<std::uint8_t> buf(2048);
@@ -285,6 +279,9 @@ void sacnWorkerLoop() {
             if (s.ctx) s.resolver.refreshFromProject(s.ctx);
             s.sacnMembership.resync(s.sacnSocket, s.resolver.activeUniverses());
         }
+        // A project is opened, or its mappings edited, without a word to this thread,
+        // and without joining its groups nothing arrives that could wake it.
+        if (!waitForPacket(s.sacnSocket, 500)) continue;
         sockaddr_in from{};
 #ifdef _WIN32
         int fromLen = sizeof(from);
@@ -401,7 +398,7 @@ extern "C" void entity_plugin_dmx_artnet_shutdown() {
         s.sender.reset();
     }
 
-    // Close inbound sockets to unblock recvfrom.
+    // Close the inbound sockets: the workers notice at the latest when their wait is over.
     if (s.artnetSocket != kInvalidSocket) {
         closeSocket(s.artnetSocket);
         s.artnetSocket = kInvalidSocket;
