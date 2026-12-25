@@ -2250,6 +2250,13 @@ bool EditPropertiesCommand::targetGone(Engine& engine) const {
     return !engine.getRegistry().valid(m_entity);  // a parked one may come back
 }
 
+bool EditPropertiesCommand::editsStage(Engine& engine) const {
+    const auto& registry = engine.getRegistry();
+    return registry.valid(m_entity) &&
+           registry.any_of<Screen, Prop, Projector, OutputDisplay, OutputSurface,
+                           ContentRoutingAsset>(m_entity);
+}
+
 nlohmann::json EditPropertiesCommand::toJson() const {
     // Not enough to run it again: nothing records scripts yet (#140).
     return {{"type", "EditProperties"}};
@@ -4190,7 +4197,8 @@ void captureCurrentRouting(entt::registry& registry, entt::entity clipEntity,
 // false if any named screen can't be resolved.
 bool applyContentRoutingSpec(entt::registry& registry, entt::entity clipEntity, Clip& clip,
                               const std::string& mode,
-                              const std::vector<SetContentRoutingCommand::TargetSpec>& targets) {
+                              const std::vector<SetContentRoutingCommand::TargetSpec>& targets,
+                              bool held) {
     RouteMode kindMode = RouteMode::Direct;
     if (mode == "Tiled")        kindMode = RouteMode::Tiled;
     else if (mode == "FeedMap") kindMode = RouteMode::FeedMap;
@@ -4232,8 +4240,9 @@ bool applyContentRoutingSpec(entt::registry& registry, entt::entity clipEntity, 
         // Multi-target or non-identity uvRect: spin up a custom asset.
         // If the layer already references a user-created asset, reuse it
         // in place instead of leaking new "Custom Routing N" entries on
-        // every edit.
-        const auto* existingRef = registry.try_get<ContentRoutingRef>(clipEntity);
+        // every edit. Not during a hold: the outputs use that asset too.
+        const auto* existingRef =
+            held ? nullptr : registry.try_get<ContentRoutingRef>(clipEntity);
         bool mutatedExisting = false;
         if (existingRef && existingRef->asset != entt::null &&
             registry.valid(existingRef->asset)) {
@@ -4275,7 +4284,8 @@ bool SetContentRoutingCommand::execute(Engine& engine) {
         captureCurrentRouting(registry, clipEntity, m_previousMode, m_previousTargets);
         m_previousCaptured = true;
     }
-    return applyContentRoutingSpec(registry, clipEntity, *clip, m_mode, m_targets);
+    return applyContentRoutingSpec(registry, clipEntity, *clip, m_mode, m_targets,
+                                   engine.programHeld());
 }
 
 bool SetContentRoutingCommand::undo(Engine& engine) {
@@ -4289,7 +4299,7 @@ bool SetContentRoutingCommand::undo(Engine& engine) {
     auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) return false;
     return applyContentRoutingSpec(registry, clipEntity, *clip,
-                                    m_previousMode, m_previousTargets);
+                                    m_previousMode, m_previousTargets, engine.programHeld());
 }
 
 nlohmann::json SetContentRoutingCommand::toJson() const {

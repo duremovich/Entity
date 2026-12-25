@@ -315,6 +315,7 @@ private:
     class DroppedChanges;
     std::optional<Hold> m_hold;
     int                 m_lastHoldId{0};
+    bool                m_dropping{false};
 
     void remember(const Step& step, bool done);
     /** Undo or redo it, whatever the stacks say. */

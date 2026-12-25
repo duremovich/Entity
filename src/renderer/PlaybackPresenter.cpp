@@ -63,12 +63,12 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
     upload(rf);
 }
 
-void PlaybackPresenter::exchangeFrames(entt::entity clip, entt::entity other, uint32_t slot,
-                                       uint32_t generation,
+void PlaybackPresenter::exchangeFrames(entt::entity clip, entt::entity other, uint32_t oldSlot,
+                                       uint32_t oldGeneration,
                                        const std::function<void()>& exchange) {
-    const std::lock_guard lock(m_uploadMutex);
+    const std::lock_guard<LockableBase(std::mutex)> lock(m_uploadMutex);
     std::erase_if(m_exchanged, [&](const Exchange& x) { return x.clip == clip; });
-    m_exchanged.push_back({clip, other, slot, generation});
+    m_exchanged.push_back({clip, other, oldSlot, oldGeneration});
     exchange();
 }
 
@@ -78,8 +78,8 @@ bool PlaybackPresenter::mayUpload(const bus::ClipRenderState& clip) {
         return x.clip == entity || x.other == entity;
     });
     if (it == m_exchanged.end()) return true;
-    if (it->other == entity || clip.slot != static_cast<int>(it->slot) ||
-        clip.slotGeneration != it->generation) {
+    if (it->other == entity || (clip.slot == static_cast<int>(it->oldSlot) &&
+                                clip.slotGeneration == it->oldGeneration)) {
         return false;
     }
     m_exchanged.erase(it);
@@ -88,7 +88,7 @@ bool PlaybackPresenter::mayUpload(const bus::ClipRenderState& clip) {
 
 void PlaybackPresenter::upload(const bus::RenderFrame& rf) {
     if (!m_renderer || !m_frameCache) return;
-    const std::lock_guard uploading(m_uploadMutex);
+    const std::lock_guard<LockableBase(std::mutex)> uploading(m_uploadMutex);
 
     auto funcStart = std::chrono::high_resolution_clock::now();
     int cacheHits = 0;

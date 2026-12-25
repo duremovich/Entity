@@ -43,7 +43,7 @@ public:
     PreviewDoubles(entt::registry& document, ClipFn provision)
         : m_document(document), m_provision(std::move(provision)) {}
 
-    /** The clips that need one now. The first few get it. `forTake`: with sound (AudioSource). */
+    /** The clips that need one now. The first few get it, for a take a few more. */
     void update(const std::vector<entt::entity>& changed, bool forTake = false);
 
     /** The double that plays for this clip, or null. */
@@ -54,7 +54,7 @@ public:
     struct Double {
         entt::entity entity{entt::null};
         entt::entity of{entt::null};
-        int          idle{0};
+        int          idle{0};  // updates since it was needed
     };
     const std::vector<Double>& all() const { return m_doubles; }
 

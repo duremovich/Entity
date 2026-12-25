@@ -112,6 +112,7 @@ void AudioSystem::createWorker(entt::entity e, entt::registry& registry) {
     if (m_audioEngine)
         m_audioEngine->mixer().registerSource(&worker->mixSource);
 
+    std::cout << "[Audio] worker started for " << worker->filepath << std::endl;
     worker->running.store(true);
     worker->thread = std::thread(&audioDecodeThreadFunc, worker);
     {
@@ -152,6 +153,7 @@ void AudioSystem::destroyClipWorker(entt::entity e) {
 
 void AudioSystem::exchangeClips(entt::entity a, entt::entity b) {
     std::lock_guard<LockableBase(std::mutex)> lock(m_workersMutex);
+    if (!m_workers.contains(b)) return;  // then a's own is better than none
     auto wa = m_workers.extract(a);
     auto wb = m_workers.extract(b);
     if (wa) {

@@ -1,3 +1,4 @@
+#include "entity/director/PreviewDoubles.hpp"
 #include "entity/command/PrecompCommands.hpp"
 
 #include "entity/components/Precomp.hpp"
@@ -376,7 +377,7 @@ bool AssertPrecompInstanceCommand::execute(Engine& engine) {
     }
     json got;
     std::size_t shadows = 0;
-    for (auto [s, shadow] : registry.view<PrecompShadow>().each()) shadows += shadow.instance == e;
+    for (auto [s, shadow] : registry.view<PrecompShadow>(entt::exclude<PreviewDouble>).each()) shadows += shadow.instance == e;
     got["shadows"]         = shadows;
     got["resolved"]        = pre->definitionDuration > 0;
     got["innerStartFrame"] = pre->innerStartFrame;

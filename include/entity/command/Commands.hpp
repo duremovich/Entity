@@ -1193,6 +1193,8 @@ public:
     bool execute(Engine& engine) override;
     bool undo(Engine& engine) override;
     bool targetGone(Engine& engine) const override;
+    /** A screen, an output and the like: never held (ADR-0031). */
+    bool editsStage(Engine& engine) const;
     const char* getTypeName() const override { return "EditProperties"; }
     nlohmann::json toJson() const override;
     std::string getDescription() const override { return "Edit properties"; }

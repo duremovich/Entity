@@ -74,7 +74,7 @@ TEST(PreviewDoubles, PlaysWhatTheClipPlays) {
     EXPECT_EQ(r.document.get<Clip>(d).mediaStartFrame, 7);
     EXPECT_EQ(r.path(d), r.document.get<ClipDecodeState>(e).decoder->getFilePath());
     EXPECT_TRUE((r.document.all_of<FrameBuffer, VideoTexture>(d)));
-    EXPECT_FALSE(r.document.all_of<AudioSource>(d));  // silent
+    EXPECT_TRUE(r.document.all_of<AudioSource>(d));  // AudioSystem keeps it silent
     EXPECT_EQ(r.asked, std::vector{d});
 
     r.document.get<Clip>(e).mediaStartFrame = 9;
@@ -136,7 +136,7 @@ TEST(PreviewDoubles, SkipsAClipWithoutAFileAndLeavesNothingBehind) {
     EXPECT_TRUE(r.doubles.of(e) == entt::null);
 }
 
-TEST(PreviewDoubles, ATakeMakesMoreAndGivesThemSound) {
+TEST(PreviewDoubles, ATakeMakesMoreAndTheyHaveSound) {
     Rig r;
     std::vector<entt::entity> clips;
     for (int i = 0; i < 10; ++i) {
@@ -145,7 +145,6 @@ TEST(PreviewDoubles, ATakeMakesMoreAndGivesThemSound) {
     }
     r.doubles.update(clips);
     ASSERT_EQ(r.doubles.all().size(), PreviewDoubles::kMost);
-    EXPECT_FALSE(r.document.all_of<AudioSource>(r.doubles.of(clips[0])));
     const entt::entity first = r.doubles.of(clips[0]);
 
     r.doubles.update(clips, /*forTake=*/true);

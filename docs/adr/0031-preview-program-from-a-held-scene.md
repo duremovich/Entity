@@ -152,8 +152,8 @@ Where this differs from the text above, this holds.
   after the take nothing seeks, opens a file or changes the size of a texture. The show
   thread may draw the old scene once more after the exchange, so until it gets the new one it
   uploads nothing for that clip. Sound of what a take waits for runs along muted, in time.
-  The price: a take of a changed clip waits for its decoder, where it used to come at once
-  with the old picture. Clips beyond the 8 and those that take longer than 2 s do as before.
+  The price: a take of a changed clip waits for its decoder and its sound (0.1 to 0.3 s,
+  measured with four clips of 1080p), where it used to come at once with the old picture. Clips beyond the 8 and those that take longer than 2 s do as before.
 - **Drop** ends a hold without its changes. The dispatcher remembers what is done and undone
   during a hold and takes it back as one step; older steps that were undone meanwhile are done
   again. The outputs must not notice, so what is live during a hold (stage, outputs, master
@@ -162,11 +162,12 @@ Where this differs from the text above, this holds.
   (`SetTextLayerProperties`, `AddKeyframe`, `ClearKeyframes`, the signal ones) and the colour
   space of a media bin entry are not taken back.
 
+- A clip in a precomp has a double as well, on the clock of the same instance.
+- A layer that gets another custom routing during a hold gets a new asset. Otherwise the one
+  it has is changed in place, and assets are live.
+
 Not there yet:
 
-- Clips inside a precomp that changed: the preview shows them as they are on the outputs,
-  and the window says so. Their doubles would have to run on the clock of the precomp.
-- The same clips keep their last picture after the take until their decoders have caught up.
 - Restore Original is refused for a file the held show plays. An import that should
   replace such a file is linked from where it lies instead.
 - Content routings are not held, like the rest of the stage.

@@ -5898,19 +5898,28 @@ void Engine::holdProgram() {
 void Engine::takeProgram() {
     if (m_held && !m_takeDeadline) {
         m_takeDeadline = std::chrono::steady_clock::now() + kTakeWaits;
+        m_takePrepared = false;
         playFrom(m_held.get());
     }
 }
 
 bool Engine::hasPictureAndSound(entt::entity e, FrameNumber mediaFrame) const {
     if (!m_registry.get<VideoTexture>(e).isAllocated()) return false;
-    const bool playing = m_timeline->getPlaybackState() == PlaybackState::Playing;
-    if (m_frameCache && (playing ? !m_frameCache->nearestTo(e, mediaFrame)
-                                 : !m_frameCache->has(e, mediaFrame))) {
+    // The decoder must have been sent there already, or it still seeks after the take. While
+    // the clip runs, a frame close by will do: the presenter takes that as well.
+    constexpr FrameNumber kNoSeek = 8, kCloseBy = 15;
+    const auto worker = m_decodeSystem ? m_decodeSystem->getWorker(e) : nullptr;
+    if (!worker || worker->seekPending.load() ||
+        std::abs(worker->lastRequestedFrame.load() - mediaFrame) > kNoSeek) {
         return false;
     }
-    const auto worker = m_decodeSystem ? m_decodeSystem->getWorker(e) : nullptr;
-    if (worker && worker->seekPending.load()) return false;
+    const bool playing = m_timeline->getPlaybackState() == PlaybackState::Playing;
+    if (m_frameCache && playing) {
+        const auto closest = m_frameCache->nearestTo(e, mediaFrame);
+        if (!closest || std::abs(*closest - mediaFrame) > kCloseBy) return false;
+    } else if (m_frameCache && !m_frameCache->has(e, mediaFrame)) {
+        return false;
+    }
     // No worker: no sound, or no device to play it on.
     return !m_audioSystem || !m_audioSystem->hasWorker(e) || m_audioSystem->isWorkerSeekReady(e);
 }
@@ -5918,7 +5927,7 @@ bool Engine::hasPictureAndSound(entt::entity e, FrameNumber mediaFrame) const {
 bool Engine::documentReady() const {
     const FrameNumber now = m_timeline->getCurrentFrame();
     for (auto [e, clip, texture] : m_registry.view<Clip, VideoTexture, FrameBuffer>().each()) {
-        if (!clip.loaded || m_registry.all_of<PrecompMember>(e)) continue;
+        if (!clip.loaded || m_registry.any_of<PrecompMember, PreviewDouble>(e)) continue;
         if (const auto* shadow = m_registry.try_get<PrecompShadow>(e);
             shadow && m_registry.all_of<PrecompPreview>(shadow->instance)) {
             continue;
@@ -5928,6 +5937,16 @@ bool Engine::documentReady() const {
         if (!texture.isAllocated()) return false;
         // The rest has a picture, or a double if it is the wrong one.
         if (!m_held->plays(e) && !hasPictureAndSound(e, *frame)) return false;
+    }
+    for (const auto& d : m_previewDoubles->all()) {
+        if (d.idle > 0) continue;
+        const auto frame = m_timeAuthority->mediaFrameAt(d.entity, m_registry.get<Clip>(d.entity),
+                                                         now, &m_registry);
+        if (!frame || hasPictureAndSound(d.entity, *frame)) continue;
+        if (!m_registry.get<VideoTexture>(d.entity).isAllocated()) return false;
+        // Not for one that never will: the show needs all decoders, or the file is broken.
+        const auto worker = m_decodeSystem ? m_decodeSystem->getWorker(d.entity) : nullptr;
+        if (worker && !worker->initFailed.load()) return false;
     }
     return true;
 }
@@ -5970,12 +5989,8 @@ std::vector<entt::entity> Engine::clipsWithOtherPicture() const {
 std::vector<entt::entity> Engine::updateDoubles() {
     // The breaks that the held show has passed, as at the take.
     m_held->handBack(m_registry);
-    // Not in precomps: those run on another clock.
     const std::vector<entt::entity> changed = clipsWithOtherPicture();
-    std::vector<entt::entity> onTimeline;
-    std::copy_if(changed.begin(), changed.end(), std::back_inserter(onTimeline),
-                 [this](entt::entity e) { return !m_registry.all_of<PrecompShadow>(e); });
-    m_previewDoubles->update(onTimeline, m_takeDeadline.has_value());
+    m_previewDoubles->update(changed, m_takeDeadline.has_value());
     return changed;
 }
 
@@ -5983,17 +5998,20 @@ std::unordered_set<entt::entity> Engine::takeDoubles() {
     std::unordered_set<entt::entity> taken;
     for (const auto& d : m_previewDoubles->all()) {
         auto* own = m_registry.valid(d.of) ? m_registry.try_get<VideoTexture>(d.of) : nullptr;
-        if (!own || !m_decodeSystem || !m_audioSystem || !m_playbackPresenter) continue;
+        // Not one that is no longer needed: the outputs show the right frame already.
+        if (d.idle > 0 || !own || !m_decodeSystem || !m_audioSystem || !m_playbackPresenter) continue;
         const auto frame = m_timeAuthority->mediaFrameAt(
             d.entity, m_registry.get<Clip>(d.entity), m_timeline->getCurrentFrame(), &m_registry);
         if (!frame || !hasPictureAndSound(d.entity, *frame)) continue;  // it was late
 
         auto& other = m_registry.get<VideoTexture>(d.entity);
         std::swap(*own, other);
+        // The scene that is on the outputs now is the held one.
+        const auto* shown = m_held->registry().try_get<VideoTexture>(d.of);
         m_playbackPresenter->exchangeFrames(
-            d.of, d.entity, own->descriptorSlot, own->generation, [&] {
-                m_decodeSystem->exchangeClips(d.of, d.entity);
-            });
+            d.of, d.entity, shown ? shown->descriptorSlot : UINT32_MAX,
+            shown ? shown->generation : 0,
+            [&] { m_decodeSystem->exchangeClips(d.of, d.entity); });
         m_audioSystem->exchangeClips(d.of, d.entity);
         taken.insert(d.of);
     }
@@ -6098,6 +6116,8 @@ void Engine::updateTake() {
     if (!m_held || !m_takeDeadline) return;
     const bool late = std::chrono::steady_clock::now() >= *m_takeDeadline;
     updateDoubles();
+    // What it needs must have been through the systems above once, or it looks finished.
+    if (!std::exchange(m_takePrepared, true)) return;
     if (!late && !documentReady()) return;
     if (late) std::cerr << "[Program] taken before all its clips had a picture" << std::endl;
 

@@ -3,6 +3,8 @@
 #include "entity/bus/Message.hpp"
 #include "entity/core/Types.hpp"
 #include "entity/media/FrameCache.hpp"   // FrameLease (returned by value)
+#include "entity/profile/Tracy.hpp"
+
 #include <entt/entt.hpp>
 #include <memory>
 #include <functional>
@@ -84,11 +86,11 @@ public:
     // The upload half of it. Only for clips that present() doesn't get.
     void upload(const bus::RenderFrame& rf);
 
-    // Editor thread, at a take: `exchange` gives the clip other frames, for the texture in
-    // `slot`. A scene from before may still be drawn. It must not get them into the
-    // clip's old texture, nor the old ones into `slot` through `other`.
-    void exchangeFrames(entt::entity clip, entt::entity other, uint32_t slot,
-                        uint32_t generation, const std::function<void()>& exchange);
+    // Editor thread, at a take: `exchange` gives the clip other frames, for another
+    // texture. A scene from before may still be drawn. It must not get them into the
+    // clip's old texture, nor the old ones into the new texture through `other`.
+    void exchangeFrames(entt::entity clip, entt::entity other, uint32_t oldSlot,
+                        uint32_t oldGeneration, const std::function<void()>& exchange);
 
     // Phase D — refresh the per-clip section-fade-multiplier cache from
     // the bus payload. Called from present() but exposed separately so
@@ -156,13 +158,13 @@ private:
     // registry.destroy() — see ADR-0014.
     std::unordered_map<entt::entity, ClipDisplayState> m_clipDisplayState;
 
-    // See exchangeFrames(). Each is gone when a scene with the new slot comes.
+    // See exchangeFrames(). Each is gone when a scene has the clip in another slot.
     struct Exchange {
         entt::entity clip, other;
-        uint32_t     slot, generation;
+        uint32_t     oldSlot, oldGeneration;
     };
     bool mayUpload(const bus::ClipRenderState& clip);
-    std::mutex            m_uploadMutex;
+    TracyLockable(std::mutex, m_uploadMutex);
     std::vector<Exchange> m_exchanged;  // guarded by it
 };
 

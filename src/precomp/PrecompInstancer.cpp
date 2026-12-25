@@ -1,5 +1,6 @@
 #include "entity/precomp/PrecompInstancer.hpp"
 
+#include "entity/director/PreviewDoubles.hpp"
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/SolidLayerState.hpp"
 #include "entity/components/TextLayerState.hpp"
@@ -136,7 +137,7 @@ PrecompInstancer::PrecompInstancer(entt::registry& registry, PrecompLibrary& lib
 void PrecompInstancer::update(const std::string& openDefinition) {
     // Copies whose instance was deleted, or is waiting in the undo history.
     std::vector<entt::entity> orphans;
-    for (auto [e, shadow] : m_registry.view<PrecompShadow>().each()) {
+    for (auto [e, shadow] : m_registry.view<PrecompShadow>(entt::exclude<PreviewDouble>).each()) {
         if (!m_registry.valid(shadow.instance) ||
             !m_registry.all_of<PrecompInstance>(shadow.instance)) {
             orphans.push_back(e);
@@ -173,7 +174,7 @@ void PrecompInstancer::sync(entt::entity instance, const PrecompDefinition& def)
     }
 
     std::unordered_map<entt::entity, entt::entity> shadowOf;  // by original
-    for (auto [e, shadow] : m_registry.view<PrecompShadow>().each()) {
+    for (auto [e, shadow] : m_registry.view<PrecompShadow>(entt::exclude<PreviewDouble>).each()) {
         if (shadow.instance == instance) shadowOf[shadow.masterEntity] = e;
     }
 

@@ -851,7 +851,10 @@ bool CommandDispatcher::apply(Engine& engine, UndoableCommand& step, bool redo) 
 namespace {
 
 // Not held: these act on the outputs at once, also during a hold.
-bool isLive(const Command& command) {
+bool isLive(Engine& engine, const Command& command) {
+    if (const auto* edit = dynamic_cast<const EditPropertiesCommand*>(&command)) {
+        return edit->editsStage(engine);
+    }
     static const std::unordered_set<std::string_view> kLive{
         "EditStage", "AssignScreenToDisplay", "SetOutputEnabled", "DeleteModel",
         "SetMasterGain", "SetMasterMute", "SetDmxMappingsJson", "SetOscMappingsJson"};
@@ -873,8 +876,10 @@ public:
 
     bool undo(Engine& engine) override {
         std::deque<Step> stack = m_dispatcher.m_undoStack;
-        const bool held = m_dispatcher.m_hold.has_value();
-        engine.holdProgram();
+        // Itself, when a later drop undoes it: it would never be freed.
+        std::erase_if(stack, [this](const Step& s) { return s.get() == this; });
+        const bool held = m_dispatcher.m_hold.has_value() || m_dispatcher.m_dropping;
+        if (!m_dispatcher.m_dropping) engine.holdProgram();
         m_holdId = held || !m_dispatcher.m_hold ? 0 : m_dispatcher.m_hold->id;
         for (const Change& c : m_changes) run(engine, c.step, c.done);
         m_dispatcher.m_undoStack = std::exchange(m_otherStack, std::move(stack));
@@ -883,6 +888,7 @@ public:
 
     bool redo(Engine& engine) override {
         std::deque<Step> stack = m_dispatcher.m_undoStack;
+        std::erase_if(stack, [this](const Step& s) { return s.get() == this; });
         const bool ownHold = isOwnHold();
         for (auto c = m_changes.rbegin(); c != m_changes.rend(); ++c) {
             run(engine, c->step, !c->done);
@@ -942,7 +948,7 @@ void CommandDispatcher::dropHeldChanges(Engine& engine) {
 
     std::vector<Change> held;
     for (const Change& c : hold.changes) {
-        if (!isLive(*c.step)) {
+        if (!isLive(engine, *c.step)) {
             held.push_back(c);
         } else if (c.done) {
             hold.undoStack.push_back(c.step);
@@ -954,7 +960,9 @@ void CommandDispatcher::dropHeldChanges(Engine& engine) {
         // As if it had been done and undone: "redo" takes the changes back.
         const auto dropped =
             std::make_shared<DroppedChanges>(*this, std::move(held), std::move(hold.undoStack));
+        m_dropping = true;
         dropped->redo(engine);
+        m_dropping = false;
         m_undoStack.push_back(dropped);
         while (m_undoStack.size() > MAX_UNDO_DEPTH) m_undoStack.pop_front();
         m_redoStack.clear();

@@ -849,7 +849,7 @@ void DecodeSystem::exchangeClips(entt::entity a, entt::entity b) {
         if (r.worker) workers.push_back(r.worker);  // it may still land a frame
     }
     // None of them may put a frame in between.
-    std::vector<std::unique_lock<std::mutex>> locks;
+    std::vector<std::unique_lock<LockableBase(std::mutex)>> locks;
     for (const auto& w : workers) locks.emplace_back(w->keyMutex);
     for (const auto& w : workers) w->entity = other(w->entity);
     if (m_frameCache) m_frameCache->exchange(a, b);
@@ -1024,7 +1024,7 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
             }
 
             {
-                const std::lock_guard key(worker->keyMutex);
+                const std::lock_guard<LockableBase(std::mutex)> key(worker->keyMutex);
                 worker->cache->put(worker->entity, nextFrame, std::move(frame));
             }
             // After move, frame.data is empty — top of loop re-allocates.

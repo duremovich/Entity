@@ -43,7 +43,7 @@ struct DecodeWorker {
     // Clip entity used as cache key. exchangeClips() changes it, under keyMutex, which
     // is also held while a frame goes into the cache.
     std::atomic<entt::entity> entity{entt::entity{entt::null}};
-    std::mutex                keyMutex;
+    TracyLockable(std::mutex, keyMutex);
     std::function<void(const std::string&)> prepareColorSpace; // see DecodeSystem
     std::thread              thread;
 

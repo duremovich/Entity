@@ -68,7 +68,7 @@ public:
     bool hasWorker(entt::entity clipEntity) const { return findWorker(clipEntity) != nullptr; }
     bool isWorkerSeekReady(entt::entity clipEntity) const;
 
-    /** Each gets the other's worker, with what it has read ahead. */
+    /** Each gets the other's worker, with what it has read ahead. Not if `b` has none. */
     void exchangeClips(entt::entity a, entt::entity b);
 
     /**

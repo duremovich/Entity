@@ -6,6 +6,7 @@
 #include "entity/components/ClipPlaybackPhase.hpp"
 #include "entity/components/FrameBuffer.hpp"
 #include "entity/components/HeldMedia.hpp"
+#include "entity/components/Precomp.hpp"
 #include "entity/components/VideoTexture.hpp"
 #include "entity/media/Decoder.hpp"
 
@@ -53,13 +54,7 @@ void PreviewDoubles::update(const std::vector<entt::entity>& changed, bool forTa
         }
         add(e);
     }
-    for (const Double& d : m_doubles) {
-        sync(d);
-        const auto* sound = forTake ? m_document.try_get<AudioSource>(d.of) : nullptr;
-        if (!sound) continue;
-        const AudioSource copy = *sound;  // the pool may move
-        m_document.emplace_or_replace<AudioSource>(d.entity, copy);
-    }
+    for (const Double& d : m_doubles) sync(d);
 }
 
 void PreviewDoubles::add(entt::entity clip) {
@@ -86,6 +81,16 @@ void PreviewDoubles::sync(const Double& d) {
     texture.height    = clip.height;
     m_document.get<Clip>(d.entity) = std::move(clip);
 
+    // Opened when a take waits, not before (AudioSystem::setDocument).
+    if (const auto* sound = m_document.try_get<AudioSource>(d.of)) {
+        const AudioSource copy = *sound;  // the pool may move
+        m_document.emplace_or_replace<AudioSource>(d.entity, copy);
+    }
+    // In a precomp it runs on the clock of the same instance.
+    if (const auto* shadow = m_document.try_get<PrecompShadow>(d.of)) {
+        const PrecompShadow copy = *shadow;
+        m_document.emplace_or_replace<PrecompShadow>(d.entity, copy);
+    }
     if (const auto* phase = m_document.try_get<ClipPlaybackPhase>(d.of)) {
         const ClipPlaybackPhase copy = *phase;  // the pool may move
         m_document.emplace_or_replace<ClipPlaybackPhase>(d.entity, copy);

@@ -17,6 +17,7 @@ WORK = ROOT / "build" / "test-tmp" / f"program_hold_{PART}"
 MOVING = "tests/fixtures/audio/tone_1khz.mov"
 STILL = "test_media/blend_bg/frame_000.png"
 OTHER_STILL = "test_media/blend_fg/frame_000.png"
+QUADRANTS = "test_media/quadrants/frame_000.png"
 
 
 def wait(seconds: float) -> dict:
@@ -263,6 +264,16 @@ def part_clean() -> None:
     check("createWorker" not in taken and "Seek: jump" not in taken, "nothing opens or seeks")
     check("before all its clips had a picture" not in log, "the take waited for them")
     check(shown("taken_1") != shown("taken_2"), "and they play on")
+    # The same with a preview: the picture is there before the take, the sound isn't yet.
+    log = run([*looping(MOVING), *PLAY, HOLD, {"type": "ShowPreview"},
+               on("SetClipMediaStartFrame", mediaStartFrame=12), wait(1.5), *TAKE,
+               on("AssertAudioWorkerSeekCountAtMost", maxCount=1), *SOUND])
+    ready = log[log.index("[Command] Executing: Take"):log.index("[Program] taken")]
+    # MOVING has 150 frames; when it starts over, it seeks.
+    taken = log[log.index("[Program] taken"):log.index("Executing: Assert program held")]
+    check("[Audio] worker started" in ready and "[Audio] worker started" not in taken,
+          "the sound is opened before the take, not after it")
+    check("createWorker" not in taken and "Seek: jump" not in taken, "nor the picture")
     # Paused, with a preview: the frame it shows is the one the take brings.
     log = run([*looping(MOVING), {"type": "SeekToFrame", "frame": 10}, wait(1.0), picture("old"),
                HOLD, {"type": "ShowPreview"}, on("SetClipMedia", filepath=STILL), wait(1.5),
@@ -273,6 +284,27 @@ def part_clean() -> None:
     check("createWorker" not in taken, "nothing opens after a take without playback either")
     check(shown("old") != shown("new") == shown("taken"), "the clip has the other file")
     check(shown("undone") == shown("old"), "and gets its own back by undo")
+
+
+def part_precomp() -> None:
+    """A clip inside a precomp, trimmed: in the preview, and cleanly at the take."""
+    inside = lambda kind, **more: on(kind, precomp="P", **more)
+    log = run([{"type": "CreatePrecompDefinition", "name": "P", "width": 64, "height": 64,
+                "frameRate": 30, "durationFrames": 1200},
+               {"type": "ImportVideo", "precomp": "P", "filepath": MOVING, "trackIndex": 0,
+                "position": 0}, wait(0.5), inside("SetClipPlaybackMode", mode="Loop"),
+               inside("SetClipDuration", duration=1200),
+               {"type": "CreatePrecompInstance", "definition": "P", "trackIndex": 0,
+                "startFrame": 0, "duration": 1200},
+               {"type": "SeekToFrame", "frame": 10}, wait(1.5), picture("before"),
+               HOLD, {"type": "ShowPreview"}, inside("SetClipMediaStartFrame", mediaStartFrame=25),
+               wait(2.5), preview("trimmed"), picture("held"), *TAKE, picture("taken"),
+               {"type": "AssertVideoTextureRebuilds", "count": 0},
+               {"type": "AssertVideoTextureSlotsAllocated", "count": 1}])
+    taken = log[log.index("[Program] taken"):log.index("Executing: Assert video texture rebuilds")]
+    check(shown("held") == shown("before"), "the outputs keep it as it was")
+    check(shown("trimmed") == shown("taken") != shown("before"), "the preview has it trimmed")
+    check("createWorker" not in taken and "Seek: jump" not in taken, "nothing opens or seeks")
 
 
 def part_drop() -> None:
@@ -300,6 +332,23 @@ def part_drop() -> None:
     check(shown("changed") == shown("changed_again") == shown("taken") != shown("before"),
           "undo brings the changes back, held")
     check(shown("undone") not in (shown("taken"), shown("before")), "with their undo steps")
+    # A clip that moves, trimmed and dropped: its double must leave without a trace.
+    log = run([*looping(MOVING), *PLAY, HOLD, {"type": "ShowPreview"},
+               on("SetClipMediaStartFrame", mediaStartFrame=12), wait(1.5),
+               {"type": "DropProgram"}, wait(0.7), {"type": "AssertProgramHeld", "held": False},
+               *SOUND, picture("moves_1"), wait(0.3), picture("moves_2")])
+    dropped = log[log.index("[Program] taken"):log.index("Executing: Assert program held")]
+    check(not any(s in dropped for s in ("createWorker", "Seek: jump", "[Audio] worker started")),
+          "the clip plays on with its own decoder")
+    check(shown("moves_1") != shown("moves_2"), "and moves")
+    # Routing: the layer's own is an asset, and those are live.
+    half = lambda x: on("SetContentRouting", mode="Direct", targets=[
+        {"screenName": "S", "uvRect": [0, 0, x, 1]}])
+    run([*looping(QUADRANTS), half(0.5), wait(0.4), picture("half"), HOLD, half(0.25), wait(0.5),
+         picture("half_held"), {"type": "DropProgram"}, wait(0.7), picture("half_dropped"),
+         half(0.25), wait(0.4), picture("quarter")])
+    check(shown("half") == shown("half_held") == shown("half_dropped") != shown("quarter"),
+          "nor do they notice another routing")
     # The steps from before the hold, and one done live during it, can still be undone.
     run([*looping(STILL), opacity(0.7), wait(0.4), picture("p7"), opacity(0.4), wait(0.4),
          picture("p4"), HOLD, {"type": "Undo"}, opacity(0.1),

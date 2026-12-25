@@ -1263,6 +1263,7 @@ private:
 
     std::unique_ptr<HeldProgram> m_held;
     std::optional<std::chrono::steady_clock::time_point> m_takeDeadline;  // a take is waiting
+    bool m_takePrepared{false};
     // Show frame after which nothing shows what the held program left behind.
     std::optional<uint64_t> m_releaseHeldAt;
     void updateTake();
