@@ -132,7 +132,7 @@ Where this differs from the text above, this holds.
   a shared pointer instead of the bus, which the show thread unpacks several times over.
   It gets the render targets the show leaves, less 12, and the window says when that is
   not enough. A layer that is being resized keeps its old size there until the new one has
-  stood still for half a second. Two costs it can't avoid: effects run at the size of their source, so the
+  stood still for 30 show frames. Two costs it can't avoid: effects run at the size of their source, so the
   GPU does them again at half rate, and an effect used for the first time builds its
   pipeline while the held show plays, not at the take.
   The Stage window still shows the program.

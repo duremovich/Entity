@@ -38,6 +38,8 @@ void CompositorSystem::update(bus::RenderFrame& rf,
     (void)deltaTime;
 
     m_targets.beginTick();
+    // The editor may need a while to publish the scene.
+    if (m_takeExpected.exchange(false)) m_targets.allowJumps(300);
     compose(rf);
 }
 

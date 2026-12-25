@@ -58,6 +58,8 @@ public:
      *  of their own, smaller, after update(). It gets what the show leaves. */
     void updatePreview(bus::RenderFrame& rf);
     void clearPreview();
+    // Any thread, before the first frame of what was taken.
+    void expectTake() { m_takeExpected = true; }
     /** False: the show needs so many targets that parts of it are missing. Any thread. */
     bool previewHasRoom() const { return m_previewHasRoom.load(); }
     /** Its target for a screen, UINT32_MAX = none yet. Any thread. */
@@ -137,6 +139,7 @@ private:
     bool               m_previewing{false};
     int                m_previewMade{0};  // targets made for it this tick
     std::atomic<bool>  m_previewHasRoom{true};
+    std::atomic<bool>  m_takeExpected{false};
     mutable TracyLockable(std::mutex, m_previewMutex);
     std::unordered_map<std::uint64_t, std::uint32_t> m_previewSlots;  // guarded by it
 };

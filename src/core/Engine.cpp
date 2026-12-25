@@ -6132,6 +6132,8 @@ void Engine::updateTake() {
 
     const auto waited     = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - (*m_takeDeadline - kTakeWaits));
+    auto* compositor = m_rendererService ? m_rendererService->getCompositorSystem() : nullptr;
+    if (compositor) compositor->expectTake();
     const auto taken      = takeDoubles();
     const auto otherMedia = m_held->clipsWithOtherMedia(m_registry);
     endHold();

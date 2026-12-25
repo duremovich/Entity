@@ -46,12 +46,25 @@ public:
         }
     }
 
+    // After a take, for so many ticks: an owner whose size changes gets another slot, once.
+    // A resize is deferred for a frame or more, and the outputs would show the old size.
+    // Otherwise it is resized, because slots are never destroyed.
+    void allowJumps(uint32_t ticks) {
+        m_jumpsSince = m_tick;
+        m_jumpsUntil = m_tick + ticks;
+    }
+
     // The slot of a screen or layer, for this tick; kNone if there is none left.
     // While a resize is deferred the slot still has its old size.
     uint32_t acquire(uint64_t owner, uint32_t width, uint32_t height) {
         if (Entry* e = find(owner)) {
             e->used = true;
             if (m_guest && !e->is(width, height)) return guestResize(e->slot, width, height);
+            if (jumps(*e, width, height)) {
+                const uint32_t next = replace(e->slot, width, height);
+                if (next != kNone) return next;
+                e = find(owner);  // take() can move the entries
+            }
             // Every tick, even at the right size: that is what cancels an
             // abandoned resize and rebuilds a target whose resize failed (#75).
             resize(*e, width, height);
@@ -60,8 +73,9 @@ public:
         }
         Entry* e = take(width, height);
         if (!e) return kNone;
-        e->state = State::Owned;
-        e->owner = owner;
+        e->state     = State::Owned;
+        e->owner     = owner;
+        e->sizeSince = m_tick;
         m_backend.discard(e->slot);
         return e->slot;
     }
@@ -137,6 +151,7 @@ private:
         uint32_t width{0}, height{0};  // 0 = unknown, a resize is under way
         uint32_t wantWidth{0}, wantHeight{0};  // scratch, guest: the size it will get
         uint64_t wantSince{0};                 // guest: the tick
+        uint64_t sizeSince{0};                 // owned: the tick it got its size
         State    state{State::Free};
         uint64_t owner{0};
         bool     used{false};          // this tick
@@ -167,18 +182,38 @@ private:
             e.wantSince  = m_tick;
         }
         if (m_tick - e.wantSince < kSettleTicks) return slot;
-        const uint64_t owner = e.owner;
+        const uint32_t next = replace(slot, width, height);
+        return next != kNone ? next : slot;
+    }
+
+    // Once, not for each step if somebody drags the size then: that would fill the pool.
+    bool jumps(const Entry& e, uint32_t width, uint32_t height) const {
+        if (m_tick >= m_jumpsUntil || e.width == 0 || e.is(width, height)) return false;
+        if (e.sizeSince >= m_jumpsSince) return false;
+        return m_entries.size() < m_capacity ||
+               std::any_of(m_entries.begin(), m_entries.end(), [&](const Entry& p) {
+                   return p.state == State::Free && !p.used && p.is(width, height);
+               });
+    }
+
+    // Gives the owner of a slot another one, of this size.
+    uint32_t replace(uint32_t slot, uint32_t width, uint32_t height) {
         Entry* next = take(width, height);
-        if (!next) return slot;
-        next->state = State::Owned;
-        next->owner = owner;
-        old().state = State::Free;
+        if (!next) return kNone;
+        for (Entry& e : m_entries) {
+            if (e.slot != slot) continue;
+            next->state     = State::Owned;
+            next->owner     = e.owner;
+            next->sizeSince = m_tick;
+            e.state         = State::Free;
+        }
         m_backend.discard(next->slot);
         return next->slot;
     }
 
     void resize(Entry& e, uint32_t width, uint32_t height) {
         const bool ok = m_backend.resize(e.slot, width, height);
+        if (!e.is(width, height)) e.sizeSince = m_tick;
         e.width  = ok ? width : 0;
         e.height = ok ? height : 0;
     }
@@ -234,6 +269,8 @@ private:
     bool               m_guestRefused{false};
     uint32_t           m_leave{0};
     uint64_t           m_tick{0};
+    uint64_t           m_jumpsSince{0};
+    uint64_t           m_jumpsUntil{0};
 };
 
 } // namespace entity

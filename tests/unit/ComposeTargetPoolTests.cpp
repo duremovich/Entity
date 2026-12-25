@@ -144,6 +144,63 @@ TEST(ComposeTargetPool, DeferredResizeKeepsTheOwnersSlot) {
     EXPECT_EQ(r.gpu.size[a], (std::pair{200u, 50u}));
 }
 
+// A take that changes a layer's size showed it at the old size until the resize was done.
+TEST(ComposeTargetPool, AfterATakeANewSizeDoesntWaitForAResize) {
+    Rig r(64);
+    // However many are out of use.
+    for (uint32_t w = 1; w <= 20; ++w) r.pool.acquireScratch(w, 10);
+    const uint32_t a = r.pool.acquire(1, 100, 50);
+    const auto stay = [&](uint32_t w) {
+        for (uint32_t i = 0; i < kLong; ++i) {
+            r.pool.beginTick();
+            r.pool.acquire(1, w, 50);
+        }
+    };
+    stay(100);
+    r.gpu.defer = true;
+    r.pool.beginTick();
+    r.pool.allowJumps(5);
+    const uint32_t b = r.pool.acquire(1, 200, 50);
+    EXPECT_NE(b, a);
+    EXPECT_EQ(r.gpu.size[b], (std::pair{200u, 50u}));
+    r.pool.beginTick();
+    EXPECT_EQ(r.pool.acquire(1, 200, 50), b);
+    // Another take right after it, on a machine that draws few frames.
+    r.pool.beginTick();
+    r.pool.allowJumps(5);
+    r.pool.beginTick();
+    const uint32_t c = r.pool.acquire(1, 300, 50);
+    EXPECT_EQ(r.gpu.size[c], (std::pair{300u, 50u}));
+    r.pool.beginTick();
+    r.pool.allowJumps(5);
+    r.pool.acquire(1, 200, 50);
+    // And back again: the first one is still there.
+    stay(200);
+    r.pool.allowJumps(5);
+    const size_t made = r.gpu.size.size();
+    EXPECT_EQ(r.pool.acquire(1, 100, 50), a);
+    EXPECT_EQ(r.gpu.size.size(), made);
+}
+
+TEST(ComposeTargetPool, OtherwiseASizeTakesNoSlots) {
+    Rig r(64);
+    const uint32_t a = r.pool.acquire(1, 100, 50);
+    r.idle(1);
+    for (uint32_t w = 100; w < 160; ++w) {
+        for (uint32_t i = 0; i < 60; ++i) {
+            r.pool.beginTick();
+            EXPECT_EQ(r.pool.acquire(1, w, 50), a);
+        }
+    }
+    // Nor does dragging it right after a take.
+    r.pool.allowJumps(1000);
+    for (uint32_t w = 200; w < 300; ++w) {
+        r.pool.beginTick();
+        r.pool.acquire(1, w, 50);
+    }
+    EXPECT_LE(r.gpu.size.size(), 2u);
+}
+
 // The picture of the last owner used to show for one frame.
 TEST(ComposeTargetPool, NewOwnerNeverSeesTheOldPicture) {
     Rig r;

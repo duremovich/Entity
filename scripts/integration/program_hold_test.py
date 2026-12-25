@@ -201,18 +201,27 @@ def part_resize() -> None:
     # The preview takes the new size after 30 show frames. How long that is
     # depends on the machine: 1 s when it is idle, 10 s with a dozen of these at once.
     looks = [2, 5, 10, 15, 25]
+    # Ten layers that were shown once: their targets are out of use, but still there.
+    idle = [step for i in range(10) for step in (
+        {"type": "CreateTextLayer", "trackIndex": 1, "startFrame": 2000 + 100 * i, "duration": 100},
+        on("SetGenerativeRenderSize", 1, clipIndex=i, width=100 + 16 * i, height=100),
+        {"type": "SeekToFrame", "frame": 2050 + 100 * i}, wait(0.3))]
     log = run([{"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
-               on("AddEffect", kindStableId="core.brightness_contrast"), wait(0.5),
+               on("AddEffect", kindStableId="core.brightness_contrast"), *idle,
+               {"type": "SeekToFrame", "frame": 0}, wait(1.5),
                HOLD, {"type": "ShowPreview"}, wait(1.2), picture("before"),
                *(step for i in range(1, 21) for step in (
                    on("SetGenerativeRenderSize", width=320 + 16 * i, height=180), wait(0.1))),
                *(step for before, at in zip([0] + looks, looks) for step in (
                    wait(at - before), preview(f"after_{at}"))),
                *TAKE, wait(1), picture("taken")])
-    drag = log[log.index("Executing: Set generative layer render size"):log.index("[Program] taken")]
+    drag = log[log.index("[Program] held"):log.index("[Program] taken")]
     made = drag.count("created successfully (triple-buffered)")
     check(1 <= made <= 6, f"a drag makes few render targets ({made})")
     print("right after:", [at for at in looks if shown(f"after_{at}") == shown("taken")])
+    # A resize waits, and the outputs would show the old size meanwhile.
+    check("Resizing compose target" not in log[log.index("[Program] taken"):],
+          "the take has a target of the new size at once")
     check(shown("before") != shown("taken"), "the size shows in the picture")
     check(shown("after_25") == shown("taken"), "and ends at the right size")
 
