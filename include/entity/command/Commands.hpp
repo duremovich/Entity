@@ -2,6 +2,7 @@
 
 #include "Command.hpp"
 #include "UndoableCommand.hpp"
+#include "entity/components/ContentRoutingAsset.hpp"
 #include "entity/command/EntityEdit.hpp"
 #include "entity/command/StageEdit.hpp"
 #include "entity/core/ClipClipboard.hpp"
@@ -2009,6 +2010,17 @@ private:
     bool m_previousCaptured{false};
     std::string m_previousMode;
     std::vector<TargetSpec> m_previousTargets;
+
+    // During a hold a custom routing is a new asset, as the outputs use the old one.
+    // Undo goes back to that, and parks the new one.
+    struct Held {
+        entt::entity        before{entt::null};
+        entt::entity        screenBefore{entt::null};
+        entt::entity        made{entt::null};  // or null: a screen, or all of them
+        ContentRoutingAsset parked;
+        bool                isParked{false};
+    };
+    std::optional<Held> m_held;
 };
 
 /**

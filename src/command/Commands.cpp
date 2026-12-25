@@ -4284,8 +4284,31 @@ bool SetContentRoutingCommand::execute(Engine& engine) {
         captureCurrentRouting(registry, clipEntity, m_previousMode, m_previousTargets);
         m_previousCaptured = true;
     }
-    return applyContentRoutingSpec(registry, clipEntity, *clip, m_mode, m_targets,
-                                   engine.programHeld());
+    if (m_held && m_held->made != entt::null) {  // redo
+        if (m_held->isParked && unparkEntity(registry, m_held->made)) {
+            registry.emplace<ContentRoutingAsset>(m_held->made, m_held->parked);
+            m_held->isParked = false;
+        }
+        // Unless it was deleted in the routing window: then a new one.
+        if (registry.valid(m_held->made) && registry.all_of<ContentRoutingAsset>(m_held->made)) {
+            registry.get_or_emplace<ContentRoutingRef>(clipEntity).asset = m_held->made;
+            clip->targetScreen = entt::null;
+            return true;
+        }
+    }
+    m_held.reset();
+    const auto* ref = registry.try_get<ContentRoutingRef>(clipEntity);
+    Held held{ref ? ref->asset : entt::entity{entt::null}, clip->targetScreen, entt::null, {}, false};
+    if (!applyContentRoutingSpec(registry, clipEntity, *clip, m_mode, m_targets,
+                                 engine.programHeld())) {
+        return false;
+    }
+    if (!engine.programHeld()) return true;
+    const entt::entity now = registry.get<ContentRoutingRef>(clipEntity).asset;
+    const auto* asset = registry.valid(now) ? registry.try_get<ContentRoutingAsset>(now) : nullptr;
+    if (asset && asset->autoBoundScreen == entt::null) held.made = now;
+    m_held = std::move(held);
+    return true;
 }
 
 bool SetContentRoutingCommand::undo(Engine& engine) {
@@ -4298,6 +4321,21 @@ bool SetContentRoutingCommand::undo(Engine& engine) {
     if (clipEntity == entt::null) return false;
     auto* clip = registry.try_get<Clip>(clipEntity);
     if (!clip) return false;
+    // Unless the old one was deleted since: then a new one, by the screens' names.
+    if (m_held && (m_held->before == entt::null ||
+                   (registry.valid(m_held->before) &&
+                    registry.all_of<ContentRoutingAsset>(m_held->before)))) {
+        registry.get_or_emplace<ContentRoutingRef>(clipEntity).asset = m_held->before;
+        clip->targetScreen = m_held->screenBefore;
+        const auto* made = registry.valid(m_held->made)
+                               ? registry.try_get<ContentRoutingAsset>(m_held->made) : nullptr;
+        if (made && !engine.routingInUse(m_held->made)) {
+            m_held->parked   = *made;
+            m_held->isParked = true;
+            parkEntity(registry, m_held->made);
+        }
+        return true;
+    }
     return applyContentRoutingSpec(registry, clipEntity, *clip,
                                     m_previousMode, m_previousTargets, engine.programHeld());
 }

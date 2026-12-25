@@ -5903,16 +5903,25 @@ void Engine::takeProgram() {
     }
 }
 
+bool Engine::routingInUse(entt::entity asset) const {
+    const auto usedIn = [asset](const entt::registry& layers) {
+        for (auto [e, ref] : layers.view<const ContentRoutingRef>().each()) {
+            if (ref.asset == asset) return true;
+        }
+        return false;
+    };
+    return usedIn(m_registry) || (m_held && usedIn(m_held->registry()));
+}
+
 bool Engine::hasPictureAndSound(entt::entity e, FrameNumber mediaFrame) const {
     if (!m_registry.get<VideoTexture>(e).isAllocated()) return false;
     // The decoder must have been sent there already, or it still seeks after the take. While
     // the clip runs, a frame close by will do: the presenter takes that as well.
     constexpr FrameNumber kNoSeek = 8, kCloseBy = 15;
     const auto worker = m_decodeSystem ? m_decodeSystem->getWorker(e) : nullptr;
-    if (!worker || worker->seekPending.load() ||
-        std::abs(worker->lastRequestedFrame.load() - mediaFrame) > kNoSeek) {
-        return false;
-    }
+    if (!worker || worker->seekPending.load()) return false;
+    const FrameNumber sent = worker->lastRequestedFrame.load();
+    if (sent == DecodeWorker::INVALID_FRAME || std::abs(sent - mediaFrame) > kNoSeek) return false;
     const bool playing = m_timeline->getPlaybackState() == PlaybackState::Playing;
     if (m_frameCache && playing) {
         const auto closest = m_frameCache->nearestTo(e, mediaFrame);

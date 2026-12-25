@@ -261,6 +261,8 @@ public:
     /** The show plays the document again, as soon as its clips are ready (2 s at most). */
     void takeProgram();
     bool programHeld() const { return m_held != nullptr; }
+    /** By a layer of the document or of the held program. */
+    bool routingInUse(entt::entity asset) const;
 
     /** The picture of a screen after a take. Only made while somebody asks, so call it
      *  every frame. UINT32_MAX = not there yet, or nothing is held. */

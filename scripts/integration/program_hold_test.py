@@ -300,7 +300,7 @@ def part_precomp() -> None:
                HOLD, {"type": "ShowPreview"}, inside("SetClipMediaStartFrame", mediaStartFrame=25),
                wait(2.5), preview("trimmed"), picture("held"), *TAKE, picture("taken"),
                {"type": "AssertVideoTextureRebuilds", "count": 0},
-               {"type": "AssertVideoTextureSlotsAllocated", "count": 1}])
+               wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 1}])
     taken = log[log.index("[Program] taken"):log.index("Executing: Assert video texture rebuilds")]
     check(shown("held") == shown("before"), "the outputs keep it as it was")
     check(shown("trimmed") == shown("taken") != shown("before"), "the preview has it trimmed")
@@ -346,9 +346,22 @@ def part_drop() -> None:
         {"screenName": "S", "uvRect": [0, 0, x, 1]}])
     run([*looping(QUADRANTS), half(0.5), wait(0.4), picture("half"), HOLD, half(0.25), wait(0.5),
          picture("half_held"), {"type": "DropProgram"}, wait(0.7), picture("half_dropped"),
-         half(0.25), wait(0.4), picture("quarter")])
+         {"type": "SaveProject", "filepath": (WORK / "dropped.entity").as_posix()},
+         {"type": "Undo"}, wait(0.3), *TAKE, picture("quarter_taken"),
+         {"type": "Undo"}, wait(0.4), picture("half_undone"),
+         half(0.25), wait(0.4), picture("quarter"),
+         # Not to a custom one but to a screen: nothing to tidy up, and none may be made.
+         HOLD, half(1), {"type": "DropProgram"}, wait(0.7), picture("quarter_dropped"),
+         {"type": "SaveProject", "filepath": (WORK / "screen.entity").as_posix()}])
     check(shown("half") == shown("half_held") == shown("half_dropped") != shown("quarter"),
           "nor do they notice another routing")
+    check(shown("quarter_taken") == shown("quarter") and shown("half_undone") == shown("half"),
+          "undo and take bring it, undo takes it away")
+    check(shown("quarter_dropped") == shown("quarter"), "nor a routing to a screen")
+    for name in ("dropped", "screen"):
+        project = json.loads((WORK / f"{name}.entity").read_text(encoding="utf-8"))
+        left = [a["name"] for a in project["contentRoutingAssets"] if "Custom" in a["name"]]
+        check(left == ["Custom Routing 1"], f"a dropped routing isn't left in the project ({left})")
     # The steps from before the hold, and one done live during it, can still be undone.
     run([*looping(STILL), opacity(0.7), wait(0.4), picture("p7"), opacity(0.4), wait(0.4),
          picture("p4"), HOLD, {"type": "Undo"}, opacity(0.1),

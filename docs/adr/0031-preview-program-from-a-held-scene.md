@@ -164,7 +164,7 @@ Where this differs from the text above, this holds.
 
 - A clip in a precomp has a double as well, on the clock of the same instance.
 - A layer that gets another custom routing during a hold gets a new asset. Otherwise the one
-  it has is changed in place, and assets are live.
+  it has is changed in place, and assets are live. Undo and Drop take the new one away again.
 
 Not there yet:
 
