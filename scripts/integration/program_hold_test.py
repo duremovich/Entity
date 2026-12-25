@@ -194,17 +194,27 @@ def part_preview() -> None:
          *TAKE, picture("many_taken")])
     check(shown("many") != shown("many_faded") == shown("many_taken"),
           "the preview goes on when the targets run short")
-    # Dragging the size of a layer with an effect: not a target for each size on the way.
+
+
+def part_resize() -> None:
+    """Dragging the size of a layer with an effect: not a target for each size on the way."""
+    # The preview takes the new size after 30 show frames. How long that is
+    # depends on the machine: 1 s when it is idle, 10 s with a dozen of these at once.
+    looks = [2, 5, 10, 15, 25]
     log = run([{"type": "CreateTextLayer", "trackIndex": 0, "startFrame": 0, "duration": 1200},
                on("AddEffect", kindStableId="core.brightness_contrast"), wait(0.5),
-               HOLD, {"type": "ShowPreview"}, wait(1.2),
+               HOLD, {"type": "ShowPreview"}, wait(1.2), picture("before"),
                *(step for i in range(1, 21) for step in (
                    on("SetGenerativeRenderSize", width=320 + 16 * i, height=180), wait(0.1))),
-               wait(4), preview("resized"), *TAKE, picture("resized_taken")])
+               *(step for before, at in zip([0] + looks, looks) for step in (
+                   wait(at - before), preview(f"after_{at}"))),
+               *TAKE, wait(1), picture("taken")])
     drag = log[log.index("Executing: Set generative layer render size"):log.index("[Program] taken")]
     made = drag.count("created successfully (triple-buffered)")
     check(1 <= made <= 6, f"a drag makes few render targets ({made})")
-    check(shown("resized") == shown("resized_taken"), "and ends at the right size")
+    print("right after:", [at for at in looks if shown(f"after_{at}") == shown("taken")])
+    check(shown("before") != shown("taken"), "the size shows in the picture")
+    check(shown("after_25") == shown("taken"), "and ends at the right size")
 
 
 def part_changed() -> None:
