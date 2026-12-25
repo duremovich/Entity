@@ -150,6 +150,20 @@ void AudioSystem::destroyClipWorker(entt::entity e) {
     });
 }
 
+void AudioSystem::exchangeClips(entt::entity a, entt::entity b) {
+    std::lock_guard<LockableBase(std::mutex)> lock(m_workersMutex);
+    auto wa = m_workers.extract(a);
+    auto wb = m_workers.extract(b);
+    if (wa) {
+        wa.key() = b;
+        m_workers.insert(std::move(wa));
+    }
+    if (wb) {
+        wb.key() = a;
+        m_workers.insert(std::move(wb));
+    }
+}
+
 void AudioSystem::retireWorker(entt::entity e) {
     std::shared_ptr<AudioDecodeWorker> worker;
     {
@@ -286,17 +300,11 @@ void AudioSystem::update(entt::registry& registry, float /*deltaTime*/) {
             if (!worker) return;
         }
 
-        if (&reg == m_document) {
-            worker->mixSource.solo.store(false);  // or it would mute the show
-            worker->mixSource.active.store(false);
-            forgetSteerPoint(*worker);
-            return;
-        }
-
         // Mirror gain/mute/solo each tick.
+        const bool waits = &reg == m_document;
         worker->mixSource.gain.store(as.gain);
-        worker->mixSource.mute.store(as.mute);
-        worker->mixSource.solo.store(as.solo);
+        worker->mixSource.mute.store(as.mute || waits);
+        worker->mixSource.solo.store(as.solo && !waits);  // or it would mute the show
 
         // Reflect the worker's decoder result back onto the component: the
         // AudioDecoder is the source of truth for whether the media really

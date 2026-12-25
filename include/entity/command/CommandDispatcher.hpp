@@ -2,6 +2,8 @@
 
 #include "Command.hpp"
 #include "UndoableCommand.hpp"
+#include <memory>
+#include <optional>
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -285,7 +287,39 @@ public:
      */
     void clearHistory();
 
+    /**
+     * Hold (ADR-0031): from here on the dispatcher remembers what is done and undone, so
+     * that dropHeldChanges() can take it back. Nothing happens if it does already.
+     */
+    void beginHold();
+    void endHold() { m_hold.reset(); }
+
+    /**
+     * Take back what was changed since beginHold(), as one step that can be undone;
+     * undoing it holds the program again. What acts on the outputs during a hold as well
+     * (the stage, master audio, input mappings) stays: the outputs must not notice.
+     */
+    void dropHeldChanges(Engine& engine);
+
 private:
+    using Step = std::shared_ptr<UndoableCommand>;
+    struct Change {
+        Step step;
+        bool done;  // or undone
+    };
+    struct Hold {
+        int                 id;
+        std::deque<Step>    undoStack;  // when it began
+        std::vector<Change> changes;
+    };
+    class DroppedChanges;
+    std::optional<Hold> m_hold;
+    int                 m_lastHoldId{0};
+
+    void remember(const Step& step, bool done);
+    /** Undo or redo it, whatever the stacks say. */
+    bool apply(Engine& engine, UndoableCommand& step, bool redo);
+
     // Two FIFOs under one mutex (#109). m_commandQueue is the RUNTIME queue:
     // UI clicks, plugins, bus handlers — anything enqueue()d while the app
     // runs. m_scriptQueue holds preloaded --script commands. processQueue
@@ -344,8 +378,8 @@ private:
     bool        m_commandRunning{false};
     std::string m_runningPrecomp;  // that command's; empty = the main timeline
 
-    std::deque<std::unique_ptr<UndoableCommand>> m_undoStack;
-    std::deque<std::unique_ptr<UndoableCommand>> m_redoStack;
+    std::deque<Step> m_undoStack;
+    std::deque<Step> m_redoStack;
 
     /**
      * Write script results to fixed path.

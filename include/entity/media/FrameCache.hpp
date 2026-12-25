@@ -108,6 +108,9 @@ public:
      */
     void evictClip(entt::entity clip);
 
+    /** The frames of `a` become those of `b`, and the other way round. */
+    void exchange(entt::entity a, entt::entity b);
+
     /**
      * Update the budget at runtime (Settings dialog "Apply"). Shrinks the
      * cache by evicting LRU entries until under the new limit. Growing the

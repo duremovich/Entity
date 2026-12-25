@@ -281,3 +281,19 @@ TEST(FrameCache, StandInIsNotCountedAsAHit) {
     EXPECT_TRUE(c.getStandIn(kClipA, 1).valid());
     EXPECT_EQ(c.consumeAccessCounters(), (std::pair<uint64_t, uint64_t>{0, 1}));
 }
+
+TEST(FrameCache, ExchangeSwapsTheFramesOfTwoClips) {
+    FrameCache c(/*maxBytes=*/4096);
+    c.put(kClipA, 1, makeFrame(1, 100, 0xA1));
+    c.put(kClipA, 2, makeFrame(2, 100, 0xA2));
+    c.put(kClipB, 2, makeFrame(2, 200, 0xB2));
+    c.exchange(kClipA, kClipB);
+    EXPECT_FALSE(c.has(kClipA, 1));
+    ASSERT_TRUE(c.has(kClipB, 1));
+    EXPECT_EQ(c.get(kClipA, 2)->cpuData[0], 0xB2);
+    EXPECT_EQ(c.get(kClipB, 2)->cpuData[0], 0xA2);
+    EXPECT_EQ(c.bytesUsed(), 400u);
+    c.evictClip(kClipB);
+    EXPECT_EQ(c.entryCount(), 1u);
+    EXPECT_EQ(c.bytesUsed(), 200u);
+}

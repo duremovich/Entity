@@ -38,7 +38,8 @@ public:
     void shutdown(entt::registry& registry) override;
     const char* getName() const override { return "AudioSystem"; }
 
-    /** See DecodeSystem::setDocument(). What is only in `document` stays silent. */
+    /** See DecodeSystem::setDocument(). What is only in `document` runs along muted once a
+     *  take waits, so that it is in time when the take makes it heard. */
     void setDocument(entt::registry* document, bool takeWaits = false) {
         m_document  = document;
         m_takeWaits = takeWaits;
@@ -66,6 +67,9 @@ public:
      */
     bool hasWorker(entt::entity clipEntity) const { return findWorker(clipEntity) != nullptr; }
     bool isWorkerSeekReady(entt::entity clipEntity) const;
+
+    /** Each gets the other's worker, with what it has read ahead. */
+    void exchangeClips(entt::entity a, entt::entity b);
 
     /**
      * Returns the clip-local media frame the audio worker was last steered to

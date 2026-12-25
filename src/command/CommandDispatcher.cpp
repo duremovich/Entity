@@ -308,6 +308,7 @@ size_t CommandDispatcher::drainQueue(Engine& engine, Affinity affinity,
         if (success && dynamic_cast<UndoableCommand*>(command.get())) {
             auto* raw = static_cast<UndoableCommand*>(command.release());
             m_undoStack.emplace_back(raw);
+            remember(m_undoStack.back(), true);
             if (m_undoStack.size() > MAX_UNDO_DEPTH) {
                 m_undoStack.pop_front();
             }
@@ -507,6 +508,7 @@ void CommandDispatcher::registerBuiltinFactories() {
     registerFactory("AssertVideoTextureRebuilds", AssertVideoTextureRebuildsCommand::fromJson);
     registerFactory("HoldProgram", HoldProgramCommand::holdFromJson);
     registerFactory("TakeProgram", HoldProgramCommand::takeFromJson);
+    registerFactory("DropProgram", DropProgramCommand::fromJson);
     registerFactory("ShowPreview", ShowPreviewCommand::fromJson);
     registerFactory("AssertProgramHeld", AssertProgramHeldCommand::fromJson);
     registerFactory("AssertPipelinesBuiltWhileDrawing", AssertPipelinesBuiltWhileDrawingCommand::fromJson);
@@ -791,14 +793,9 @@ bool CommandDispatcher::undo(Engine& engine) {
     m_undoStack.pop_back();
 
     std::cout << "[Undo] " << cmd->getDescription() << std::endl;
-    bool ok = false;
-    try {
-        ok = runOnItsTimeline(engine, *cmd, [&] { return cmd->undo(engine); });
-    } catch (const std::exception& e) {
-        std::cerr << "[Undo] Exception: " << e.what() << std::endl;
-    }
-
+    const bool ok = apply(engine, *cmd, /*redo=*/false);
     if (ok) {
+        remember(cmd, false);
         m_redoStack.push_back(std::move(cmd));
     }
     // On failure drop the command — pushing a failed undo back onto the
@@ -817,14 +814,9 @@ bool CommandDispatcher::redo(Engine& engine) {
     m_redoStack.pop_back();
 
     std::cout << "[Redo] " << cmd->getDescription() << std::endl;
-    bool ok = false;
-    try {
-        ok = runOnItsTimeline(engine, *cmd, [&] { return cmd->redo(engine); });
-    } catch (const std::exception& e) {
-        std::cerr << "[Redo] Exception: " << e.what() << std::endl;
-    }
-
+    const bool ok = apply(engine, *cmd, /*redo=*/true);
     if (ok) {
+        remember(cmd, true);
         m_undoStack.push_back(std::move(cmd));
     }
     return ok;
@@ -843,6 +835,131 @@ bool CommandDispatcher::canRedo(Engine& engine) const {
 void CommandDispatcher::clearHistory() {
     m_undoStack.clear();
     m_redoStack.clear();
+    m_hold.reset();
+}
+
+bool CommandDispatcher::apply(Engine& engine, UndoableCommand& step, bool redo) {
+    try {
+        return runOnItsTimeline(engine, step,
+                                [&] { return redo ? step.redo(engine) : step.undo(engine); });
+    } catch (const std::exception& e) {
+        std::cerr << (redo ? "[Redo]" : "[Undo]") << " Exception: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+namespace {
+
+// Not held: these act on the outputs at once, also during a hold.
+bool isLive(const Command& command) {
+    static const std::unordered_set<std::string_view> kLive{
+        "EditStage", "AssignScreenToDisplay", "SetOutputEnabled", "DeleteModel",
+        "SetMasterGain", "SetMasterMute", "SetDmxMappingsJson", "SetOscMappingsJson"};
+    return kLive.contains(command.getTypeName());
+}
+
+} // namespace
+
+/** What dropHeldChanges() took back. Undo does it all again, in a hold like then. */
+class CommandDispatcher::DroppedChanges : public UndoableCommand {
+public:
+    DroppedChanges(CommandDispatcher& dispatcher, std::vector<Change> changes,
+                   std::deque<Step> undoStack)
+        : m_dispatcher(dispatcher), m_changes(std::move(changes)),
+          m_otherStack(std::move(undoStack)) {}
+
+    // It has happened, see dropHeldChanges().
+    bool execute(Engine&) override { return true; }
+
+    bool undo(Engine& engine) override {
+        std::deque<Step> stack = m_dispatcher.m_undoStack;
+        const bool held = m_dispatcher.m_hold.has_value();
+        engine.holdProgram();
+        m_holdId = held || !m_dispatcher.m_hold ? 0 : m_dispatcher.m_hold->id;
+        for (const Change& c : m_changes) run(engine, c.step, c.done);
+        m_dispatcher.m_undoStack = std::exchange(m_otherStack, std::move(stack));
+        return true;
+    }
+
+    bool redo(Engine& engine) override {
+        std::deque<Step> stack = m_dispatcher.m_undoStack;
+        const bool ownHold = isOwnHold();
+        for (auto c = m_changes.rbegin(); c != m_changes.rend(); ++c) {
+            run(engine, c->step, !c->done);
+        }
+        m_dispatcher.m_undoStack = std::exchange(m_otherStack, std::move(stack));
+        if (ownHold) {
+            m_dispatcher.endHold();
+            engine.takeProgram();
+        }
+        return true;
+    }
+
+    /** It is in the hold that undoing it began: that hold remembers the changes one by one. */
+    bool isOwnHold() const {
+        return m_dispatcher.m_hold && m_dispatcher.m_hold->id == m_holdId;
+    }
+
+    const char* getTypeName() const override { return "DropChanges"; }
+    nlohmann::json toJson() const override { return {{"type", "DropProgram"}}; }
+    std::string getDescription() const override { return "Drop held changes"; }
+
+private:
+    void run(Engine& engine, const Step& step, bool redo) {
+        if (step->targetGone(engine)) return;
+        if (!m_dispatcher.apply(engine, *step, redo)) {
+            std::cerr << "[Drop] failed: " << step->getDescription() << std::endl;
+        }
+        if (isOwnHold()) m_dispatcher.remember(step, redo);
+    }
+
+    CommandDispatcher&  m_dispatcher;
+    std::vector<Change> m_changes;
+    std::deque<Step>    m_otherStack;  // the undo stack on the other side of this step
+    int                 m_holdId{0};   // the hold that undo() began
+};
+
+void CommandDispatcher::beginHold() {
+    if (!m_hold) m_hold = Hold{++m_lastHoldId, m_undoStack, {}};
+}
+
+void CommandDispatcher::remember(const Step& step, bool done) {
+    if (!m_hold) return;
+    const auto* drop = dynamic_cast<const DroppedChanges*>(step.get());
+    if (drop && drop->isOwnHold()) return;
+    auto& changes = m_hold->changes;
+    if (!changes.empty() && changes.back().step == step && changes.back().done != done) {
+        changes.pop_back();
+    } else {
+        changes.push_back({step, done});
+    }
+}
+
+void CommandDispatcher::dropHeldChanges(Engine& engine) {
+    if (!m_hold) return;
+    Hold hold = std::move(*m_hold);
+    m_hold.reset();
+
+    std::vector<Change> held;
+    for (const Change& c : hold.changes) {
+        if (!isLive(*c.step)) {
+            held.push_back(c);
+        } else if (c.done) {
+            hold.undoStack.push_back(c.step);
+        } else {
+            std::erase(hold.undoStack, c.step);
+        }
+    }
+    if (!held.empty()) {
+        // As if it had been done and undone: "redo" takes the changes back.
+        const auto dropped =
+            std::make_shared<DroppedChanges>(*this, std::move(held), std::move(hold.undoStack));
+        dropped->redo(engine);
+        m_undoStack.push_back(dropped);
+        while (m_undoStack.size() > MAX_UNDO_DEPTH) m_undoStack.pop_front();
+        m_redoStack.clear();
+    }
+    engine.takeProgram();
 }
 
 void CommandDispatcher::writeScriptResults() {

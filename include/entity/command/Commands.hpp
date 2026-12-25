@@ -2143,6 +2143,7 @@ private:
 /**
  * Hold and take (ADR-0031): the show plays on as it is while the project is changed,
  * and gets all the changes at once. Neither is undoable; both only change what plays.
+ * See DropProgramCommand for the way back.
  * JSON: { "type": "HoldProgram" }, { "type": "TakeProgram" }
  */
 class HoldProgramCommand : public Command {
@@ -2160,6 +2161,22 @@ public:
     }
 private:
     bool m_hold;
+};
+
+/**
+ * Ends a hold without its changes. One step to undo, which holds the program again. The
+ * stage, master audio and input mappings are never held, so changes to them stay.
+ * JSON: { "type": "DropProgram" }
+ */
+class DropProgramCommand : public Command {
+public:
+    bool execute(Engine& engine) override;
+    const char* getTypeName() const override { return "DropProgram"; }
+    nlohmann::json toJson() const override { return {{"type", getTypeName()}}; }
+    std::string getDescription() const override { return "Drop held changes"; }
+    static CommandPtr fromJson(const nlohmann::json&) {
+        return std::make_unique<DropProgramCommand>();
+    }
 };
 
 /** Opens the Preview window. JSON: { "type": "ShowPreview", "visible": true } */

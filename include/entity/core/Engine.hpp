@@ -1274,6 +1274,11 @@ private:
     };
     void publishPreview();                        // editor
     std::vector<entt::entity> clipsWithOtherPicture() const;
+    /** Doubles for those; returns them all. A take that waits makes more, with sound. */
+    std::vector<entt::entity> updateDoubles();
+    /** The take: clips get the picture and sound of their doubles. Returns those that did. */
+    std::unordered_set<entt::entity> takeDoubles();
+    bool hasPictureAndSound(entt::entity clip, FrameNumber mediaFrame) const;
     void askForVideoSlot(entt::entity clip);
     void freeVideoSlot(std::uint32_t slot);
     void drawPreview(std::chrono::nanoseconds work);  // show; `work` of this frame so far, no waiting

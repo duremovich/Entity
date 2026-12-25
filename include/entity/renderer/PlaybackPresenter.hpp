@@ -5,8 +5,10 @@
 #include "entity/media/FrameCache.hpp"   // FrameLease (returned by value)
 #include <entt/entt.hpp>
 #include <memory>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace entity {
 
@@ -82,6 +84,12 @@ public:
     // The upload half of it. Only for clips that present() doesn't get.
     void upload(const bus::RenderFrame& rf);
 
+    // Editor thread, at a take: `exchange` gives the clip other frames, for the texture in
+    // `slot`. A scene from before may still be drawn. It must not get them into the
+    // clip's old texture, nor the old ones into `slot` through `other`.
+    void exchangeFrames(entt::entity clip, entt::entity other, uint32_t slot,
+                        uint32_t generation, const std::function<void()>& exchange);
+
     // Phase D — refresh the per-clip section-fade-multiplier cache from
     // the bus payload. Called from present() but exposed separately so
     // unit tests can populate the cache without a live renderer backend.
@@ -147,6 +155,15 @@ private:
     // thread can't race a show-thread try_get against
     // registry.destroy() — see ADR-0014.
     std::unordered_map<entt::entity, ClipDisplayState> m_clipDisplayState;
+
+    // See exchangeFrames(). Each is gone when a scene with the new slot comes.
+    struct Exchange {
+        entt::entity clip, other;
+        uint32_t     slot, generation;
+    };
+    bool mayUpload(const bus::ClipRenderState& clip);
+    std::mutex            m_uploadMutex;
+    std::vector<Exchange> m_exchanged;  // guarded by it
 };
 
 } // namespace entity

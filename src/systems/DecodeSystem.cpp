@@ -829,6 +829,32 @@ void DecodeSystem::destroyClipWorker(entt::entity entity) {
     }
 }
 
+void DecodeSystem::exchangeClips(entt::entity a, entt::entity b) {
+    const auto other = [&](entt::entity e) { return e == a ? b : a; };
+    std::vector<std::shared_ptr<DecodeWorker>> workers;
+    {
+        std::lock_guard<LockableBase(std::mutex)> lock(m_workersMutex);
+        auto wa = m_workers.extract(a);
+        auto wb = m_workers.extract(b);
+        for (auto* node : {&wa, &wb}) {
+            if (!*node) continue;
+            workers.push_back(node->mapped());
+            node->key() = other(node->key());
+            m_workers.insert(std::move(*node));
+        }
+    }
+    for (RetiredWorker& r : m_retiredWorkers) {
+        if (r.entity != a && r.entity != b) continue;
+        r.entity = other(r.entity);
+        if (r.worker) workers.push_back(r.worker);  // it may still land a frame
+    }
+    // None of them may put a frame in between.
+    std::vector<std::unique_lock<std::mutex>> locks;
+    for (const auto& w : workers) locks.emplace_back(w->keyMutex);
+    for (const auto& w : workers) w->entity = other(w->entity);
+    if (m_frameCache) m_frameCache->exchange(a, b);
+}
+
 void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
     if (!worker || !worker->cache) {
         std::cerr << "Decode thread started with invalid worker state" << std::endl;
@@ -846,7 +872,7 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
     } finishedGuard{worker.get()};
 
     tracy::SetThreadName(("Decode #" + std::to_string(
-        static_cast<uint32_t>(worker->entity))).c_str());
+        static_cast<uint32_t>(worker->entity.load()))).c_str());
 
     // Wrap the body in try/catch so a decoder bug (bad file, corrupted stream,
     // bad_alloc, unexpected FFmpeg return) doesn't tear down the whole process.
@@ -983,7 +1009,7 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
         if (skipped > 0 && decodeLogsEnabled()) {
             auto decodeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::high_resolution_clock::now() - decodeStart).count();
-            std::cout << "[DECODE PACE] entity=" << static_cast<uint32_t>(worker->entity)
+            std::cout << "[DECODE PACE] entity=" << static_cast<uint32_t>(worker->entity.load())
                       << " frame=" << nextFrame
                       << " skipped=" << skipped
                       << " ms=" << decodeMs << std::endl;
@@ -997,7 +1023,10 @@ void DecodeSystem::decodeThreadFunc(std::shared_ptr<DecodeWorker> worker) {
                 worker->prepareColorSpace(preparedColorSpace);
             }
 
-            worker->cache->put(worker->entity, nextFrame, std::move(frame));
+            {
+                const std::lock_guard key(worker->keyMutex);
+                worker->cache->put(worker->entity, nextFrame, std::move(frame));
+            }
             // After move, frame.data is empty — top of loop re-allocates.
             worker->currentFrame.store(nextFrame);
             nextFrame++;

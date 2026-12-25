@@ -5871,8 +5871,11 @@ void Engine::playFrom(HeldProgram* held) {
     if (m_audioSystem) m_audioSystem->setDocument(document, takeWaits);
 }
 
+static constexpr std::chrono::seconds kTakeWaits{2};  // at most
+
 void Engine::holdProgram() {
     if (!m_timeline || !m_timeAuthority) return;
+    if (m_commandDispatcher) m_commandDispatcher->beginHold();
     if (m_held) {
         m_takeDeadline.reset();  // Hold again: not yet
         playFrom(m_held.get());
@@ -5894,17 +5897,28 @@ void Engine::holdProgram() {
 
 void Engine::takeProgram() {
     if (m_held && !m_takeDeadline) {
-        m_takeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        m_previewDoubles->clear();  // the decoders are for the clips themselves now
+        m_takeDeadline = std::chrono::steady_clock::now() + kTakeWaits;
         playFrom(m_held.get());
     }
 }
 
+bool Engine::hasPictureAndSound(entt::entity e, FrameNumber mediaFrame) const {
+    if (!m_registry.get<VideoTexture>(e).isAllocated()) return false;
+    const bool playing = m_timeline->getPlaybackState() == PlaybackState::Playing;
+    if (m_frameCache && (playing ? !m_frameCache->nearestTo(e, mediaFrame)
+                                 : !m_frameCache->has(e, mediaFrame))) {
+        return false;
+    }
+    const auto worker = m_decodeSystem ? m_decodeSystem->getWorker(e) : nullptr;
+    if (worker && worker->seekPending.load()) return false;
+    // No worker: no sound, or no device to play it on.
+    return !m_audioSystem || !m_audioSystem->hasWorker(e) || m_audioSystem->isWorkerSeekReady(e);
+}
+
 bool Engine::documentReady() const {
     const FrameNumber now = m_timeline->getCurrentFrame();
-    const bool playing    = m_timeline->getPlaybackState() == PlaybackState::Playing;
     for (auto [e, clip, texture] : m_registry.view<Clip, VideoTexture, FrameBuffer>().each()) {
-        if (!clip.loaded || m_registry.any_of<PrecompMember, PreviewDouble>(e)) continue;
+        if (!clip.loaded || m_registry.all_of<PrecompMember>(e)) continue;
         if (const auto* shadow = m_registry.try_get<PrecompShadow>(e);
             shadow && m_registry.all_of<PrecompPreview>(shadow->instance)) {
             continue;
@@ -5912,11 +5926,8 @@ bool Engine::documentReady() const {
         const auto frame = m_timeAuthority->mediaFrameAt(e, clip, now, &m_registry);
         if (!frame) continue;
         if (!texture.isAllocated()) return false;
-        // The rest has a picture that stays until the next one is there.
-        if (m_held->plays(e) || !m_frameCache) continue;
-        if (playing ? !m_frameCache->nearestTo(e, *frame) : !m_frameCache->has(e, *frame)) {
-            return false;
-        }
+        // The rest has a picture, or a double if it is the wrong one.
+        if (!m_held->plays(e) && !hasPictureAndSound(e, *frame)) return false;
     }
     return true;
 }
@@ -5956,6 +5967,39 @@ std::vector<entt::entity> Engine::clipsWithOtherPicture() const {
     return out;
 }
 
+std::vector<entt::entity> Engine::updateDoubles() {
+    // The breaks that the held show has passed, as at the take.
+    m_held->handBack(m_registry);
+    // Not in precomps: those run on another clock.
+    const std::vector<entt::entity> changed = clipsWithOtherPicture();
+    std::vector<entt::entity> onTimeline;
+    std::copy_if(changed.begin(), changed.end(), std::back_inserter(onTimeline),
+                 [this](entt::entity e) { return !m_registry.all_of<PrecompShadow>(e); });
+    m_previewDoubles->update(onTimeline, m_takeDeadline.has_value());
+    return changed;
+}
+
+std::unordered_set<entt::entity> Engine::takeDoubles() {
+    std::unordered_set<entt::entity> taken;
+    for (const auto& d : m_previewDoubles->all()) {
+        auto* own = m_registry.valid(d.of) ? m_registry.try_get<VideoTexture>(d.of) : nullptr;
+        if (!own || !m_decodeSystem || !m_audioSystem || !m_playbackPresenter) continue;
+        const auto frame = m_timeAuthority->mediaFrameAt(
+            d.entity, m_registry.get<Clip>(d.entity), m_timeline->getCurrentFrame(), &m_registry);
+        if (!frame || !hasPictureAndSound(d.entity, *frame)) continue;  // it was late
+
+        auto& other = m_registry.get<VideoTexture>(d.entity);
+        std::swap(*own, other);
+        m_playbackPresenter->exchangeFrames(
+            d.of, d.entity, own->descriptorSlot, own->generation, [&] {
+                m_decodeSystem->exchangeClips(d.of, d.entity);
+            });
+        m_audioSystem->exchangeClips(d.of, d.entity);
+        taken.insert(d.of);
+    }
+    return taken;
+}
+
 void Engine::showPreviewWindow(bool visible) {
     if (m_windowManager) m_windowManager->setWindowVisible("Preview", visible);
 }
@@ -5973,8 +6017,7 @@ void Engine::publishPreview() {
     if (!m_previewing || m_previewSkip) return;
 
     ZoneScopedN("Engine::publishPreview");
-    // The breaks that the held show has passed, as at the take.
-    m_held->handBack(m_registry);
+    const std::vector<entt::entity> changed = updateDoubles();
     auto next = std::make_shared<PreviewScene>();
     m_timeAuthority->buildPreviewScene(next->scene);
 
@@ -5982,17 +6025,9 @@ void Engine::publishPreview() {
         return m_registry.all_of<PreviewDouble>(static_cast<entt::entity>(ce.entity));
     });
 
-    // Doubles for the clips that changed, except in precomps: those run on another clock.
-    const std::vector<entt::entity> changed = clipsWithOtherPicture();
-    std::vector<entt::entity> onTimeline;
-    std::copy_if(changed.begin(), changed.end(), std::back_inserter(onTimeline),
-                 [this](entt::entity e) { return !m_registry.all_of<PrecompShadow>(e); });
-    // None while a take waits: takeProgram() has cleared them. The preview goes on, or its
-    // targets would go to somebody else while the window still shows them.
-    if (!m_takeDeadline) m_previewDoubles->update(onTimeline);
     m_notPreviewed     = static_cast<int>(changed.size());
     const bool playing = m_timeline->getPlaybackState() == PlaybackState::Playing;
-    for (entt::entity e : onTimeline) {
+    for (entt::entity e : changed) {
         const entt::entity d = m_previewDoubles->of(e);
         if (d == entt::null) continue;
         const auto& texture = m_registry.get<VideoTexture>(d);
@@ -6062,13 +6097,17 @@ void Engine::updateTake() {
     if (m_releaseHeldAt && m_showFrameCount.load() >= *m_releaseHeldAt) releaseHeldSlots();
     if (!m_held || !m_takeDeadline) return;
     const bool late = std::chrono::steady_clock::now() >= *m_takeDeadline;
+    updateDoubles();
     if (!late && !documentReady()) return;
     if (late) std::cerr << "[Program] taken before all its clips had a picture" << std::endl;
 
-    m_held->handBack(m_registry);
+    const auto waited     = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - (*m_takeDeadline - kTakeWaits));
+    const auto taken      = takeDoubles();
     const auto otherMedia = m_held->clipsWithOtherMedia(m_registry);
     endHold();
     for (entt::entity e : otherMedia) {
+        if (taken.contains(e)) continue;
         // Those that are gone are cleaned up by the systems.
         if (!m_registry.valid(e) || !m_registry.all_of<Clip>(e)) continue;
         destroyClipWorker(e);
@@ -6076,12 +6115,13 @@ void Engine::updateTake() {
     }
     // The show thread may still draw a frame or two of the old scene.
     m_releaseHeldAt = m_showFrameCount.load() + 3;
-    std::cout << "[Program] taken" << std::endl;
+    std::cout << "[Program] taken after " << waited.count() << " ms" << std::endl;
 }
 
 void Engine::endHold() {
     m_takeDeadline.reset();
     if (!m_held) return;
+    if (m_commandDispatcher) m_commandDispatcher->endHold();
     m_timeline->releasePlayback();
     m_previewing = false;
     {

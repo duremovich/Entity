@@ -13,6 +13,7 @@
 #include "entity/systems/DecodeSystem.hpp"
 #include "entity/timeline/Timeline.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -62,8 +63,32 @@ void PlaybackPresenter::present(const bus::RenderFrame& rf) {
     upload(rf);
 }
 
+void PlaybackPresenter::exchangeFrames(entt::entity clip, entt::entity other, uint32_t slot,
+                                       uint32_t generation,
+                                       const std::function<void()>& exchange) {
+    const std::lock_guard lock(m_uploadMutex);
+    std::erase_if(m_exchanged, [&](const Exchange& x) { return x.clip == clip; });
+    m_exchanged.push_back({clip, other, slot, generation});
+    exchange();
+}
+
+bool PlaybackPresenter::mayUpload(const bus::ClipRenderState& clip) {
+    const auto entity = static_cast<entt::entity>(clip.entity);
+    const auto it = std::find_if(m_exchanged.begin(), m_exchanged.end(), [&](const Exchange& x) {
+        return x.clip == entity || x.other == entity;
+    });
+    if (it == m_exchanged.end()) return true;
+    if (it->other == entity || clip.slot != static_cast<int>(it->slot) ||
+        clip.slotGeneration != it->generation) {
+        return false;
+    }
+    m_exchanged.erase(it);
+    return true;
+}
+
 void PlaybackPresenter::upload(const bus::RenderFrame& rf) {
     if (!m_renderer || !m_frameCache) return;
+    const std::lock_guard uploading(m_uploadMutex);
 
     auto funcStart = std::chrono::high_resolution_clock::now();
     int cacheHits = 0;
@@ -84,6 +109,7 @@ void PlaybackPresenter::upload(const bus::RenderFrame& rf) {
         // No registry read needed (and none allowed — see ADR-0014).
         if (ac.slot < 0) continue;
         const uint32_t slot = static_cast<uint32_t>(ac.slot);
+        if (!mayUpload(ac)) continue;
 
         ClipDisplayState& display = m_clipDisplayState[entity];
         if (display.slot != ac.slot || display.slotGeneration != ac.slotGeneration) {

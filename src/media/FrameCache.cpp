@@ -3,6 +3,8 @@
 #include "entity/media/DecodeBufferPool.hpp"
 #include "entity/profile/Tracy.hpp"
 
+#include <vector>
+
 namespace entity {
 
 FrameCache::FrameCache(size_t maxBytes)
@@ -134,6 +136,18 @@ void FrameCache::evictClip(entt::entity clip) {
             ++it;
         }
     }
+}
+
+void FrameCache::exchange(entt::entity a, entt::entity b) {
+    std::lock_guard<LockableBase(std::mutex)> lock(m_mutex);
+    std::vector<Lru::iterator> moved;
+    for (auto it = m_lru.begin(); it != m_lru.end(); ++it) {
+        if (it->key.clip != a && it->key.clip != b) continue;
+        m_index.erase(it->key);
+        it->key.clip = it->key.clip == a ? b : a;
+        moved.push_back(it);
+    }
+    for (const auto& it : moved) m_index.emplace(it->key, it);
 }
 
 void FrameCache::setMaxBytes(size_t maxBytes) {

@@ -4503,6 +4503,15 @@ bool HoldProgramCommand::execute(Engine& engine) {
     return true;
 }
 
+bool DropProgramCommand::execute(Engine& engine) {
+    if (!engine.programHeld() || !engine.getCommandDispatcher()) {
+        std::cerr << "[DropProgram] nothing is held" << std::endl;
+        return false;
+    }
+    engine.getCommandDispatcher()->dropHeldChanges(engine);
+    return true;
+}
+
 bool AssertProgramHeldCommand::execute(Engine& engine) {
     if (engine.programHeld() == m_held) return true;
     std::cerr << "[AssertProgramHeld] FAIL: expected " << (m_held ? "held" : "not held")

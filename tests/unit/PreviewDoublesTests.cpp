@@ -135,3 +135,24 @@ TEST(PreviewDoubles, SkipsAClipWithoutAFileAndLeavesNothingBehind) {
     EXPECT_TRUE(r.document.view<HeldMedia>().empty());
     EXPECT_TRUE(r.doubles.of(e) == entt::null);
 }
+
+TEST(PreviewDoubles, ATakeMakesMoreAndGivesThemSound) {
+    Rig r;
+    std::vector<entt::entity> clips;
+    for (int i = 0; i < 10; ++i) {
+        clips.push_back(r.clip(kA));
+        r.document.emplace<AudioSource>(clips.back()).gain = 0.5f;
+    }
+    r.doubles.update(clips);
+    ASSERT_EQ(r.doubles.all().size(), PreviewDoubles::kMost);
+    EXPECT_FALSE(r.document.all_of<AudioSource>(r.doubles.of(clips[0])));
+    const entt::entity first = r.doubles.of(clips[0]);
+
+    r.doubles.update(clips, /*forTake=*/true);
+    ASSERT_EQ(r.doubles.all().size(), PreviewDoubles::kMostAtTake);
+    EXPECT_EQ(r.doubles.of(clips[0]), first) << "it has its picture already";
+    for (const auto& d : r.doubles.all()) {
+        ASSERT_TRUE(r.document.all_of<AudioSource>(d.entity));
+        EXPECT_FLOAT_EQ(r.document.get<AudioSource>(d.entity).gain, 0.5f);
+    }
+}

@@ -21,14 +21,18 @@ struct PreviewDouble {
  * decoder and texture belong to the outputs. So the preview gets a double: a clip on no
  * track, with a decoder and a texture of its own, that plays what the document's does.
  *
- * It has no sound, is never saved, and is gone when the hold ends. For another file it
+ * It is silent, never saved, and gone when the hold ends. For another file it
  * is made anew: a texture that changes its size makes the show thread wait for the GPU.
+ *
+ * At the take the clip gets the double's decoder and texture for its own, so that the new
+ * picture and sound are there at once. That is also why a take makes doubles.
  *
  * Editor thread only.
  */
 class PreviewDoubles {
 public:
     static constexpr std::size_t kMost = 4;
+    static constexpr std::size_t kMostAtTake = 8;
     // How many updates one stays that isn't needed: a trimmed loop shows the frame it
     // showed before now and then, and opening the file again takes a moment.
     static constexpr int kKeepUpdates = 150;
@@ -39,21 +43,22 @@ public:
     PreviewDoubles(entt::registry& document, ClipFn provision)
         : m_document(document), m_provision(std::move(provision)) {}
 
-    /** The clips that need one now. The first kMost get it. */
-    void update(const std::vector<entt::entity>& changed);
+    /** The clips that need one now. The first few get it. `forTake`: with sound (AudioSource). */
+    void update(const std::vector<entt::entity>& changed, bool forTake = false);
 
     /** The double that plays for this clip, or null. */
     entt::entity of(entt::entity clip) const;
 
     void clear();
 
-private:
     struct Double {
         entt::entity entity{entt::null};
         entt::entity of{entt::null};
         int          idle{0};
     };
+    const std::vector<Double>& all() const { return m_doubles; }
 
+private:
     void add(entt::entity clip);
     void sync(const Double& d);
 

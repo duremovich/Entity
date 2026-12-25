@@ -499,6 +499,17 @@ void TimelineWidget::render() {
                                        : "Keep the outputs as they are while you change the show.");
             }
             ImGui::SameLine();
+            if (held) {
+                if (ImGui::Button("Drop###HoldDrop")) {
+                    m_commandDispatcher->enqueue(std::make_unique<DropProgramCommand>());
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Take back what you changed since you pressed Hold.\n"
+                                      "Changes to the stage stay: they are on the outputs already.\n"
+                                      "Undo holds the show again and brings your changes back.");
+                }
+                ImGui::SameLine();
+            }
         }
     }
 

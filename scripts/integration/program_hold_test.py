@@ -54,7 +54,8 @@ def run(commands: list) -> str:
     script.write_text(json.dumps({"version": 1, "description": PART, "commands": [
         {"type": "AddScreen", "name": "S", "width": 64, "height": 64},
         *commands, wait(0.3), {"type": "Exit"}]}), encoding="utf-8")
-    env = dict(os.environ, ENTITY_FORCE_WARP="1", APPDATA=str(WORK / "appdata"))
+    env = dict(os.environ, ENTITY_FORCE_WARP="1", APPDATA=str(WORK / "appdata"),
+               ENTITY_DECODE_VERBOSE="1")
     proc = subprocess.run([sys.argv[1], "--headless", "--script", str(script)], cwd=ROOT, env=env,
                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=90)
@@ -140,7 +141,7 @@ def part_media() -> None:
     check("component not covered" not in log, "nothing is left out of the copy")
     check(shown("swapped") == shown("before"), "other media waits")
     check(shown("taken") != shown("before"), "the take shows it")
-    first_hold = log[log.index("[Program] held"):log.index("[Program] taken")]
+    first_hold = log[log.index("[Program] held"):log.index("[Command] Executing: Take")]
     check("createWorker" not in first_hold, "the clip that plays keeps its decoder")
     check(shown("text_held") == shown("text"), "a text edit waits")
     check(shown("text_taken") != shown("text"), "and is shown by the take")
@@ -245,6 +246,72 @@ def part_changed() -> None:
     check("createWorker" in log[:held] and
           "createWorker" not in log[held:log.index("[Program] taken")],
           "a clip that only passed a break has no double")
+
+
+def part_clean() -> None:
+    """The take has nothing left to do for a clip that was changed: no seek, no file to open."""
+    log = run([*looping(MOVING), *looping(STILL, 1), *PLAY, HOLD,
+               on("SetClipMediaStartFrame", mediaStartFrame=25),
+               on("SetClipMedia", 1, filepath=MOVING),
+               {"type": "ImportVideo", "filepath": MOVING, "trackIndex": 2, "position": 0}, *TAKE,
+               {"type": "AssertVideoTextureRebuilds", "count": 0},
+               *({"type": "AssertAudioWorkerSeekCountAtMost", "trackIndex": t, "clipIndex": 0,
+                  "maxCount": 1} for t in (0, 1, 2)), *SOUND,
+               picture("taken_1"), wait(0.3), picture("taken_2"),
+               wait(2), {"type": "AssertVideoTextureSlotsAllocated", "count": 3}])
+    taken = log[log.index("[Program] taken"):log.index("Executing: Assert")]
+    check("createWorker" not in taken and "Seek: jump" not in taken, "nothing opens or seeks")
+    check("before all its clips had a picture" not in log, "the take waited for them")
+    check(shown("taken_1") != shown("taken_2"), "and they play on")
+    # Paused, with a preview: the frame it shows is the one the take brings.
+    log = run([*looping(MOVING), {"type": "SeekToFrame", "frame": 10}, wait(1.0), picture("old"),
+               HOLD, {"type": "ShowPreview"}, on("SetClipMedia", filepath=STILL), wait(1.5),
+               preview("new"), *TAKE, picture("taken"),
+               {"type": "AssertVideoTextureRebuilds", "count": 0},
+               {"type": "Undo"}, wait(1.5), picture("undone")])
+    taken = log[log.index("[Program] taken"):log.index("Executing: Assert")]
+    check("createWorker" not in taken, "nothing opens after a take without playback either")
+    check(shown("old") != shown("new") == shown("taken"), "the clip has the other file")
+    check(shown("undone") == shown("old"), "and gets its own back by undo")
+
+
+def part_drop() -> None:
+    """Drop: the document is as it was at the hold, the outputs never notice, undo holds again."""
+    opacity = lambda value: on("SetClipOpacity", 0, opacity=value)
+    run([*looping(STILL), opacity(0.9), opacity(0.7), wait(0.4), picture("before"),
+         HOLD, {"type": "ShowPreview"},
+         # Older steps undone, others done, the clip deleted, and something live.
+         {"type": "Undo"}, {"type": "Undo"}, opacity(0.2), {"type": "SetMasterGain", "gain": 0.5},
+         {"type": "CreateTextLayer", "trackIndex": 1, "startFrame": 0, "duration": 1200},
+         *delete(), wait(2.5), preview("changed"), picture("held"),
+         {"type": "DropProgram"}, wait(0.7), {"type": "AssertProgramHeld", "held": False},
+         picture("dropped"),
+         {"type": "Undo"}, wait(1.2), {"type": "AssertProgramHeld", "held": True},
+         picture("held_again"), {"type": "ShowPreview"}, wait(2.5), preview("changed_again"),
+         {"type": "Redo"}, wait(0.7), {"type": "AssertProgramHeld", "held": False},
+         picture("dropped_again"),
+         {"type": "Undo"}, wait(0.5), {"type": "DropProgram"}, wait(0.7), picture("dropped_3"),
+         {"type": "Undo"}, wait(0.5), *TAKE, picture("taken"),
+         # Undone step by step after that take; each is still there.
+         *[{"type": "Undo"}] * 4, wait(0.5), picture("undone")])
+    same = {shown(n) for n in ("before", "held", "dropped", "held_again", "dropped_again",
+                               "dropped_3")}
+    check(len(same) == 1, "the outputs never notice")
+    check(shown("changed") == shown("changed_again") == shown("taken") != shown("before"),
+          "undo brings the changes back, held")
+    check(shown("undone") not in (shown("taken"), shown("before")), "with their undo steps")
+    # The steps from before the hold, and one done live during it, can still be undone.
+    run([*looping(STILL), opacity(0.7), wait(0.4), picture("p7"), opacity(0.4), wait(0.4),
+         picture("p4"), HOLD, {"type": "Undo"}, opacity(0.1),
+         {"type": "SetMasterGain", "gain": 0.5}, {"type": "DropProgram"}, wait(0.7),
+         picture("dropped"), {"type": "Undo"}, {"type": "AssertProgramHeld", "held": True},
+         {"type": "DropProgram"}, wait(0.7), HOLD, {"type": "DropProgram"}, wait(0.5),
+         {"type": "AssertProgramHeld", "held": False}, picture("nothing"),
+         opacity(0.5), {"type": "Undo"}, {"type": "Undo"},  # holds again
+         {"type": "AssertProgramHeld", "held": True}, {"type": "Redo"}, wait(0.7),
+         picture("redone")])
+    check(shown("dropped") == shown("nothing") == shown("redone") == shown("p4") != shown("p7"),
+          "drop after an undo brings the older step back")
 
 
 globals()[f"part_{PART}"]()

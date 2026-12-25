@@ -146,14 +146,27 @@ Where this differs from the text above, this holds.
   it: 8 frames each, about 0.3 GB at 4K RGBA. With a cache that is too small for the show
   anyway, that can cost it frames.
 
+- **A take is clean.** A clip that was changed gets a double at the take as well, preview
+  or not (at most 8), with its sound. When all have picture and sound, clip and double
+  *exchange* decoder, cached frames and texture; the double leaves with the old ones. So
+  after the take nothing seeks, opens a file or changes the size of a texture. The show
+  thread may draw the old scene once more after the exchange, so until it gets the new one it
+  uploads nothing for that clip. Sound of what a take waits for runs along muted, in time.
+  The price: a take of a changed clip waits for its decoder, where it used to come at once
+  with the old picture. Clips beyond the 8 and those that take longer than 2 s do as before.
+- **Drop** ends a hold without its changes. The dispatcher remembers what is done and undone
+  during a hold and takes it back as one step; older steps that were undone meanwhile are done
+  again. The outputs must not notice, so what is live during a hold (stage, outputs, master
+  audio, input mappings) stays. Undoing a drop holds the program first: otherwise Ctrl+Z would
+  put everything that was dropped on the outputs. A few script commands that can't be undone
+  (`SetTextLayerProperties`, `AddKeyframe`, `ClearKeyframes`, the signal ones) and the colour
+  space of a media bin entry are not taken back.
+
 Not there yet:
 
 - Clips inside a precomp that changed: the preview shows them as they are on the outputs,
   and the window says so. Their doubles would have to run on the clock of the precomp.
-- A playing clip that was trimmed, moved or given another file keeps its last picture
-  after the take until its decoder has caught up (step 2).
-- The sound of a new clip starts a moment after the take: only its picture is waited for.
+- The same clips keep their last picture after the take until their decoders have caught up.
 - Restore Original is refused for a file the held show plays. An import that should
   replace such a file is linked from where it lies instead.
-- No Drop button: undo, then take.
 - Content routings are not held, like the rest of the stage.

@@ -1,5 +1,6 @@
 #include "entity/director/PreviewDoubles.hpp"
 
+#include "entity/components/AudioSource.hpp"
 #include "entity/components/Clip.hpp"
 #include "entity/components/ClipDecodeState.hpp"
 #include "entity/components/ClipPlaybackPhase.hpp"
@@ -23,10 +24,11 @@ const Decoder* openFile(const entt::registry& document, entt::entity clip) {
 
 } // namespace
 
-void PreviewDoubles::update(const std::vector<entt::entity>& changed) {
+void PreviewDoubles::update(const std::vector<entt::entity>& changed, bool forTake) {
+    const std::size_t most = forTake ? kMostAtTake : kMost;
     std::vector<entt::entity> wanted;
     for (entt::entity e : changed) {
-        if (wanted.size() < kMost && openFile(m_document, e)) wanted.push_back(e);
+        if (wanted.size() < most && openFile(m_document, e)) wanted.push_back(e);
     }
 
     std::erase_if(m_doubles, [&](Double& d) {
@@ -42,7 +44,7 @@ void PreviewDoubles::update(const std::vector<entt::entity>& changed) {
 
     for (entt::entity e : wanted) {
         if (of(e) != entt::null) continue;
-        if (m_doubles.size() == kMost) {
+        if (m_doubles.size() >= most) {
             const auto idlest = std::max_element(
                 m_doubles.begin(), m_doubles.end(),
                 [](const Double& a, const Double& b) { return a.idle < b.idle; });
@@ -51,7 +53,13 @@ void PreviewDoubles::update(const std::vector<entt::entity>& changed) {
         }
         add(e);
     }
-    for (const Double& d : m_doubles) sync(d);
+    for (const Double& d : m_doubles) {
+        sync(d);
+        const auto* sound = forTake ? m_document.try_get<AudioSource>(d.of) : nullptr;
+        if (!sound) continue;
+        const AudioSource copy = *sound;  // the pool may move
+        m_document.emplace_or_replace<AudioSource>(d.entity, copy);
+    }
 }
 
 void PreviewDoubles::add(entt::entity clip) {

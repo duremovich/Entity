@@ -40,7 +40,10 @@ struct DecodeWorker {
     std::unique_ptr<Decoder>  decoder;            // Owned decoder (FFmpeg / PNGSeq / HAP)
     FrameCache*               cache{nullptr};     // Engine-global cache (non-owning)
     IDecodeBufferAllocator*   allocator{nullptr}; // Pixel-buffer allocator (non-owning)
-    entt::entity              entity{entt::null}; // Clip entity used as cache key
+    // Clip entity used as cache key. exchangeClips() changes it, under keyMutex, which
+    // is also held while a frame goes into the cache.
+    std::atomic<entt::entity> entity{entt::entity{entt::null}};
+    std::mutex                keyMutex;
     std::function<void(const std::string&)> prepareColorSpace; // see DecodeSystem
     std::thread              thread;
 
@@ -192,6 +195,9 @@ public:
      * cache eviction still runs).
      */
     void destroyClipWorker(entt::entity entity);
+
+    /** Each gets the other's decoder and cached frames; nothing seeks or is opened. */
+    void exchangeClips(entt::entity a, entt::entity b);
 
 private:
     void createWorker(entt::entity entity, entt::registry& registry, FrameNumber initialFrame = 0);
